@@ -21,12 +21,20 @@ from deepdeck_examples.effect_graph.adversarial import (
     REAL,
     SHARED_DISPROVEN,
     UNPROVEN,
+    UNSERVED,
     AdversarialResult,
     AndOrSearch,
     Node,
 )
 from deepdeck_examples.effect_graph.parallel import ParallelProver
-from deepdeck_examples.effect_graph.petri import PetriNet, Transition, const, phase_place
+from deepdeck_examples.effect_graph.petri import (
+    ORDER,
+    Guard,
+    PetriNet,
+    Transition,
+    const,
+    phase_place,
+)
 from deepdeck_examples.effect_graph.relaxed import Relaxation
 from deepdeck_examples.effect_graph.shared_table import SharedTable
 from deepdeck_examples.net_adversary import AdversarialPlannerAgent
@@ -283,6 +291,28 @@ def test_a_position_with_no_win_at_all_stays_disproven() -> None:
         result = AndOrSearch(net, "me").prove(marking, max_nodes=50, max_seconds=10)
         assert result.status == DISPROVEN and result.root is not None and not result.root.cut
         assert result.disproofs == {REAL: 1}
+
+
+def _waiting_draw(library: float) -> tuple[PetriNet, dict[str, float]]:
+    """I win at the end of my step, which waits for a draw of theirs. The draw needs a card of
+    their library."""
+    net = PetriNet(["me", "you"])
+    net.add(Transition("end", "pass", "me", inputs=[(phase_place("me", "main1"), const(1))],
+                       guards=[Guard("drawReq:you", "<=", const(0), ORDER)], outputs=[("Victory:me", const(1))]))
+    net.add(Transition("draw", "draw", "you", inputs=[("drawReq:you", const(1)), ("lib:you", const(1))],
+                       outputs=[("hand:you", const(1))]))
+    return net, {"drawReq:you": 1.0, "lib:you": library, phase_place("me", "main1"): 1.0}
+
+
+def test_a_request_nobody_can_serve_is_no_proof_of_the_loss() -> None:
+    net, marking = _waiting_draw(library=1)
+    assert AndOrSearch(net, "me").prove(marking, max_nodes=50, max_seconds=10).status == "proven"
+    # no card the net can draw: the step never ends, a gap of the net and not a loss
+    net, marking = _waiting_draw(library=0)
+    search = AndOrSearch(net, "me")
+    assert search.unserved(marking) and not search.unserved({**marking, "drawReq:you": 0.0})
+    result = search.prove(marking, max_nodes=50, max_seconds=10)
+    assert result.status == UNPROVEN and result.disproofs == {UNSERVED: 1}
 
 
 def _one_move(**provenance: Any) -> tuple[PetriNet, dict[str, float]]:

@@ -183,6 +183,23 @@ def test_the_search_offers_only_declarations_where_all_able_creatures_block() ->
     assert answers and all(child.marking.get("blocking:opponent:Ground") == 3 for _, child in answers)
 
 
+def test_a_creature_that_must_block_one_attacker_blocks_no_other() -> None:
+    other = creature("Other", 3, 3)
+    blocks = ["block:me:Other:opponent:Ground", "block:me:Other:opponent:Bird"]
+    # (bait, whether a ground creature may still block the other attacker, whether a flier may)
+    for bait, ground, bird in ((BAIT, False, False), (creature("Bait", 2, 2, granted=("mustBeBlockedIfAble",)), True, True),
+                               (creature("Bait", 2, 2, "flying", granted=("allMustBlockIfAble",)), True, False)):
+        net = build_petri_net([bait, other], [GROUND, creature("Bird", 1, 1, "flying")])
+        marking = board(net, {"Bait": 1, "Other": 1}, {"Ground": 1, "Bird": 1}, step="declareAttackers")
+        marking = net.fire(marking, "attack:me:Other")
+        alone = to_step(net, marking, "declareBlockers")
+        assert all(net.enabled(alone, net.transitions[t]) for t in blocks)  # the Bait stays home
+        both = to_step(net, net.fire(marking, "attack:me:Bait"), "declareBlockers")
+        assert [net.enabled(both, net.transitions[t]) for t in blocks] == [ground, bird]
+        both = net.fire(both, "block:me:Bait:opponent:Bird")
+        assert net.enabled(both, net.transitions[blocks[0]]) is ground  # blocked, it still asks for the others
+
+
 def test_becoming_blocked_by_each_creature_draws_a_card_for_the_blocker_controller() -> None:
     bait = {**BAIT, "rules": [*BAIT["rules"], BLOCKER_DRAWS]}
     net, marking = at_blocks(bait, {"Ground": 3})

@@ -314,7 +314,9 @@ class ZonesBuilder(TargetsBuilder):
         graveyard. Each copy exiled from the hand is a draw request of theirs when the spell says
         so; each one exiled from the library is a card removed from it (`libOut`). The exiled
         copies are counted by name (`exile:foe:name`) and their library is shuffled (its known top
-        and seen cards are forgotten, `known_library_order`). Approximation, flagged on the moves
+        and seen cards are forgotten, `known_library_order`). A copy drawn from a library I have
+        not seen is no known copy: I do not know which card it was (`drawnUnseen:foe:name`, filled
+        by `unseen_draws`), so naming it exiles only the others. Approximation, flagged on the moves
         (`approximate`): copies in the part of their hand or library the net does not know are
         not searched (no card is assumed there)."""
         from .graph import other
@@ -336,13 +338,23 @@ class ZonesBuilder(TargetsBuilder):
                 exiled = self.net.place(f"exile:{foe}:{name}", "card", foe)
                 zones = [(zone, f"{zone}:{foe}:{name}") for zone in ("hand", "lib", "gy")
                          if zone in searched and f"{zone}:{foe}:{name}" in self.net.places]
+                # the copies of the hand I know of: not those drawn unseen
+                drawn = self.net.place(f"drawnUnseen:{foe}:{name}", "rule", foe, conserved=False) \
+                    if foe != "me" and "hand" in searched else None
                 for first in range(len(zones)):
                     arcs: list[tuple[str, Expr]] = []
                     out: list[tuple[str, Expr]] = []
                     before: list[str] = []  # the zones emptied first, greedily: N less theirs is left
                     for zone, place in zones[first:]:
-                        rest = Lin(float(most), tuple((-1.0, p, False) for p in before), floor=0.0)
-                        taken: Expr = Least(rest, tokens(place))
+                        rest: Expr = Lin(float(most), tuple((-1.0, p, False) for p in before), floor=0.0)
+                        there = tokens(place)
+                        if drawn is not None and f"hand:{foe}:{name}" in before:
+                            # (`drawn` may count one that has left the hand since: never more than N)
+                            rest = Least(const(float(most)), Lin(
+                                float(most), (*((-1.0, p, False) for p in before), (1.0, drawn, False)), floor=0.0))
+                        elif drawn is not None and zone == "hand":
+                            there = Lin(0.0, ((1.0, place, False), (-1.0, drawn, False)), floor=0.0)
+                        taken: Expr = Least(rest, there)
                         arcs += [(place, taken), (f"{zone}:{foe}", taken)]
                         out += [(f"exile:{foe}", taken), (exiled, taken)]
                         if zone == "hand" and draws:
@@ -350,14 +362,15 @@ class ZonesBuilder(TargetsBuilder):
                         if zone == "lib":
                             # a card out of the library, its own weight object: no mill from the top
                             # (`known_library_order` tells one by its weight), the library is shuffled
-                            out.append((f"libOut:{foe}", Least(rest, tokens(place))))
+                            out.append((f"libOut:{foe}", Least(rest, there)))
                         before.append(place)
                     zone, place = zones[first]
                     suffix = "" if zone == "gy" else f"@{zone}"
+                    least = Lin(1.0, ((1.0, drawn, False),)) if drawn is not None and zone == "hand" else const(1)
                     self.net.add(mark_approximate(self.net, replace(
                         t, id=f"{t.id}#named:{name}{suffix}",
                         label=f"{t.label}, naming {name}{'' if zone == 'gy' else ' (' + zone + ')'}",
-                        inputs=[*t.inputs, *arcs], guards=[*t.guards, Guard(place, ">=", const(1))],
+                        inputs=[*t.inputs, *arcs], guards=[*t.guards, Guard(place, ">=", least)],
                         outputs=[*t.outputs, *out], provenance={**t.provenance, "named": name}),
                         "NamedSearch" if t.side == "me" else "TheirNamedSearch", "copies in the unknown hand and library are not searched"))
 
@@ -659,12 +672,15 @@ class ZonesBuilder(TargetsBuilder):
 
     def unseen_draws(self) -> None:
         """A draw of the opponent's from a library I have not seen (CR 121.1): I cannot know the
-        card, so the draw may be any card of its list, each a draw of its own. The search makes a
+        card, so the draw may be any card of its list, each a draw of its own, or a card the list
+        does not hold (`draw:side@unseen`, first: a card in hand with no name). The search makes a
         chance node of draws of different cards, and a proof must answer every one of them (the
         worst card for me). No copies are counted, so the opponent may draw a card more often than
         it has copies (one exiled by name, `exile:side:name`, included): more choices for it,
-        never fewer, so a proof stays sound. The list is not a count to trust: it may be a guess
-        from the cards seen (`net_planner` gives one copy of each). Its cards seen on top are
+        never fewer. The list is not one to trust: it may be a guess from the cards seen
+        (`net_planner` gives one copy of each), and a proof that needs the card drawn to be one of
+        those is none. What it drew is hidden from me: a move of mine that names a card does not
+        count it (`drawnUnseen:side:name`, `named_searches`). Its cards seen on top are
         drawn first (`known_library_order`). Each draw fires the triggers on that player's draws
         (`player_signals` ran before these moves were made)."""
         for side in self.net.players:
@@ -674,15 +690,29 @@ class ZonesBuilder(TargetsBuilder):
             names = sorted(self.definitions.get(side, {}))
             unseen = Guard(seen, "<=", Lin(-1.0, ((1.0, library, False),), floor=-1e9))
             known = [Guard(f"known:{side}", "<=", const(0), "order")] if f"known:{side}" in self.net.places else []
+            names = [name for name in names if not _is_type(self.definitions[side][name], "Token")]
+            if names:
+                self.net.add(Transition(
+                    f"draw:{side}@unseen", "draw", side, None, f"{side} draws a card I have not seen",
+                    inputs=[(f"drawReq:{side}", const(1)), (library, const(1))], guards=[unseen, *known],
+                    outputs=[(f"hand:{side}", const(1)), (f"libOut:{side}", const(1)),
+                             *self.signal(f"cardDrawn:{side}")],
+                    provenance={"unseen": True}))
+            for t in self.net.transitions.values():
+                # a card I know to be in the library, but not on its top: I do not see it drawn either
+                hidden = f"drawnUnseen:{side}:{t.card}"
+                if t.kind == "draw" and t.side == side and not t.provenance.get("knownTop") and \
+                        hidden in self.net.places:
+                    t.outputs.append((hidden, const(1)))
             for name in names:
-                if _is_type(self.definitions[side][name], "Token"):
-                    continue
+                hidden = f"drawnUnseen:{side}:{name}"
                 self.net.add(Transition(
                     f"draw:{side}:{name}@unseen", "draw", side, name, f"{side} draws {name} (unseen)",
                     inputs=[(f"drawReq:{side}", const(1)), (library, const(1))],
                     guards=[unseen, *known],
                     outputs=[(f"hand:{side}", const(1)), (f"libOut:{side}", const(1)),
                              (self.net.place(f"hand:{side}:{name}", "card", side), const(1)),
+                             *([(hidden, const(1))] if hidden in self.net.places else []),
                              *self.signal(f"cardDrawn:{side}")],
                     provenance={"card": name, "unseen": True}))
 
@@ -852,8 +882,11 @@ class ZonesBuilder(TargetsBuilder):
             for side in self.net.players:
                 library, yard = f"lib:{side}", f"gy:{side}"
                 taken = [w for p, w in t.inputs if p == library]
-                # a mill: what leaves the library (the same weight) reaches the graveyard
-                if not taken or not any(p == yard and w is taken[0] for p, w in t.outputs):
+                # a mill: what leaves the library (the same weight) reaches the graveyard, or the
+                # part of it the move does not exile
+                reached = next((w for p, w in t.outputs if taken and p == yard
+                                and (w is taken[0] or library in w.places())), None)
+                if reached is None:
                     continue
                 names = named[side]
                 if any(p.startswith(f"{library}:") for p, _ in t.inputs):
@@ -865,7 +898,8 @@ class ZonesBuilder(TargetsBuilder):
                                      (-big, f"known:{side}", False)))
                     moved = Least(taken[0], only)
                     t.inputs.append((f"{library}:{name}", moved))
-                    t.outputs.append((self.net.place(f"{yard}:{name}", "card", side), moved))
+                    t.outputs.append((self.net.place(f"{yard}:{name}", "card", side),
+                                      moved if reached is taken[0] else Least(reached, only)))
 
     def _library_reordered(self, t: Transition) -> str | None:
         """"shuffle" when the move's rule shuffles its controller's library for sure, "order" when
@@ -967,12 +1001,15 @@ class ZonesBuilder(TargetsBuilder):
                 if milled and fixed >= 1:
                     k = min(fixed, depth_of)
                     if any(p == f"gy:{side}" for p, _ in t.outputs):
-                        # the known cards among those milled reach the graveyard as themselves
+                        # the known cards among those milled reach the graveyard as themselves; when
+                        # some of them are exiled instead (a choice), which ones is not known
+                        whole = any(p == f"gy:{side}" and w is taken[0] for p, w in t.outputs)
                         for level in stack[:k]:
                             for i, place in enumerate(level):
                                 card = names[i]
                                 t.inputs.append((f"{library}:{card}", tokens(place)))
-                                t.outputs.append((self.net.place(f"gy:{side}:{card}", "card", side), tokens(place)))
+                                if whole:
+                                    t.outputs.append((self.net.place(f"gy:{side}:{card}", "card", side), tokens(place)))
                     transfers, resets = shift(k)
                     t.inputs.append((known, Least(const(float(k)), tokens(known))))
                     t.transfers += transfers

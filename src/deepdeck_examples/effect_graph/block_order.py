@@ -498,18 +498,24 @@ class BlockOrder(BlockAnswers):
             least = min(least, self._hurt(self._combat_outcome(child)[0]) - base)
         return least
 
-    def all_out_attack(self, marking: Mapping[str, float]) -> tuple[tuple[Step, ...], dict[str, float]] | None:
+    def all_out_attack(self, marking: Mapping[str, float], order: Sequence[str] = ()) -> tuple[tuple[Step, ...], dict[str, float]] | None:
         """From my declare-attackers step: every attack the net allows declared, then the pass
-        into the declare-blockers step: (the steps, the position the opponent blocks in). None
-        when no attack can be declared, or the pass does not lead there."""
+        into the declare-blockers step: (the steps, the position the opponent blocks in). An attack
+        that costs mana (a tax) is paid from my sources while they last, the attacks named in
+        `order` first. None when no attack can be declared, or the pass does not lead there."""
         current = self.net.settle(marking)
         attacks = sorted((t for t in self.net.transitions.values() if t.kind == "attack" and t.side == self.player),
-                         key=_by_id)
+                         key=lambda t: (order.index(t.id) if t.id in order else len(order), t.id))
         steps: list[Step] = []
         for t in attacks:
             for _ in range(MAX_BATCH):
-                if not self.net.enabled(current, t):
+                paying = self.my_moves.with_mana(current, t) if t.generic is not None else \
+                    [] if self.net.enabled(current, t) else None
+                if paying is None:
                     break
+                for step in paying:
+                    current = self.net.fire(current, step.transition)
+                steps += paying
                 current = self.net.fire(current, t)
                 steps.append(Step(t.id))
         if not steps:

@@ -526,6 +526,33 @@ class Mover:
         triggers = self.triggers_first(marking, held) if choices is None else []
         return ([*triggers, *self.answers(marking, held)] if triggers else pool), held
 
+    def is_draw(self, t: Transition) -> bool:
+        """A draw that is nobody's choice: a card drawn, or a dredge of the other player's instead."""
+        return t.kind == "draw" or t.kind == "dredge" and t.side != self.player
+
+    def beside_a_draw(self, t: Transition) -> bool:
+        """Whether my move `t` may come before a draw that waits. The draw is part of what is
+        resolving, so only: another attacker (declared before a trigger of the attack resolves), a
+        move that takes the draw's place (a dredge of mine), and, with `DEEPDECK_HOLD_PRIORITY`,
+        a move at instant speed (`instants`)."""
+        return t.kind == "attack" or any(p.startswith("drawReq:") for p, _ in t.inputs) or \
+            any(u.id == t.id for u in self.instants)
+
+    def draws_waiting(self, marking: Mapping[str, float]) -> list[Transition]:
+        """The draws to make now: none while a trigger of mine goes on the stack first."""
+        if not any(v > 0 and p.startswith("drawReq:") for p, v in marking.items()):
+            return []
+        return [t for t in self._pool(marking, None, True)[0]
+                if self.is_draw(t) and self._open(t, None) and self.net.enabled(marking, t)]
+
+    def legal(self, marking: Mapping[str, float]) -> list[Transition]:
+        """The transitions the order of the game lets come next, whether they can be paid for or
+        not: my waiting triggers first (`triggers_first`), then the draws that wait."""
+        pool = [t for t in self._pool(marking, None, True)[0] if self._open(t, None)]
+        if self.draws_waiting(marking):
+            pool = [t for t in pool if self.is_draw(t) or self.beside_a_draw(t)]
+        return pool
+
     def _open(self, t: Transition, after: str | None) -> bool:
         """Neither banned nor held out, and after `after` (a choice)."""
         if t.id in self.banned or t.id in self.held_out:

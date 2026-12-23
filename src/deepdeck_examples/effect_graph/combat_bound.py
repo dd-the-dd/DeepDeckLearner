@@ -7,6 +7,7 @@ contributions, each read from how the net encodes one block primitive (`petri_co
 | Primitive | How the net encodes it | Function |
 |---|---|---|
 | unblocked attacker | its `hit` transitions add its power to the defender's life lost | `unblocked` |
+| infect | the same `hit` and `strike` transitions add to the defender's poison counters instead | `CombatModel.dealt` |
 | evasion (flying against no flier or reach, unblockable, protection, a kind that can't block) | no `block` transition for the pair | `evasion` |
 | one blocker | a `block` that takes the attacker and one creature | `single_block` |
 | menace | every `block` of the attacker takes two creatures | `menace` |
@@ -16,6 +17,8 @@ contributions, each read from how the net encodes one block primitive (`petri_co
 | trample | the attacker's `strike` of a blocked pair sends its excess over the blockers' toughness left to the defender | `trample` |
 | first strike, double strike | a `hit` or a `strike` read in the first-strike damage step; a double striker has one per step | `unblocked`, `trample` |
 | a blocker's first strike | its `strike` in that step: an attacker it kills deals nothing in the next one | `first_strikes` |
+| a creature that must be blocked, or that all must block | the `block_requirements` guards of the pass out of the blocks: a declaration counts once they hold | `CombatModel.unmet` |
+| a blocker that gains its controller life | its `strike` adds to the defender's life gained | `lifelink` |
 | a trigger a block feeds | a `trig:` place among the block's outputs, resolved by a forced move | `CombatEffects.block_trigger` |
 | an effect on a blocked attacker | a move outside combat's own that reads the attacker as blocked | `CombatEffects.blocked_effect` |
 
@@ -25,16 +28,25 @@ searches the declarations for the ones that let the least through. Which block i
 never decided here: a block is fired on the net, or it is not made.
 
 **What the number is.** The damage this combat deals when both players only pass after the blocks,
-as the net plays it (`AndOrSearch.guaranteed_damage`), less the life a block trigger gives the
-defender. Two readings are kept low rather than exact: a double striker's second strike counts the
+as the net plays it (`AndOrSearch.guaranteed_damage`), less the life a block trigger or a blocker
+with lifelink gives the defender. Two readings are kept low rather than exact: a double striker's second strike counts the
 blockers as if the first had left no damage on them, and a creature another attacker's first strike
 killed still absorbs its share.
+
+**Two totals.** The defender loses at no life left or at `POISON` counters, and a kind's damage goes to
+one of the two (`AttackerArcs.poison`). They never add up: `CombatModel.dealt` gives both. Where one
+number is wanted (`damage_through`), poison is scaled so that it reaches the life left exactly when it
+reaches the counters missing (those the defender has already count), and the larger of the two is
+taken: at or over the life left means lethal, whichever way. With no poison dealt it is the life lost.
+The -1/-1 counters infect puts on a creature are damage marked on it here, as in the net's own
+combat: a creature struck that way in the first-strike step still strikes back with its full power.
 
 **Unknown primitive, no bound.** Each attacker kind's arcs are checked against the shapes above
 (`CombatModel.unknown`). Anything else that touches its combat gives a reason to abstain, named
 after what was met: a block with a cost or a guard of another shape (`blockCost`, `guard:<place>`),
-infect (`infect`), a blocker that gains its controller life (`lifelink`), a damage weight that is
-no linear expression (`damage`), a block requirement (`mustBlock`, told by the search), and
+a kind that deals both life loss and poison (`mixed`), a blocker that gains its controller life in the
+regular damage step while an attacker strikes in the first one (`lifelink`: that attacker may have
+won, or killed the blocker, before the gain), a damage weight that is no linear expression (`damage`), a block requirement that no declaration found obeys (`mustBlock`), and
 
 - `blockTrigger:<why>`: a block feeds a trigger that is not bounded: a `choice` to make, a `cost`,
   toughness lost (`shrink`), an amount that is `notLinear`, an effect the net does not have
@@ -56,12 +68,14 @@ judge of every reply.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
+from functools import cached_property
 from typing import NamedTuple
 
 from .combat_effects import CONTROL_RESETS, CombatEffects, waits_on
-from .petri import ORDER, Expr, Guard, Lin, PetriNet, Transition, expr_reads, phase_place
+from .library_total import LibrarySources
+from .petri import ORDER, POISON, Expr, Guard, Lin, PetriNet, Transition, expr_reads, phase_place
 
 BLOCK_OUTPUTS = ("pair:", "owedA:", "owedB:", "owedH:", "blockedKind:", "blocking:", "firstB:", "help:",
                  "helped:", "helpTough:")
@@ -69,6 +83,8 @@ BLOCK_OUTPUTS = ("pair:", "owedA:", "owedB:", "owedH:", "blockedKind:", "blockin
 this module does not read (a block trigger)."""
 COMBAT_KINDS = frozenset({"block", "strike", "die", "assign", "hit", "pass"})
 """The transitions that may read an attacker as blocked without changing what the bound reads."""
+MUST_BLOCK = "mustBlock"
+"""The reason to abstain where no declaration found obeys the block requirements."""
 EPS = 1e-9
 
 
@@ -142,19 +158,17 @@ def _first_step(net: PetriNet, player: str, t: Transition) -> bool:
 
 def unblocked(net: PetriNet, player: str, kind: str) -> list[Lin] | str:
     """What one unblocked attacker of `kind` deals the defender: the weight of each of its `hit`
-    transitions on the defender's life lost (one per damage step it strikes in: nothing strikes
+    transitions on the defender's life lost or poison (one per damage step it strikes in: nothing strikes
     an unblocked attacker back, so a double striker makes both). A reason (`CombatModel.unknown`) when a hit is not
     of the plain shape."""
-    life, poison = _hurt(net, player)
+    hurt = _hurt(net, player)
     sources = {f"atk:{player}:{kind}", f"struck:{player}:{kind}"}
     out: list[Lin] = []
     for t in net.transitions.values():
         if t.kind != "hit" or not any(place in sources for place, _ in t.inputs):
             continue
         for place, weight in t.outputs:
-            if place == poison:
-                return "infect"
-            if place == life:
+            if place in hurt:
                 if not isinstance(weight, Lin):
                     return "damage"
                 out.append(weight)
@@ -172,10 +186,10 @@ class Over(NamedTuple):
 
 def trample(net: PetriNet, player: str, kind: str) -> list[Over] | str:
     """What one blocked attacker of `kind` still deals the defender: per pair place and damage
-    step, the weight of its `strike` on the defender's life lost (the power less the toughness
+    step, the weight of its `strike` on the defender's life lost or poison (the power less the toughness
     left of the pair's blockers and of the creatures that joined, `helpTough:`). Empty without
     trample. A reason when a strike is not of the plain shape."""
-    life, poison = _hurt(net, player)
+    hurt = _hurt(net, player)
     out: list[Over] = []
     for t in net.transitions.values():
         if t.kind != "strike" or t.side != player:
@@ -184,13 +198,23 @@ def trample(net: PetriNet, player: str, kind: str) -> list[Over] | str:
         if pair is None:
             continue
         for place, weight in t.outputs:
-            if place == poison:
-                return "infect"
-            if place == life:
+            if place in hurt:
                 if not isinstance(weight, Lin):
                     return "damage"
                 out.append(Over(pair, weight, _first_step(net, player, t)))
     return out
+
+
+def poisons(net: PetriNet, player: str, kind: str) -> bool | None:
+    """Whether attacker `kind` of `player` deals its damage to the defender as poison counters (infect),
+    not as life lost; None when it does both."""
+    life, poison = _hurt(net, player)
+    sources = {f"atk:{player}:{kind}", f"struck:{player}:{kind}"}
+    dealt = {place for t in net.transitions.values() if t.side == player and (
+                 t.kind == "hit" and any(p in sources for p, _ in t.inputs)
+                 or t.kind == "strike" and any(net.pairs.get(p) == (player, kind) for p, _ in t.reads))
+             for place, _ in t.outputs if place in (life, poison)}
+    return None if len(dealt) > 1 else poison in dealt
 
 
 class FirstStrike(NamedTuple):
@@ -250,20 +274,41 @@ def _block_shape(t: Transition, effects: CombatEffects) -> str | None:
     return None
 
 
-def _lifelink(net: PetriNet, player: str, kind: str) -> str | None:
-    """`lifelink` when a blocker's strike on attacker `kind` moves the defender's life total."""
+class LifeGain(NamedTuple):
+    """The life a blocker's strike on an attacker gives the defender."""
+
+    owed: str
+    """The place that counts the strikes it still owes: a block fills it."""
+    blocking: str
+    """The place of the creature as a blocker."""
+    weight: Expr
+    late: bool
+    """Some of those strikes come in the regular damage step."""
+
+
+def lifelink(net: PetriNet, player: str, kind: str) -> list[LifeGain]:
+    """What the defender gains from its blockers' strikes on attacker `kind` of `player`: per place of
+    strikes owed, the weight of one strike on the defender's life gained (in both damage steps the
+    same for a double striker, which owes two)."""
     defender = next(p for p in net.players if p != player)
-    marked = f"dmg:{player}:{kind}"
-    gains = any(t.kind == "strike" and t.side == defender and {marked, f"lifeGained:{defender}"} <= {p for p, _ in t.outputs}
-                for t in net.transitions.values())
-    return "lifelink" if gains else None
+    marked, gained = f"dmg:{player}:{kind}", f"lifeGained:{defender}"
+    found: dict[tuple[str, str], list[Transition]] = {}
+    for t in net.transitions.values():
+        if t.kind == "strike" and t.side == defender and {marked, gained} <= {p for p, _ in t.outputs}:
+            # (a strike of its own attackers, in its turn, reads no `blocking:`)
+            blocker = next((p for p, _ in t.reads if p.startswith("blocking:")), None)
+            if blocker is not None:
+                found.setdefault((t.inputs[0][0], blocker), []).append(t)
+    return [LifeGain(owed, blocker, weight, any(not _first_step(net, player, t) for t in strikes))
+            for (owed, blocker), strikes in found.items() for place, weight in strikes[0].outputs if place == gained]
 
 
 def between_steps(net: PetriNet, player: str, effects: CombatEffects) -> str | None:
     """Why the damage of the second step may depend on what the first-strike step did, beyond the
     creatures it killed: a creature dying in combat (`death`) or a strike of that step (`hit`)
-    changes a place the damage weights read, or feeds a trigger that resolves by itself. None
-    when neither happens."""
+    changes a place the damage weights read, or feeds a trigger that resolves by itself, or gives
+    poison counters that turn something on (`CombatEffects.turns_on`). None when neither happens."""
+    poison = _hurt(net, player)[1]
     for t in net.transitions.values():
         if t.kind == "die":
             own: tuple[str, ...] = ("dmg:", "pair:", "blockedKind:", "blocking:", "fallen:")
@@ -274,7 +319,8 @@ def between_steps(net: PetriNet, player: str, effects: CombatEffects) -> str | N
         else:
             continue
         changed = [place for place, _ in (*t.inputs, *t.outputs) if not place.startswith(own)]
-        if any(place in effects.read or effects.forces(place) for place in changed):
+        if any(place in effects.read or effects.forces(place) or place == poison and effects.turns_on(place)
+               for place in changed):
             return "death" if t.kind == "die" else "hit"
     return None
 
@@ -339,6 +385,12 @@ class AttackerArcs:
     first: list[FirstStrike] = field(default_factory=list)
     """The blockers' strikes that come before its own in the second damage step."""
     lethal: list[Guard] = field(default_factory=list)
+    gains: list[LifeGain] = field(default_factory=list)
+    """The life the blockers' strikes on it give the defender."""
+    early: bool = False
+    """It deals damage in the first-strike damage step."""
+    poison: bool = False
+    """Its damage to the defender is poison counters (infect), not life lost."""
     pending: list[str] = field(default_factory=list)
     """Trigger places of abilities on a blocked attacker of the kind: a token there, no bound."""
     unknown: str | None = None
@@ -356,16 +408,27 @@ class AttackerArcs:
         return total > 0 and any(marking.get(g.place, 0.0) + total >= g.rhs.value(marking) for g in self.lethal)
 
 
+class Dealt(NamedTuple):
+    """What a combat does to the defender, each toward its own total."""
+
+    life: float
+    """Life lost, less the life gained."""
+    poison: float
+    """Poison counters."""
+
+
 class CombatModel:
     """`player`'s combat as the bound reads it: each attacker kind's blocks and damage arcs."""
 
-    def __init__(self, net: PetriNet, player: str, *, must_block: bool = False) -> None:
+    def __init__(self, net: PetriNet, player: str, *, required: Sequence[Guard] = ()) -> None:
         self.net = net
         self.player = player
-        self.must_block = must_block
-        """The net has a block requirement for this combat: the defender is not free to choose."""
+        self.required = tuple(required)
+        """The block requirements (`petri_combat.block_requirements`): the declaration ends once they hold."""
         self.attackers: dict[str, AttackerArcs] = {}
-        sources = {place for t in net.transitions.values() if t.kind == "attack" and t.side == player
+        self.attacks = sorted((t for t in net.transitions.values() if t.kind == "attack" and t.side == player),
+                              key=lambda t: t.id)
+        sources = {place for t in self.attacks
                    for place, _ in t.outputs if place.startswith("atk:")}
         life = _hurt(net, player)[0]
         self.riders: list[Lin] = []
@@ -404,14 +467,23 @@ class CombatModel:
                 arcs.unknown = arcs.unknown or strikes
             else:
                 arcs.strikes = strikes
-            arcs.unknown = arcs.unknown or _lifelink(net, player, kind)
-            if between is not None and (arcs.first or {"firstStrike", "doubleStrike"} &
-                                        set(net.kinds[(player, kind)]["keywords"])):
+            arcs.gains = lifelink(net, player, kind)
+            arcs.early = bool({"firstStrike", "doubleStrike"} & set(net.kinds[(player, kind)]["keywords"]))
+            if between is not None and (arcs.first or arcs.early):
                 arcs.unknown = arcs.unknown or f"firstStrike:{between}"
+            infect = poisons(net, player, kind)
+            arcs.poison = bool(infect)
+            if infect is None:
+                arcs.unknown = arcs.unknown or "mixed"
             why, arcs.pending = _blocked_effect(net, player, kind, self.effects)
             if why is not None:
                 arcs.unknown = arcs.unknown or f"blockedEffect:{why}"
             self.attackers[place] = arcs
+
+    @cached_property
+    def library(self) -> LibrarySources:
+        """What takes cards out of the defender's library (read when it is first asked for)."""
+        return LibrarySources(self.net, self.player)
 
     def attacking(self, marking: Mapping[str, float]) -> list[AttackerArcs]:
         """The attacker kinds in this combat: unblocked, or blocked in a pair."""
@@ -421,8 +493,6 @@ class CombatModel:
 
     def abstains(self, marking: Mapping[str, float]) -> str | None:
         """Why there is no bound at `marking` (a primitive's name), None when there is one."""
-        if self.must_block:
-            return "mustBlock"
         attacking = self.attacking(marking)
         for arcs in attacking:
             if arcs.unknown is not None:
@@ -432,6 +502,10 @@ class CombatModel:
             count = marking.get(arcs.place, 0.0) + marking.get("blockedKind:" + arcs.place[4:], 0.0)
             if count > 1 and arcs.first and any(not over.first for over in arcs.strikes):
                 return "firstStrike:shared"
+        if any(arcs.early for arcs in attacking) and any(
+                gain.late and (marking.get(gain.blocking, 0.0) > 0 or marking.get("bf" + gain.blocking[8:], 0.0) > 0)
+                for arcs in attacking for gain in arcs.gains):
+            return "lifelink"
         if self.rider_unknown and attacking:
             return "damage"
         return None
@@ -452,31 +526,65 @@ class CombatModel:
                   if marking.get(source, 0.0) != marking.get(place, 0.0)}
         return {**marking, **copied} if copied else marking
 
+    def left(self, marking: Mapping[str, float]) -> Dealt:
+        """What the defender can still take of each before it loses."""
+        q = self.effects.defender
+        return Dealt(marking.get(f"startLife:{q}", 0.0) + marking.get(f"lifeGained:{q}", 0.0) - marking.get(f"lifeLost:{q}", 0.0),
+                     POISON - marking.get(f"poison:{q}", 0.0))
+
     def damage_through(self, marking: Mapping[str, float]) -> float:
-        """The damage the defender takes from this combat as `marking` declares it: each unblocked
+        """The damage the defender takes from this combat as `marking` declares it (`dealt`), as one
+        number in life: poison scaled to the life left, whichever of the two comes nearer to killing.
+        It reaches the life left when the combat is lethal."""
+        return self._through(marking)[0]
+
+    def _through(self, marking: Mapping[str, float]) -> tuple[float, float]:
+        """(`damage_through`, the total that comes less near, 0 when no poison is dealt): a block that
+        only lowers the second one is progress too, when both are lethal."""
+        life, poison = self.dealt(marking)
+        if poison <= 0 and not any(arcs.poison for arcs in self.attacking(marking)):
+            return life, 0.0
+        left = self.left(marking)
+        scaled = poison * max(1.0, left.life) / max(1.0, left.poison)
+        return max(life, scaled), min(life, scaled)
+
+    def dealt(self, marking: Mapping[str, float]) -> Dealt:
+        """What the defender takes from this combat as `marking` declares it, life lost and poison
+        counters apart: each unblocked
         attacker's hits, each blocked attacker's excess over its blockers (`trample`; not the one
         a first striker killed before it struck), what lands with the first unblocked hit, and the
         life the triggers still waiting on those blocks take from the defender, less what they
-        give it. Only where `abstains` is None."""
+        give it and what its blockers' own strikes do (`lifelink`): under 0 when it ends up with more
+        life than it had. Only where `abstains` is None."""
         declared, marking = marking, self.resolved(marking)
-        total = 0.0
+        total = poison = 0.0
         if marking is not declared:
             defender = self.effects.defender
+            poison = marking.get(f"poison:{defender}", 0.0) - declared.get(f"poison:{defender}", 0.0)
             for place, sign in ((f"lifeLost:{defender}", 1.0), (f"lifeGained:{defender}", -1.0)):
                 total += sign * (marking.get(place, 0.0) - declared.get(place, 0.0))
         marking = self.as_damage_begins(marking)
         free = False
         for arcs in self.attackers.values():
             count = marking.get(arcs.place, 0.0)
+            through = self.tramples(arcs, marking)
             if count > 0:
                 free = True
                 for weight in arcs.hits:
-                    total += count * weight.value(marking)
-            total += self.tramples(arcs, marking)
+                    through += count * weight.value(marking)
+            if arcs.poison:
+                poison += through
+            else:
+                total += through
+            total -= self.healed(arcs, marking)
         if free:
             for weight in self.riders:
                 total += weight.value(marking)
-        return total
+        return Dealt(total, poison)
+
+    def healed(self, arcs: AttackerArcs, marking: Mapping[str, float]) -> float:
+        """The life the blockers of one kind's attackers give the defender by striking them."""
+        return sum(owed * gain.weight.value(marking) for gain in arcs.gains if (owed := marking.get(gain.owed, 0.0)) > 0)
 
     def tramples(self, arcs: AttackerArcs, marking: Mapping[str, float]) -> float:
         """What the blocked attackers of one kind deal over their blockers at `marking`."""
@@ -485,24 +593,41 @@ class CombatModel:
             over = [(blocked, strike) for blocked, strike in over if strike.first]
         return sum(blocked * strike.weight.value(marking) for blocked, strike in over)
 
+    def unmet(self, marking: Mapping[str, float]) -> set[str]:
+        """The places of the block requirements that do not hold at `marking`: attackers still to
+        block (`atk:`), creatures that still have to block (`bf:`). Empty: the declaration is legal."""
+        return {g.place for g in self.required if not g.holds(marking)}
+
+    def least(self, marking: Mapping[str, float]) -> tuple[float, tuple[str, ...]] | None:
+        """The declaration found that lets the least damage through, no block included where that is
+        legal: (damage through, its blocks' ids). None when none found obeys the block requirements."""
+        best = self.strongest(marking, 1)
+        if self.unmet(marking):
+            return best[0] if best else None
+        none = self.damage_through(marking)
+        return best[0] if best and best[0][0] < none else (none, ())
+
     def strongest(self, marking: Mapping[str, float], limit: int) -> list[tuple[float, tuple[str, ...]]]:
         """The block declarations that let the least damage through, the least first (among
         equals the fewest blocks): (damage through, the blocks' ids in the order to fire them,
         first blocks before joins). At most `limit`; the empty declaration is not listed.
 
         A beam over the net's own blocks: from each declaration kept, every enabled block that
-        lowers the damage is tried, and the `2 * limit` best go on (at least 4). The search is
+        lowers the damage (or, at equal damage, the other of life and poison: `_through`), or that a
+        requirement asks for (`unmet`), is tried, and the `2 * limit` best go on (at least 4). A declaration that leaves a requirement unmet goes on but is not
+        listed: the defender cannot make it. The search is
         greedy, so the least listed is an upper bound on the true least; it never lists a
         declaration the net does not allow, and a block that stops nothing is not added."""
         order = [t for arcs in self.attacking(marking) for t in arcs.blocks]
         order.sort(key=lambda t: (join(t), t.id))
         at = {t.id: i for i, t in enumerate(order)}
         width = max(4, 2 * limit)
-        beam: list[tuple[float, tuple[str, ...], dict[str, float]]] = [(self.damage_through(marking), (), dict(marking))]
-        found: dict[tuple[str, ...], float] = {}
+        beam: list[tuple[tuple[float, float], tuple[str, ...], dict[str, float]]] = [(self._through(marking), (), dict(marking))]
+        found: dict[tuple[str, ...], tuple[float, float]] = {}
         for _ in range(64):
-            reached: dict[tuple[str, ...], tuple[float, dict[str, float]]] = {}
-            for value, chosen, current in beam:
+            reached: dict[tuple[str, ...], tuple[tuple[float, float], dict[str, float]]] = {}
+            for (value, other), chosen, current in beam:
+                asked = self.unmet(current)
                 for t in order:
                     if not self.net.enabled(current, t):
                         continue
@@ -510,14 +635,15 @@ class CombatModel:
                     if key in reached or key in found:
                         continue
                     child = self.net.fire(current, t)
-                    through = self.damage_through(child)
-                    if through < value - EPS:
+                    through = self._through(child)
+                    if through[0] < value - EPS or through[0] <= value + EPS and through[1] < other - EPS or any(place in asked for place, _ in t.inputs):
                         reached[key] = (through, child)
             if not reached:
                 break
             ranked = sorted(reached.items(), key=lambda item: (item[1][0], item[0]))
-            for key, (through, _) in ranked:
-                found[key] = through
+            for key, (through, child) in ranked:
+                if not self.unmet(child):
+                    found[key] = through
             beam = [(through, key, child) for key, (through, child) in ranked[:width]]
         best = sorted(found.items(), key=lambda item: (item[1], len(item[0]), item[0]))[:limit]
-        return [(through, key) for key, through in best]
+        return [(through[0], key) for key, through in best]

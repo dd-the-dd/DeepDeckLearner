@@ -21,6 +21,9 @@ What makes the first half reach anything:
 - one move is an action plus the choices it leaves owing (`OWED`: where an Equipment goes, a
   trigger's target): half an action is never valued;
 - X is tested when a position is made, not when its turn comes;
+- a position where X holds with choices of mine still open (a trigger waiting, a spell kept on the
+  stack to be copied) is finished up first (`SubgoalSearch.finish_up`): a loop that can go on would
+  otherwise take the judge's budget;
 - positions are ordered by their distance to X, then by the mana still to be made;
 - of several subgoals, the one whose search came nearest gets most of the work (`Effort`).
 
@@ -31,6 +34,30 @@ size. Conditions my own places appear in together (one attacker's power against 
 that lever: the cost is the best split between raising it for some and removing the others. One
 step backward: the cheapest of my moves that would help, with its own failing conditions and the mana
 it lacks. It is an estimate, not a bound (one action may do several things), and is used for order only.
+
+**Attack first, finish after** (`SubgoalSearch.after_combat`). The subgoals ask for a lethal attack. One
+more search looks for the other kind of line: a position where, once the attack is over against its
+best block, the cards I kept finish the turn (`subgoal_sources.after_combat`). It starts with the
+root (attack at once, keep every card), and the judge starts at the beginning of combat, so nothing
+is spent there on what could be cast before.
+
+**One block at a time** (`SubgoalPlanner._by_cases`). A finish after combat has to beat every block, and an
+AND node adds up what each still costs: with many blocks to answer, the attack looks dearer than any
+move that puts it off, and the budget goes there. So the judge first settles on an attack (with
+everything, then with a kind or two kept home) and proves its blocks one after the other, each with
+a budget of its own, the next attack taking over at the first block that holds. The blocks are nodes
+of the one proof tree, which is then finished and verified as any other.
+
+**After the blocks** (`SubgoalPlanner._after_blocks`). Where the opponent's library can be emptied, some moves only count
+once blocks are declared (each blocker of an attacker made its controller draw, and may then go back to
+the hand a later spell empties). When a block is not proven at once, the subgoals on the library are read
+there, searched for with my moves of that step, and the judge gets the positions reached.
+
+**The order of the game is the judge's** (`Mover.legal`): a trigger of mine goes on the stack first, then the
+draws that wait are made, then I move. The planner searches by that rule and plays the draws itself, one
+way: a card nobody knows when it can be one. Its moves are then followed from every card the draw may
+bring (`_follow`), each position they lead to proven, so a plan that needs one card to come is dropped.
+The judge takes a planned move only where its own rules allow it (`ChildGenerator.planned_child`).
 
 There is no dead-end cut. "No helpful move can be paid for any more" is not a proof: a move may
 untap a source, or a trigger may help for free. Such a position goes to the back of the queue.
@@ -43,7 +70,7 @@ import itertools
 import math
 import os
 import time
-from collections import Counter, defaultdict
+from collections import Counter, defaultdict, deque
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
@@ -60,9 +87,23 @@ from .adversarial import (
     marking_key,
     phase_place,
 )
-from .petri import Expr, Guard, Least, Lin, PetriNet, Transition, Unless
+from .petri import Expr, Guard, Least, Lin, PetriNet, Transition, Unless, const
 from .petri_net import expr_reads
-from .subgoal_sources import Subgoal, falls_short, propose
+from .petri_zones import BATTLEFIELD_ZONES
+from .proof_search import MEMORY_EVERY
+from .search_state import default_memory_mb
+from .subgoal_sources import (
+    EMPTY_LIBRARY,
+    NOT_BEFORE_COMBAT,
+    NOTHING,
+    Subgoal,
+    after_combat,
+    falls_short,
+    finish,
+    library_goals,
+    mana_yields,
+    propose,
+)
 
 COMBAT_BOUND = "combat-bound"
 """The planner's name: its subgoals come from the combat bound (`subgoal_sources.py`)."""
@@ -70,6 +111,8 @@ NONE = "none"
 """No planner (the default)."""
 OWED = frozenset({"attach", "trigger"})
 """The kinds of a choice a move of mine leaves owing before anything else."""
+FINISHING = 64
+"""Positions `SubgoalSearch.finish_up` looks at."""
 OWED_DEPTH = 6
 """Owed choices in a row taken as part of one move."""
 MAX_GOALS = 24
@@ -82,14 +125,31 @@ JUDGE_NODES = 400
 JUDGE_SHORT = 40
 """The same where the combat bound still finds a block that saves the opponent: a win there is
 one the bound does not read, worth a look and no more."""
+JUDGE_AT_ONCE = 4000
+"""The same for attacking at once with every card kept: one position, and every block to answer."""
+ATTACKS_TRIED = 3
+"""The attacks the judge takes one block at a time (`SubgoalPlanner._by_cases`), the most promising first."""
+KEPT_HOME = 2
+"""The kinds of attackers at most kept home in one of those attacks."""
+ATTACKS_VALUED = 16
+"""The attacks valued to choose them."""
+OUTCOMES = 128
+"""The positions a plan may lead to at most, one for each way its draws may go."""
+AFTER_BLOCKS = 64
+"""Expansions of the search for the library's subgoals once one block is declared."""
+AFTER_BLOCKS_JUDGED = 2
+"""The positions it reaches that the judge looks at, with `JUDGE_AT_ONCE` expansions each."""
+BARREN = 300
+"""Positions `SubgoalSearch.after_combat` values before the first one it would have judged: past them
+it gives up (these cards do not win after combat)."""
+AFTER_COMBAT = Subgoal("after_combat", "attack, then finish", (Guard(NOTHING, ">=", const(1)),))
+"""What `SubgoalSearch.after_combat` looks for: its condition never holds, the search reads positions."""
 JUDGE_SHARE = 0.25
 """The share of the planner's time left that one position reached may take."""
 UNPAID = 100.0
 """Added to the distance through a move the mana left cannot pay for."""
 REMEMBERED = 2000
 """Readings one list of conditions keeps the cost of."""
-NOT_BEFORE_COMBAT = frozenset({"pass", "attack", "block", "draw", "assign", "strike", "hit"})
-"""The transitions that never fire while the planner searches."""
 
 
 def default_subgoal_planner() -> str:
@@ -187,16 +247,24 @@ class Levers:
         return self.steps(left - right, self.down.get(g.place, 0.0)), self.lift(g.rhs, left, m)
 
 
+def _most(e: Expr) -> float:
+    """The most a weight can be: its constant, the constant side of the smaller of two (one more
+    counter where there is one), else `inf`."""
+    if isinstance(e, Least):
+        return min(_most(e.a), _most(e.b))
+    amount = e.constant()
+    return INF if amount is None else amount
+
+
 def changes(t: Transition) -> dict[str, float]:
-    """What a transition adds to each place less what it takes (`inf` for an amount read from
-    the marking), mana left out."""
+    """What a transition adds to each place less what it takes (the most it can be, `_most`),
+    mana left out."""
     out: dict[str, float] = {}
     for sign, arcs in ((1.0, t.outputs), (-1.0, t.inputs)):
         for place, weight in arcs:
             if place.startswith("mana:"):
                 continue
-            amount = weight.constant()
-            moved = sign * (INF if amount is None else amount)
+            moved = sign * _most(weight)
             total = out.get(place, 0.0) + moved
             out[place] = moved if math.isnan(total) else total
     return {p: v for p, v in out.items() if v}
@@ -229,15 +297,13 @@ class ManaLeft:
     def __init__(self, mover: Mover, player: str) -> None:
         self.pool = f"mana:{player}"
         self.colours = [p for p in mover.mana_places if p != self.pool]
-        self.yields: dict[str, float] = {}
+        self.yields = mana_yields(mover, player)
         self.makes: dict[str, set[str]] = {}
         for ability in mover.mana:
             if ability.provenance.get("convoke"):
                 continue
-            made = sum(w.constant() or 0.0 for p, w in ability.outputs if p == self.pool)
             for place, _ in ability.inputs:
                 if not place.startswith("mana:"):
-                    self.yields[place] = max(self.yields.get(place, 0.0), made)
                     self.makes.setdefault(place, set()).update(p for p, _ in ability.outputs if p in self.colours)
 
     def total(self, m: Mapping[str, float]) -> float:
@@ -416,6 +482,8 @@ class SubgoalSearch:
         self._choices = frozenset(t.id for t in moves)
         self.expanded = 0
         self.generated = 0
+        self.lost = 0
+        """The moves left out because I lose by making them."""
 
     def distance(self, goal: Subgoal) -> Distance:
         return Distance(self.net, self.player, goal, self.levers, self.mana, self._choices)
@@ -436,43 +504,115 @@ class SubgoalSearch:
     def _moves(self, marking: Mapping[str, float],
                choices: Sequence[Transition] | None = None) -> list[tuple[Move, dict[str, float], str]]:
         out = []
+        # (`mover.moves` puts my triggers first by itself, unless it is given the choices)
+        ordered = choices is not None or any(v > 0 and p.startswith("drawReq:") for p, v in marking.items())
+        legal = {t.id for t in self.mover.legal(marking)} if ordered else None
         for steps, child in self.mover.moves(marking, choices=choices, forced=choices is None):
             last = self.net.transitions[steps[-1].transition]
             kind = last.kind
-            if kind in NOT_BEFORE_COMBAT or last.side not in (None, self.player):
+            if kind in NOT_BEFORE_COMBAT or last.side not in (None, self.player) or \
+                    legal is not None and last.id not in legal:
                 continue
             if self.net.waiting(child):
                 child = self.net.resolve_held(child)
             if any(child.get(p, 0.0) > 0 for p in self.owed_places):
                 continue
+            if child.get(f"Lost:{self.player}", 0.0) >= 1:
+                self.lost += 1  # the move cost me the game: a subgoal reached there is worth nothing
+                continue
             out.append((steps, child, kind))
         return out
 
+    def drawn(self, marking: Mapping[str, float]) -> tuple[tuple[Move, ...], dict[str, float]]:
+        """The draws that wait, made one way: (the draws, the position after them). Of the ways one may
+        go, a card I do not know, else the card with the most copies left. It stops where a draw ends
+        the game or leaves the opponent a choice: what follows is the judge's."""
+        moves: list[Move] = []
+        here = dict(marking)
+
+        def order(t: Transition) -> tuple[bool, bool, bool, float, str]:
+            left = here.get(f"lib:{t.side}:{t.card}", 0.0)
+            return t.side == self.player, t.kind != "draw", t.card is not None, -left, t.id
+
+        while waiting := self.mover.draws_waiting(here):
+            t = min(waiting, key=order)
+            after = self.net.resolve_held(self.mover.settle(self.net.fire(here, t)))
+            if any(after.get(f"Lost:{q}", 0.0) >= 1 for q in self.net.players) or \
+                    any(after.get(p, 0.0) > 0 for p in self.owed_places):
+                break
+            moves.append((Step(t.id),))
+            here = after
+        return tuple(moves), here
+
     def children(self, marking: Mapping[str, float], goal: Subgoal) -> list[tuple[tuple[Move, ...], dict[str, float]]]:
-        """Each action with the choices it leaves owing, once per position reached."""
+        """Each action with the choices it leaves owing, once per position reached. The draws that wait
+        are made first, and those an action asks for right after it, unless `goal` holds before."""
         out: list[tuple[tuple[Move, ...], dict[str, float]]] = []
         seen = {marking_key(marking)}
-        todo: list[tuple[tuple[Move, ...], dict[str, float]]] = [((s,), c) for s, c, _ in self._moves(marking)]
+        opened: dict[Any, int] = {}
+        """The positions with a choice still owed, by the fewest moves that made them: a loop of
+        triggers makes the same ones again and again."""
+        before, here = self.drawn(marking)
+        if before and goal.reached(here):
+            return [(before, here)]
+        todo: list[tuple[tuple[Move, ...], dict[str, float]]] = [((*before, s), c) for s, c, _ in self._moves(here)]
         while todo:
             moves, child = todo.pop()
-            if len(moves) <= OWED_DEPTH and not goal.reached(child) and (owed := self.owed(child)):
+            if not goal.reached(child):
+                more, child = self.drawn(child)
+                moves = (*moves, *more)
+            key = marking_key(child)
+            actions = sum(self.net.transitions[move[-1].transition].kind not in {"draw", "dredge"} for move in moves)
+            if actions <= OWED_DEPTH and not goal.reached(child) and (owed := self.owed(child)):
+                if opened.get(key, INF) <= actions:
+                    continue
+                opened[key] = actions
                 after = self._moves(child, owed if self._held_to(child, owed) else None)
                 if after and all(kind in OWED for _, _, kind in after):
                     todo += [((*moves, s), c) for s, c, _ in after]
                     continue
-            key = marking_key(child)
             if key not in seen:
                 seen.add(key)
                 out.append((moves, child))
         out.sort(key=lambda item: [[(s.transition, s.times) for s in move] for move in item[0]])
         return out
 
+    def unfinished(self, marking: Mapping[str, float]) -> set[str]:
+        """The places that keep me from going on to combat until a move of mine empties them: a
+        trigger of mine that waits, whatever closes my pass out of the main phase. Not a draw: once
+        the subgoal holds, those that wait are the judge's to make."""
+        passing = self.net.transitions.get(f"pass:{self.player}:main1")
+        closed = {g.place for g in passing.guards if not g.holds(marking)} if passing is not None else set()
+        return {p for p in {*closed, *self.mover.pending} if marking.get(p, 0.0) > 0 and not p.startswith("drawReq:")}
+
+    def finish_up(self, marking: Mapping[str, float], goal: Subgoal) -> tuple[tuple[Move, ...], dict[str, float]] | None:
+        """The fewest moves from a position where `goal` holds to one where it still does and nothing
+        is `unfinished`: (the moves, that position). Only moves that take a token from an
+        unfinished place. None within `FINISHING` positions."""
+        todo: deque[tuple[tuple[Move, ...], dict[str, float]]] = deque([((), dict(marking))])
+        seen = {marking_key(marking)}
+        while todo:
+            moves, here = todo.popleft()
+            waiting = self.unfinished(here)
+            if not waiting:
+                return moves, here
+            for steps, child, _ in self._moves(here):
+                last = self.net.transitions[steps[-1].transition]
+                key = marking_key(child)
+                if key in seen or len(seen) >= FINISHING or not goal.reached(child) or \
+                        not any(p in waiting for p in (*(p for p, _ in last.inputs), *last.resets)):
+                    continue
+                seen.add(key)
+                todo.append(((*moves, steps), child))
+        return None
+
     def reach(self, marking: Mapping[str, float], goal: Subgoal,
               deadline: float = math.inf, effort: Effort | None = None) -> Iterator[Reached | None]:
         """The positions where `goal` holds, as they are found; None after every expansion, so
         another subgoal may have its turn (`effort`, kept up to date, says whose it is). Ends when no position
         is left, or at `deadline`. One where the goal holds is not searched further: what follows is
-        the proof search's question."""
+        the proof search's question. One with choices of mine still open is given finished up first
+        (`finish_up`), then as it is."""
         distance = self.distance(goal)
         start = dict(marking)
         serial = itertools.count()
@@ -490,6 +630,8 @@ class SubgoalSearch:
                 self.generated += 1
                 effort.made += 1
                 if goal.reached(child):
+                    if self.unfinished(child) and (done := self.finish_up(child, goal)) is not None:
+                        yield Reached(done[1], (*moves, *more, *done[0]), goal)
                     yield Reached(child, (*moves, *more), goal)
                     continue
                 far = distance(child)
@@ -498,66 +640,186 @@ class SubgoalSearch:
             yield None
 
 
+    def _to_combat(self, marking: Mapping[str, float]) -> tuple[Move, dict[str, float]] | None:
+        """My pass from the main phase into combat, the opponent passing: (the move, my position
+        there). None when there is none to make, or a choice of theirs comes first."""
+        passing = self.net.transitions.get(f"pass:{self.player}:main1")
+        if passing is None or not self.net.enabled(marking, passing):
+            return None
+        after = self.net.resolve_held(self.net.fire(marking, passing))
+        if any(after.get(p, 0.0) > 0 for p in self.owed_places):
+            return None
+        return (Step(passing.id),), after
+
+    def after_combat(self, judge: AndOrSearch, marking: Mapping[str, float], deadline: float,
+                     effort: Effort) -> Iterator[Reached | None]:
+        """The positions from which attacking and then playing what I kept may win this turn
+        (`subgoal_sources.after_combat`), `marking` itself first, each as my position at the
+        beginning of combat; None after every expansion. Best first: the fewest moves left after
+        combat, then the least life left, then the fewest moves made. `effort.closest` is that
+        least number of moves (`UNPAID` while there is no such position)."""
+        serial = itertools.count()
+        start = dict(marking)
+        heap: list[tuple[float, float, int, int, dict[str, float], tuple[Move, ...]]] = []
+
+        def push(at: dict[str, float], moves: tuple[Move, ...]) -> None:
+            found = after_combat(judge, at)
+            left, life = (UNPAID, 0.0) if found is None else (float(found[0]), found[1])
+            effort.closest = min(effort.closest, left)
+            heapq.heappush(heap, (left, life, len(moves), next(serial), at, moves))
+
+        push(start, ())
+        yield None
+        seen = {marking_key(start)}
+        while heap and time.perf_counter() < deadline:
+            if effort.closest >= UNPAID and len(seen) > BARREN:
+                return
+            left, _, _, _, here, moves = heapq.heappop(heap)
+            if left < UNPAID and (combat := self._to_combat(here)) is not None:
+                yield Reached(combat[1], (*moves, combat[0]), AFTER_COMBAT)
+            self.expanded += 1
+            for more, child in self.children(here, AFTER_COMBAT):
+                if (key := marking_key(child)) in seen:
+                    continue
+                if time.perf_counter() >= deadline:
+                    return
+                seen.add(key)
+                self.generated += 1
+                effort.made += 1
+                push(child, (*moves, *more))
+            yield None
+
+
 # -- having X, do I win -----------------------------------------------------------------------------
 
 
-def graft(search: AndOrSearch, marking: Mapping[str, float], moves: Sequence[Move]) -> Node | None:
+def _opened(search: AndOrSearch, node: Node, their_plan: frozenset[str], path: Sequence[Node]) -> bool:
+    """Make `node`'s children as the search does, if it has none yet; False where the game is over."""
+    if not node.evaluated:
+        search._init(node, True)
+    if node.terminal is not None:
+        return False
+    if node.children is None:
+        search._expand(node, their_plan, True, path)
+    return True
+
+
+def into_blocks(search: AndOrSearch, root: Node, home: frozenset[str], their_plan: frozenset[str]) -> Node | None:
+    """The node where the opponent declares its blocks, in `root`'s tree, once I attack with everything
+    but the attack transitions `home`. None when the way there is not only attacks and passes."""
+    node, path = root, [root]
+    follow: Node | None
+    while _opened(search, node, their_plan, path):
+        if node.blocks_ok:
+            return node
+        children = node.children or []
+        if node.mine:
+            kinds = [(search.net.transitions[steps[-1].transition], steps[-1].times, c) for steps, c in children if steps]
+            attacks = [(t.id, times, c) for t, times, c in kinds if t.kind == "attack" and t.id not in home]
+            if attacks:
+                first = attacks[0][0]  # all there are of that kind
+                follow = max((a for a in attacks if a[0] == first), key=lambda a: a[1])[2]
+            else:
+                follow = next((c for t, _, c in kinds if t.kind == "pass"), None)
+        else:
+            follow = next((c for steps, c in children if not steps), None)  # they pass
+        if follow is None or any(follow is n for n in path):
+            return None
+        node = follow
+        path.append(node)
+    return None
+
+
+def graft(search: AndOrSearch, marking: Mapping[str, float], moves: Sequence[Move],
+          prove: Callable[[Node, frozenset[str]], bool] | None = None, deadline: float = math.inf) -> Node | None:
     """Join `marking` to the position `moves` lead to, just proven by `search.prove`, in that
     proof's own tree: each position on the way becomes a node with all its children (my moves, the
     opponent's answers), as the search makes them, and the numbers are passed up. The tree is then
-    the root's: `prove(marking, resume=True)` goes on from it. None when the moves cannot be
-    followed there (the opponent owes a choice, the game ends on the way)."""
+    the root's: `prove(marking, resume=True)` goes on from it. Where a draw on the way may go several
+    ways, `moves` lead to several positions: `prove` is asked to prove each one that is not yet
+    (none: they must be). None when one is not proven, or when the moves cannot be followed there (the
+    judge's rules refuse one, the opponent owes a choice, the game ends on the way)."""
     root = Node(search.net.settle(marking), mine=True)
     search.my_moves.held_out = set() if search.threatened(root.marking) else set(search.survival_only)
     search._dead()
     root = search._table.setdefault(search._key(root), root)
     their_plan = frozenset(search.h(root.marking, theirs=True).plan)
-    node, path = root, [root]
-
-    def expand(at: Node) -> bool:
-        if not at.evaluated:
-            search._init(at, True)
-        if at.terminal is not None:
-            return False
-        if at.children is None:
-            search._expand(at, their_plan, True, path)
-        return True
-
-    for steps in moves:
-        if not expand(node):
-            return None
-        wanted = [(s.transition, s.times) for s in steps]
-        child = next((c for s, c in node.children or [] if [(x.transition, x.times) for x in s] == wanted), None)
-        if child is None:
-            # a move the proof search leaves out (its relevance filter, another payment): one more child
-            current = dict(node.marking)
-            for step in steps:
-                for _ in range(step.times):
-                    if not search.net.enabled(current, search.net.transitions[step.transition]):
-                        return None
-                    current = search.net.fire(current, step.transition)
-            land = search.net.transitions[steps[-1].transition].kind == "land"
-            search._attach(node, steps, Node(search.my_moves.settle(current), mine=land), True)
-            assert node.children is not None
-            child = node.children[-1][1]
-        path.append(child)
-        if not child.mine:
-            if not expand(child):
-                return None
-            child = next((c for s, c in child.children or [] if not s), None)  # they pass
-            if child is None:
-                return None
-            path.append(child)
-        node = child
-    if not node.proven:
+    ends = _follow(search, root, moves, their_plan, deadline)
+    if ends is None or not all(end.proven or prove is not None and prove(end, their_plan) for end in ends):
         return None
-    search._propagate(node)
+    for end in ends:
+        search._propagate(end)
     search._tree = (frozenset(search.my_moves.banned | search.my_moves.held_out), True, search.holdings)
     return root
 
 
+def _follow(search: AndOrSearch, start: Node, moves: Sequence[Move], their_plan: frozenset[str],
+            deadline: float = math.inf) -> list[Node] | None:
+    """The nodes `moves` lead to from `start`, the opponent passing after each: every position on the way
+    with all its children. One node, or one per way the draws among `moves` may go: the moves after
+    a draw are followed from each card it may bring. None when they cannot be followed from one of
+    them, or lead to more than `OUTCOMES`."""
+    ends: dict[int, Node] = {}
+    seen: set[tuple[int, int]] = set()
+    todo: list[tuple[Node, int, list[Node]]] = [(start, 0, [start])]
+    while todo:
+        node, made, path = todo.pop()
+        if (id(node), made) in seen:
+            continue  # (two orders of the same cards)
+        seen.add((id(node), made))
+        if made == len(moves) or search.terminal(node.marking, horizon=False) == "win":
+            ends[id(node)] = node  # (a win on the way: nobody answers any more)
+            if len(ends) > OUTCOMES:
+                return None
+            continue
+        if time.perf_counter() >= deadline or not _opened(search, node, their_plan, path):
+            return None
+        reached = _step(search, node, moves[made], their_plan, path)
+        if not reached:
+            return None
+        for child in reached:
+            way = [*path, child]
+            if not child.mine and search.terminal(child.marking, horizon=False) != "win":
+                if not _opened(search, child, their_plan, way):
+                    return None
+                passed = next((c for s, c in child.children or [] if not s), None)  # they pass
+                if passed is None:
+                    return None
+                child = passed
+                way.append(child)
+            todo.append((child, made + 1, way))
+    return list(ends.values())
+
+
+def _step(search: AndOrSearch, node: Node, steps: Move, their_plan: frozenset[str], path: Sequence[Node]) -> list[Node]:
+    """The nodes the planned move `steps` leads to from `node`, whose children are made: one, or for a
+    draw one per card it may bring. [] when the judge does not allow it there."""
+    children = node.children or []
+    if search.my_moves.is_draw(search.net.transitions[steps[-1].transition]):
+        chance = next((c for _, c in children if c.outcomes is not None), None)
+        if chance is not None:
+            return [c for _, c in chance.children or []] if _opened(search, chance, their_plan, [*path, chance]) else []
+        draws = [(s, c) for s, c in children if s and search.my_moves.is_draw(search.net.transitions[s[-1].transition])]
+        if len(draws) == 1:
+            return [draws[0][1]]  # (from another card drawn before, this one may be another too)
+        return [c for s, c in draws if s[-1].transition == steps[-1].transition]
+    wanted = [(s.transition, s.times) for s in steps]
+    child = next((c for s, c in children if [(x.transition, x.times) for x in s] == wanted), None)
+    if child is None:
+        # a move the proof search leaves out (its relevance filter, another payment): one more child,
+        # if its rules allow it
+        made = search.planned_child(node, tuple(steps))
+        if made is None:
+            return []
+        search._attach(node, tuple(steps), made, True)
+        assert node.children is not None
+        child = node.children[-1][1]
+    return [child]
+
+
 class SubgoalPlanner:
-    """Subgoals from the combat bound, a search toward each, the proof search as the judge.
+    """Subgoals from the combat bound, a search toward each and one for the attacks I finish after
+    combat, the proof search as the judge.
 
     `judge` is a proof search of the planner's own: its tables and learned loops are never the
     main search's, which therefore runs exactly as without the planner when no line is found."""
@@ -567,8 +829,10 @@ class SubgoalPlanner:
         self.reacher = SubgoalSearch(judge.net, judge.player, owed_places=judge._owed_places)
         self.counts: Counter[str] = Counter()
         """The last `plan`'s counts: `proposed.<primitive>`, `abstained.<primitive>`,
-        `unreachable`, `unranked`, `nodes`, `generated`, `reached`, `rejected`, `proven`, `judgeNodes`, `ms`,
-        and why it did not start (`skipped.<reason>`)."""
+        `estimated.<primitive>` (subgoals read where the bound abstains), `reached.after_combat`,
+        `unreachable`, `unranked`, `nodes`, `generated`, `lost` (moves that cost me the game), `reached`,
+        `rejected`, `hopeless` (rejected at once: not even the relaxed game wins there), `proven`, `judgeNodes`, `ms`,
+        `stopped` (`plan`'s `stop` said so) and why it did not start (`skipped.<reason>`)."""
 
     def ban(self, transitions: set[str]) -> None:
         """Leave out the moves the Engine refused."""
@@ -589,15 +853,18 @@ class SubgoalPlanner:
         return "answers" if mover.moves(marking, choices=choices, forced=False) else None
 
     def plan(self, marking: Mapping[str, float], *, max_nodes: int = 4000, max_seconds: float = 10.0,
-             goals: Sequence[Subgoal] | None = None) -> AdversarialResult | None:
+             goals: Sequence[Subgoal] | None = None,
+             stop: Callable[[], bool] | None = None) -> AdversarialResult | None:
         """A verified proof from `marking` through a subgoal, None when none was found within
         `max_nodes` expansions of the search toward the subgoals and `max_seconds` in all.
-        `goals`: these subgoals instead of the combat bound's."""
+        `goals`: these subgoals instead of the combat bound's. `stop`: asked at each turn and by the
+        judge as it searches; the planner gives up once it says so."""
         started = time.perf_counter()
         self.counts = Counter()
-        self.reacher.expanded = self.reacher.generated = 0
+        self.reacher.expanded = self.reacher.generated = self.reacher.lost = 0
         deadline = started + max_seconds
         root = self.judge.net.settle(marking)
+        self.judge.stop = stop
         try:
             reason = self.skips(root)
             if reason is not None:
@@ -605,8 +872,10 @@ class SubgoalPlanner:
                 return None
             result = self._plan(root, goals, max_nodes, deadline)
         finally:
+            self.judge.stop = None
             self.counts["nodes"] += self.reacher.expanded
             self.counts["generated"] += self.reacher.generated
+            self.counts["lost"] += self.reacher.lost
             self.counts["ms"] += round(1000 * (time.perf_counter() - started))
         if result is not None:
             result.nodes += self.reacher.expanded
@@ -616,7 +885,10 @@ class SubgoalPlanner:
     def _goals(self, root: Mapping[str, float], goals: Sequence[Subgoal] | None, deadline: float) -> list[tuple[Subgoal, float]]:
         """The subgoals to search for, each with its distance, the closest first."""
         if goals is None:
-            goals, abstained = propose(self.judge, root)
+            estimated: Counter[str] = Counter()
+            goals, abstained = propose(self.judge, root, estimated)
+            for primitive, n in estimated.items():
+                self.counts[f"estimated.{primitive}"] += n
             for primitive, n in abstained.items():
                 self.counts[f"abstained.{primitive}"] += n
         ranked = []
@@ -635,13 +907,26 @@ class SubgoalPlanner:
 
     def _plan(self, root: dict[str, float], goals: Sequence[Subgoal] | None, max_nodes: int,
               deadline: float) -> AdversarialResult | None:
-        searches = []
+        searches: list[tuple[Effort, Iterator[Reached | None]]] = []
+        burning: list[tuple[Effort, Iterator[Reached | None]]] = []
+        them = self.judge.opponent
+        totals = {f"lifeLost:{them}", f"poison:{them}", f"libOut:{them}"}
         for goal, far in self._goals(root, goals, deadline):
             effort = Effort(far)
-            searches.append((effort, self.reacher.reach(root, goal, deadline, effort)))
+            burns = any(not totals.isdisjoint((g.place, *expr_reads(g.rhs))) for g in goal.conditions)
+            (burning if burns else searches).append((effort, self.reacher.reach(root, goal, deadline, effort)))
+        if goals is None:
+            effort = Effort(UNPAID)
+            finishing = self.reacher.after_combat(self.judge, root, deadline, effort)
+            next(finishing)  # the root's own value: this search takes its turns by it, like the others
+            searches.append((effort, finishing))
+        searches += burning  # equally near, the damage kept for after combat keeps more options
         judged: set[Any] = set()
         while searches:
             if self.reacher.expanded >= max_nodes or time.perf_counter() >= deadline:
+                return None
+            if self.judge.stop is not None and self.judge.stop():
+                self.counts["stopped"] += 1
                 return None
             # one turn: up to the next position reached, or one expansion
             turn = min(searches, key=lambda item: item[0].due())
@@ -654,10 +939,18 @@ class SubgoalPlanner:
                 continue
             judged.add(key)
             self.counts["reached"] += 1
-            short = falls_short(self.judge, found.marking)
-            self.counts["short"] += short
+            if found.goal is AFTER_COMBAT:
+                # (the bound calls every one of them short: the attack is not what kills)
+                self.counts["reached.after_combat"] += 1
+                nodes = JUDGE_AT_ONCE if len(found.moves) == 1 else JUDGE_NODES
+            elif found.goal.primitive == EMPTY_LIBRARY:
+                nodes = JUDGE_NODES  # (the bound reads damage only: it says nothing of this win)
+            else:
+                short = falls_short(self.judge, found.marking)
+                self.counts["short"] += short
+                nodes = JUDGE_SHORT if short else JUDGE_NODES
             before = self.counts["judgeNodes"]
-            result = self._judge(root, found, deadline, JUDGE_SHORT if short else JUDGE_NODES)
+            result = self._judge(root, found, deadline, nodes)
             turn[0].made += self.counts["judgeNodes"] - before
             if result is not None:
                 self.counts["proven"] += 1
@@ -672,6 +965,7 @@ class SubgoalPlanner:
             return None
         result = self.judge.prove(marking, max_nodes=nodes, max_seconds=left, resume=resume)
         self.counts["judgeNodes"] += result.nodes
+        self.counts["hopeless"] += nodes > 0 and not resume and result.nodes == 0 and result.root is not None and result.root.disproven
         if result.status != PROVEN or result.verified is not True or result.root is None:
             return None
         return result if self.judge.sound(result.root) else None
@@ -681,12 +975,120 @@ class SubgoalPlanner:
         """The proof from `root` through the position reached, None when it does not win (or not
         within its share, or not against every reply on the way)."""
         now = time.perf_counter()
-        if self._prove(found.marking, now + JUDGE_SHARE * (deadline - now), nodes, resume=False) is None:
+        until = now + JUDGE_SHARE * (deadline - now)
+        cases = found.goal is AFTER_COMBAT and self._by_cases(found.marking, until)
+        if not cases and self._prove(found.marking, until, nodes, resume=False) is None:
             return None
-        if graft(self.judge, root, found.moves) is None:
+        memory = {"budget": self.judge.memory_mb or default_memory_mb(), "cleared": False, "next": MEMORY_EVERY}
+
+        def prove(node: Node, their_plan: frozenset[str]) -> bool:
+            """Another way a draw of the plan may go."""
+            self.counts["outcomes"] += 1
+            self.counts["judgeNodes"] += self.judge._run(node, their_plan, True, 0, nodes, until, memory)
+            return node.proven
+
+        if graft(self.judge, root, found.moves, prove, until) is None:
             self.counts["notGrafted"] += 1
             return None
         return self._prove(root, deadline, JUDGE_NODES, resume=True)
+
+
+    def _attacks(self, root: Node, their_plan: frozenset[str]) -> list[Node]:
+        """The attacks to take one block at a time, each as the node where the opponent declares its
+        blocks: with everything, or with up to `KEPT_HOME` kinds kept home, by what the first block
+        there (the best defence, when the search orders them) leaves me to do after combat."""
+        judge = self.judge
+        kinds = sorted(t.id for t in judge.net.transitions.values() if t.kind == "attack" and t.side == judge.player
+                       and all(root.marking.get(p, 0.0) >= 1 for p, _ in t.inputs if p.split(":")[0] in BATTLEFIELD_ZONES))
+        homes = [frozenset(kept) for n in range(min(KEPT_HOME, len(kinds) - 1) + 1) for kept in itertools.combinations(kinds, n)]
+        ranked: list[tuple[float, float, int, Node]] = []
+        for i, home in enumerate(homes[:ATTACKS_VALUED]):
+            blocks = into_blocks(judge, root, home, their_plan)
+            if blocks is None or not blocks.children or any(blocks is b for *_, b in ranked):
+                continue
+            declared = next((c for steps, c in blocks.children if steps), blocks.children[0][1])
+            value = finish(judge, declared.marking) or (UNPAID, 0.0)
+            ranked.append((*value, i, blocks))
+        ranked.sort(key=lambda item: item[:3])
+        return [item[-1] for item in ranked[:ATTACKS_TRIED]]
+
+    def _by_cases(self, marking: Mapping[str, float], deadline: float) -> bool:
+        """Whether one attack from `marking` (my position at the beginning of combat) is proven, its
+        blocks taken one after the other, and the whole verified against every reply. The judge's
+        tree is then `marking`'s, for `graft`."""
+        judge = self.judge
+        self._prove(marking, deadline, 0, resume=False)  # a new tree, nothing expanded
+        root = judge._root
+        if root is None or time.perf_counter() >= deadline:
+            return False
+        their_plan = frozenset(judge.h(root.marking, theirs=True).plan)
+        memory = {"budget": judge.memory_mb or default_memory_mb(), "cleared": False, "next": MEMORY_EVERY}
+        held: list[tuple[str, ...]] = []  # the blocks that held against an attack before: looked at first
+        for attack in self._attacks(root, their_plan):
+            named = [(tuple(s.transition for s in steps), child) for steps, child in attack.children or []]
+            named.sort(key=lambda item: item[0] not in held)
+            for name, child in named:
+                if not child.proven:
+                    self.counts["judgeNodes"] += judge._run(child, their_plan, True, 0, JUDGE_NODES, deadline, memory)
+                if judge.memory_stopped or time.perf_counter() >= deadline:
+                    return False
+                if not child.proven:
+                    self._after_blocks(child, their_plan, deadline, memory)
+                if not child.proven:
+                    held.append(name)
+                    break
+            if root.proven:
+                self.counts["byCases"] += 1
+                return self._prove(marking, deadline, JUDGE_AT_ONCE, resume=True) is not None
+        return False
+
+    def _after_blocks(self, declared: Node, their_plan: frozenset[str], deadline: float, memory: dict[str, Any]) -> None:
+        """Prove `declared`, a position with its blocks just declared, through a subgoal on the opponent's
+        library (`library_goals`): my moves of that step toward it, then the judge from where they lead,
+        in the same tree. Nothing when my sources cannot empty that library, or it cannot be proven so."""
+        judge = self.judge
+        library = judge._combat_model().library
+        if not library.possible(declared.marking):
+            return
+        node = declared
+        if not node.mine:  # they pass first
+            if not _opened(judge, node, their_plan, [node]):
+                return
+            after = next((c for steps, c in node.children or [] if not steps), None)
+            if after is None or not after.mine:
+                return
+            node = after
+        hits = library.unblocked(node.marking)
+        searches = []
+        for goal in library_goals(judge, node.marking, attack=hits.cards if hits.cards < INF else 0.0, draws=hits.draws > 0):
+            far = self.reacher.distance(goal)(node.marking)
+            if 0 < far < INF:  # (0: it holds here, and the judge has looked at this position)
+                self.counts["proposed.after_blocks"] += 1
+                effort = Effort(far)
+                searches.append((effort, self.reacher.reach(node.marking, goal, deadline, effort)))
+        judged: set[Any] = set()
+        until = self.reacher.expanded + AFTER_BLOCKS
+        while searches and len(judged) < AFTER_BLOCKS_JUDGED and self.reacher.expanded < until:
+            if judge.memory_stopped or time.perf_counter() >= deadline or judge.stop is not None and judge.stop():
+                return
+            turn = min(searches, key=lambda item: item[0].due())
+            try:
+                found = next(turn[1])
+            except StopIteration:
+                searches.remove(turn)
+                continue
+            if found is None or (key := marking_key(found.marking)) in judged:
+                continue
+            judged.add(key)
+            self.counts["reached.after_blocks"] += 1
+            for reached in _follow(judge, node, found.moves, their_plan, deadline) or []:
+                self.counts["judgeNodes"] += judge._run(reached, their_plan, True, 0, JUDGE_AT_ONCE, deadline, memory)
+                if not reached.proven:
+                    break
+                judge._propagate(reached)  # (proven before, in another tree of moves: its parents learn it now)
+            if declared.proven:
+                self.counts["proven.after_blocks"] += 1
+                return
 
 
 def combat_bound_planner(judge: AndOrSearch) -> SubgoalPlanner:

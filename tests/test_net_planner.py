@@ -7,7 +7,11 @@ from typing import Any
 
 from deepdeck_agent import Agent, Decision, Game
 
-from deepdeck_examples.effect_graph.petri import build_petri_net, initial_marking
+from deepdeck_examples.effect_graph.petri import (
+    build_petri_net,
+    initial_marking,
+    marking_from_decision,
+)
 from deepdeck_examples.effect_graph.search import NetSearch
 from deepdeck_examples.net_planner import NetPlannerAgent
 from deepdeck_learner.play_settings import playbook_variant, with_playbook_suffix
@@ -196,6 +200,53 @@ def test_an_opponent_s_card_i_control_keeps_its_rules_in_the_net() -> None:
     agent._set_deck([creature("Wurm", 5, 5)] * 20)
     net, _ = agent._net(Decision("d", ME, {"id": "d", "kind": "priority", "playerId": ME, "options": []}, Game(raw, ME)))
     assert "trigger:opponent:Raider:0" in net.transitions  # its rules are its owner's
+
+
+def test_the_cards_of_a_library_shown_to_me_are_in_the_net_and_drawn() -> None:
+    # their whole library is shown, and the card on top is in no other zone
+    raw = observation("precombatMain", 20)
+    del raw["players"][1]["libraryCount"]
+    raw["players"][1]["library"] = [
+        {"instanceId": f"l{i}", "controller": THEM, "owner": THEM, "definition": creature(name, 2, 2)}
+        for i, name in enumerate(["Invented Under", "Invented Under", "Invented Top"])]  # the top last
+    agent = NetPlannerAgent(Stub())
+    agent._set_deck([creature("Wurm", 5, 5)] * 20)
+    net, _ = agent._net(Decision("d", ME, {"id": "d", "kind": "priority", "playerId": ME, "options": []}, Game(raw, ME)))
+    marking = net.settle(marking_from_decision(net, {"playerId": ME, "observation": raw}))
+    marking["drawReq:opponent"] = 2
+    draws = [t.id for t in net.enabled_transitions(marking) if t.kind == "draw"]
+    assert draws == ["draw:opponent:Invented Top@top"]
+    after = net.fire(marking, draws[0])
+    assert [t.id for t in net.enabled_transitions(after) if t.kind == "draw"] == ["draw:opponent:Invented Under@top"]
+
+
+def _net_and_marking(raw: dict[str, Any], deck: list[dict[str, Any]]) -> tuple[Any, dict[str, float]]:
+    agent = NetPlannerAgent(Stub())
+    agent._set_deck(deck)
+    net, _ = agent._net(Decision("d", ME, {"id": "d", "kind": "priority", "playerId": ME, "options": []}, Game(raw, ME)))
+    return net, net.settle(marking_from_decision(net, {"playerId": ME, "observation": raw}, decks={"me": deck}))
+
+
+def test_a_card_shown_only_in_the_opponent_s_hand_can_be_played() -> None:
+    raw = observation("precombatMain", 20)
+    raw["players"][1]["hand"] = [
+        {"instanceId": "h1", "owner": THEM, "definition": creature("Invented Shown", 2, 2)},
+        {"instanceId": "hidden:h2", "owner": THEM, "definition": {"name": "Hidden card"}}]
+    net, marking = _net_and_marking(raw, [creature("Wurm", 5, 5)] * 20)
+    assert marking["hand:opponent"] == 2 and marking["hand:opponent:Invented Shown"] == 1
+    assert "cast:opponent:Invented Shown" in net.transitions
+    assert not any("Hidden card" in place for place in net.places)
+
+
+def test_a_card_of_mine_that_my_list_lacks_can_be_played() -> None:
+    raw = observation("precombatMain", 20)
+    raw["players"][0]["hand"] = [{"instanceId": "h1", "owner": ME, "definition": creature("Invented Outsider", 2, 2)}]
+    net, marking = _net_and_marking(raw, [creature("Wurm", 5, 5)] * 20)
+    assert marking["hand:me:Invented Outsider"] == 1 and "cast:me:Invented Outsider" in net.transitions
+    # a card of my list shown by its front face alone is no card from outside
+    raw["players"][0]["hand"] = [{"instanceId": "s1", "owner": ME, "definition": {**SQUIRE, "name": "Squire"}}]
+    net, marking = _net_and_marking(raw, [SQUIRE] * 20)
+    assert marking["hand:me:Squire // Errand"] == 1 and "me:Squire" not in net.cards
 
 
 SQUIRE: dict[str, Any] = {  # a 2/2 with an Adventure: its controller gains 2 life

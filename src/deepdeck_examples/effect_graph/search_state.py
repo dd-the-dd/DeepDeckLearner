@@ -301,6 +301,8 @@ class SearchState:
         self.disproofs: Counter[str] = Counter()
         """The disproven leaves of the last `prove` by source (`DISPROOF_SOURCES`): every source
         but `REAL` is a cut (`Node.cut`)."""
+        self._requests: dict[str, list[Transition]] | None = None
+        """Each request's place and the transitions that serve it (`unserved`, computed once)."""
         self._every_move: Mover | None = None
         """My moves with nothing filtered out (only the Engine's refused ones, `banned`): whether
         a node of mine left with no move had a legal one (`_filtered_out`)."""

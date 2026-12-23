@@ -251,6 +251,10 @@ class CountersBuilder(ManaBuilder):
             for t in out:
                 counted = [arc for arc in t.outputs if arc[0].startswith("counters:")]
                 kept = [arc for arc in t.outputs if arc not in counted[:1]]
+                if aimed is not None and t.provenance.get("gainedCounters") == aimed:
+                    # on the creature the move gains control of, which has them already
+                    variants.append(replace(t, inputs=list(t.inputs), outputs=kept))
+                    continue
                 countered: set[str] = set()
                 for suffix, extra, plus in self._plus_cases(sides):
                     variants += self._counters_on_kinds(t, kept, sides, suffix, extra, plus, candidates, amount,

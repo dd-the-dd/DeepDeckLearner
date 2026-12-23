@@ -40,6 +40,43 @@ def test_my_own_draws_are_unchanged() -> None:
     assert not [t for t in net.transitions if t.startswith("draw:me:") and t.endswith("@unseen")]
 
 
+def _asked(draws: int, library: int, theirs: list[dict[str, Any]]) -> tuple[Any, dict[str, float]]:
+    """My main phase with nothing that wins but the opponent's `draws` from its library of `library`."""
+    net = build_petri_net([{"name": "Rock", "typeLine": "Land", "rules": []}] * 20, theirs)
+    marking = initial_marking(net, active="me", step="main1")
+    marking.update({"drawReq:opponent": draws, "lib:opponent": library, "libSize:opponent": library})
+    return net, marking
+
+
+def test_the_relaxed_world_empties_an_unseen_library_draw_by_draw() -> None:
+    from deepdeck_examples.effect_graph.relaxed import INF, Relaxation
+
+    for theirs in ([BEAR] * 20, [BEAR] * 10 + [ELK] * 10):
+        net, marking = _asked(3, 2, theirs)
+        relaxation = Relaxation(net, "me")
+        assert relaxation.evaluate(marking).h < INF  # two draws, and one from the empty library
+        # the draws of the opponent's own turns do not count: that is no plan (two draws would read
+        # as enough here: the relaxed world spends no request for good)
+        assert relaxation.evaluate({**marking, "drawReq:opponent": 1}).h == INF
+        assert relaxation.evaluate({**marking, "drawReq:opponent": 0}).h == INF
+
+
+def test_no_unseen_card_is_chosen_in_the_relaxed_world() -> None:
+    from deepdeck_examples.effect_graph.relaxed import Relaxation
+
+    net, _ = _asked(1, 2, [BEAR] * 10 + [ELK] * 10)
+    drawn = [c for tid, c in Relaxation(net, "me").compiled.items() if tid.endswith("@unseen")]
+    assert len(drawn) == 1 and not any(p.startswith("hand:opponent:") for p, _ in drawn[0].outputs)
+
+
+def test_the_search_wins_by_a_draw_from_an_unseen_library() -> None:
+    from deepdeck_examples.effect_graph.adversarial import AndOrSearch
+
+    net, marking = _asked(3, 2, [BEAR] * 10 + [ELK] * 10)
+    result = AndOrSearch(net, "me").prove(marking, max_nodes=200, max_seconds=20)
+    assert result.status == "proven" and result.verified is True
+
+
 def test_the_relaxed_world_does_not_draw_the_opponents_unseen_cards() -> None:
     from deepdeck_examples.effect_graph.relaxed import Relaxation
 

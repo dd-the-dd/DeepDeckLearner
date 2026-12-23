@@ -17,6 +17,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from typing import Any
 
+from .performers import with_performers
 from .quantities import evaluate_quantity
 
 SIDES = ("me", "opponent")
@@ -113,7 +114,7 @@ def _definition(card: Mapping[str, Any]) -> Mapping[str, Any]:
 
 def _main_deck(deck: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
     return [
-        _definition(c)
+        with_performers(_definition(c))
         for c in deck
         if not c.get("isSideboard") and str(c.get("section", "main")) not in {"sideboard", "considering"}
     ]

@@ -11,6 +11,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from .petri_build_batches import BatchBuilder
+from .petri_combat import close_other_blocks
 from .petri_ir import (
     _animation,
     _damage_lifegain,
@@ -159,6 +160,7 @@ class NetBuilder(BatchBuilder):
         add_control_net(self.net)
         self.step_signals()
         self.blocked_targets()
+        self.removed_blockers()
         self.sweep_fates()
         self.convoke_taps()
         self.blocked_attacker_shrinks()
@@ -168,6 +170,7 @@ class NetBuilder(BatchBuilder):
         self.edicts()
         self.attack_restrictions()
         self.power_block_restrictions()
+        close_other_blocks(self.net)
         self.regenerations()
         self.zero_toughness_dies()
         self.damage_leaves()
