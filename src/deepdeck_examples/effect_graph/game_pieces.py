@@ -69,7 +69,7 @@ def inline_token(token: Any) -> dict[str, Any] | None:
     rules = [ability if ability.get("kind") in RULE_KINDS
              else {"kind": "keywordAbility", "ability": ability, "source": {"kind": "self"}}
              for ability in token.get("abilities") or [] if isinstance(ability, dict)]
-    types = " ".join(["Token", *(str(t) for t in token.get("types") or [])])
+    types = " ".join([*(str(t) for t in token.get("supertypes") or []), "Token", *(str(t) for t in token.get("types") or [])])
     subtypes = " ".join(str(s) for s in token.get("subtypes") or [])
     definition: dict[str, Any] = {"name": name, "typeLine": f"{types} — {subtypes}" if subtypes else types,
                                   "manaCost": "", "rules": rules, "isToken": True}

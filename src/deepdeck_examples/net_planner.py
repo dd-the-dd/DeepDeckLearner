@@ -37,7 +37,8 @@ from .effect_graph.petri import (
     known_library_depth,
     marking_from_decision,
 )
-from .effect_graph.petri_ir import _keywords, _main_deck
+from .effect_graph.petri_build_legends import legend_rank
+from .effect_graph.petri_ir import _keywords, _main_deck, _number
 from .effect_graph.petri_marking import _hidden_card
 from .effect_graph.search import NetSearch, SearchResult, Step
 from .phase_clock import PhaseClock
@@ -289,7 +290,7 @@ class NetPlannerAgent(Agent):
         started = time.perf_counter()
         self.clock.start()
         try:
-            planned = self._planned_sacrifice(decision)
+            planned = self._planned_legend(decision) or self._planned_sacrifice(decision)
             if planned is not None:
                 return planned
             if decision.kind not in PLANNED:
@@ -453,6 +454,30 @@ class NetPlannerAgent(Agent):
             if net.transitions[step.transition].kind not in NOT_ACTIONS:
                 return step
         return None
+
+    def _planned_legend(self, decision: Decision) -> DecisionResponse | None:
+        """The legendary permanent the legend rule leaves me (`legendRuleKeep`): the one the net
+        keeps (`legend_rank`), the last to have entered among equals."""
+        kept = [(action, decision.game.permanent(str(chosen))) for action in decision.actions
+                if (chosen := (action.raw.get("decisions") or {}).get("legendRuleKeep"))]
+        if decision.kind != "resolutionChoice" or not kept or any(card is None for _, card in kept):
+            return None
+        stats = decision.game.raw.get("calculatedStats") or {}
+
+        def rank(entry: tuple[int, tuple[Action, Any]]) -> tuple[Any, ...]:
+            order, (_, card) = entry
+            live = stats.get(card.id) or {}
+            power, toughness = (_number(live.get(f"current{key}", card.definition.get(key.lower())))
+                                for key in ("Power", "Toughness"))
+            token = bool(card.raw.get("isToken") or card.definition.get("isToken"))
+            return (*legend_rank(_permanent_state(decision.game, card.id) or "", power, toughness, token), order)
+
+        action = max(enumerate(kept), key=rank)[1][0]
+        self.counters["planned.legend"] += 1
+        self._explanation = {"kind": decision.kind, "choice": action.label or action.id,
+                             "reason": f"{action.label or action.id}: the one the plan keeps under the legend rule.",
+                             "netPlan": {"model": MODEL}}
+        return decision.choose(action)
 
     def _planned_sacrifice(self, decision: Decision) -> DecisionResponse | None:
         """A choice made as an effect resolves (`resolutionChoice`) of the permanent to sacrifice:

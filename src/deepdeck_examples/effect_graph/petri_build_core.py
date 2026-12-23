@@ -1095,16 +1095,18 @@ class BuilderCore:
                 next((d.get(card) for d in self.definitions.values() if d.get(card)), None)
             info["colors"] = frozenset(card_colors(definition)) if definition else frozenset()
 
-    def copy_kind(self, side: str, card: str, body: tuple[float, float] | None) -> str:
+    def copy_kind(self, side: str, card: str, body: tuple[float, float] | None, *, legendary: bool = True) -> str:
         """The kind of a token copy of `card` (CR 707.2): its keywords, the body the copy's
-        exception sets (`body`, else the card's), a token (it ceases to exist as it leaves)."""
+        exception sets (`body`, else the card's), a token (it ceases to exist as it leaves). A copy
+        of a legendary card that "isn't legendary" is a kind of its own (`legendary` False)."""
         definition = self.definitions.get(side, {}).get(card) or {}
         power, toughness = body if body is not None else (_power(definition), _toughness(definition))
-        kind = f"token:{card}:copy:{power:g}x{toughness:g}"
+        freed = not legendary and str(definition.get("typeLine") or "").startswith("Legendary ")
+        kind = f"token:{card}:copy:{power:g}x{toughness:g}{':nonlegendary' if freed else ''}"
         if (side, kind) not in self.net.kinds:
             register_kind(self.net, side, kind, power=power, toughness=toughness, keywords=_keywords(definition),
                           card=card)
-            self.net.kinds[(side, kind)].update(copyOf=card)
+            self.net.kinds[(side, kind)].update(copyOf=card, **({"legendary": False} if freed else {}))
         return kind
 
     def _leaving(self, t: Transition) -> list[tuple[str, str, str]]:

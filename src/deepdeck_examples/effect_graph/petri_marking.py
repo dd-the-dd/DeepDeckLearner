@@ -375,6 +375,9 @@ def marking_from_decision(net: PetriNet, decision: Mapping[str, Any], *,
                 boosts[kind].append(power - net.kinds[(side, kind)]["power"])
                 toughs[kind].append(toughness - net.kinds[(side, kind)]["toughness"])
             marking[net.place(f"{zone}:{side}:{kind}", "card", side)] += 1
+            if f"unlegend:{side}:{name}" in net.places and definition.get("typeLine") and \
+                    not str(definition["typeLine"]).startswith("Legendary "):
+                marking[f"unlegend:{side}:{name}"] += 1  # a copy that "isn't legendary" (`legend_rule`)
             marking[f"perms:{side}"] += 1
             for card_type, count in (("Land", "lands"), ("Creature", "creatures"), ("Artifact", "artifacts")):
                 if card_type in str(definition.get("typeLine") or card.get("typeLine") or ""):
