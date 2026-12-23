@@ -75,3 +75,20 @@ def test_copies_known_in_their_hand_go_first_then_the_library_and_they_draw_for_
     assert not after.get("hand:opponent:Ox") and after.get("hand:opponent") == 1
     assert after.get("lib:opponent:Ox") == 1 and after.get("lib:opponent") == 2
     assert after.get("drawReq:opponent") == 3
+
+
+def test_a_copy_that_may_have_been_milled_is_not_found_in_the_library() -> None:
+    net = _net()
+    find = net.transitions["cast:me:Search#named:Ox@lib"]
+    # an Ox and an Elk, in an order I do not know: once one is milled, the card left may be the Elk
+    milled = _marking(net, **{"lib:opponent": 1, "lib:opponent:Ox": 1, "lib:opponent:Elk": 1})
+    assert not net.enabled(milled, find)
+    # two Oxen and an Elk, one card milled: one Ox is surely left
+    marking = _marking(net, **{"lib:opponent": 2, "lib:opponent:Ox": 2, "lib:opponent:Elk": 1})
+    after = net.fire(marking, find)
+    assert after.get("exile:opponent:Ox") == 1 and after.get("lib:opponent") == 1
+    # after three copies of the hand too: no card is taken out of the library that may not be an Ox
+    from_hand = _marking(net, **{"lib:opponent": 1, "lib:opponent:Ox": 1, "lib:opponent:Elk": 1,
+                                 "hand:opponent": 3, "hand:opponent:Ox": 3})
+    after = net.fire(from_hand, "cast:me:Search#named:Ox@hand")
+    assert after.get("exile:opponent:Ox") == 3 and after.get("lib:opponent") == 1
