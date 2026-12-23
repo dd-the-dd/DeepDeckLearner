@@ -7,8 +7,11 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
+from deepdeck_agent import Agent, Decision, Game
 
 from deepdeck_examples.effect_graph.petri import build_petri_net, initial_marking
+from deepdeck_examples.effect_graph.search import Step
+from deepdeck_examples.net_adversary import AdversarialPlannerAgent
 
 SELF = {"kind": "self"}
 YOU = {"kind": "controllerOf", "object": SELF}
@@ -100,6 +103,40 @@ def test_a_borrowed_creature_sacrificed_as_a_cost_goes_to_its_owners_graveyard()
         for t in gone:
             filled = {p for p, _ in t.outputs}
             assert {"gy:opponent:Wolf", "gy:opponent"} <= filled and "gy:me:Wolf" not in filled
+
+
+class _Stub(Agent):
+    async def choose_priority(self, decision: Decision) -> Any:
+        return decision.actions[0]
+
+
+def test_the_agent_casts_the_copy_the_plan_casts() -> None:
+    """One Wolf of theirs in exile under my Keeper, one in my hand: the Engine lists a cast of each, told
+    apart by `castSourceZone`."""
+    net = build_petri_net([_keeper()] * 4 + [WOLF] * 4, [WOLF] * 8)
+    options = [{"id": f"cast:{card}:0", "kind": "castSpell", "playerId": "seat-1", "cardInstanceId": card,
+                "label": "Cast Wolf", "decisions": {"castSourceZone": zone, "manaPayment": {}}}
+               for card, zone in (("theirs", "exile"), ("mine", "hand"))]
+
+    def zones(card: str, zone: str, definition: dict[str, Any], seat: str) -> dict[str, Any]:
+        return {zone: [{"instanceId": card, "owner": seat, "controller": seat, "definition": definition}]}
+
+    empty: dict[str, Any] = {"life": 20, "library": [], "hand": [], "battlefield": [], "graveyard": [], "exile": []}
+    exiled = [move.id for move in _casts(net, "me", "Wolf")]
+    held = [t.id for t in net.transitions.values() if t.kind == "cast" and t.side == "me" and t.card == "Wolf"
+            and not t.provenance.get("fromExile")]
+    assert exiled and held
+    for order in (options, options[::-1]):
+        game = {"turnNumber": 3, "step": "precombatMain", "activePlayer": 0, "stack": [], "players": [
+            {**empty, "id": "seat-1", **zones("mine", "hand", WOLF, "seat-1"),
+             **zones("keeper", "battlefield", _keeper(), "seat-1")},
+            {**empty, "id": "seat-2", **zones("theirs", "exile", WOLF, "seat-2")}]}
+        decision = Decision("d", "seat-1", {"id": "d", "kind": "priority", "options": order, "playerId": "seat-1"},
+                            Game(game, "seat-1"))
+        agent = AdversarialPlannerAgent(_Stub())
+        for moves, wanted in ((exiled, "cast:theirs:0"), (held, "cast:mine:0")):
+            for move in moves:
+                assert [a.id for a in agent._matching(decision, net, Step(move))] == [wanted], move
 
 
 def test_a_creature_is_not_cast_on_the_other_players_turn() -> None:
