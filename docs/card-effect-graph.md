@@ -1136,6 +1136,9 @@ by emptying each candidate and checking that h_me becomes infinite. The opponent
   lethal constant damage gives one variant per creature kind the IR's target filter accepts. A
   creature that is removed may also be attacking, and then deals no combat damage. An ability that
   chooses among its controller's own permanents is not removal.
+- A move made only in a main phase (a sorcery, "activate only as a sorcery") has no variant that takes a
+  creature in combat: the end of combat has emptied those places. `PetriNet.add` leaves such a move out,
+  so no later pass multiplies it.
 - A keyword granted until end of turn (haste, flying, trample, first strike, can't be blocked,
   can't block, …) to a chosen creature or to the source. Haste readies a summoning-sick creature,
   can't block takes a blocker out, and any other keyword moves one creature to a derived kind

@@ -13,7 +13,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any
 
-from .petri_zones import COLORS
+from .petri_zones import COLORS, COMBAT_ZONES
 
 SCHEMA = "deepdeck-effect-graph/v2"
 
@@ -264,6 +264,8 @@ class PetriNet:
         self.count_unborn: list[tuple[str, str, str, float]] = []
         """(counted place, creature kind zone prefix side:kind, bonus place, per-unit amount): the
         bonus a creature's count static gives its kind, for the reader to set while none is out."""
+        self.main_phase_abilities: set[tuple[str, str, int]] = set()
+        """(side, card, ability) activated only in its controller's main phase (`never_made`)."""
         self._urgent: tuple[int, list[Transition]] = (-1, [])
         self._anchors: dict[str | None, list[tuple[int, Transition]]] = {}
         self.kernel: Any = None
@@ -297,8 +299,22 @@ class PetriNet:
         for place, _ in [*transition.inputs, *transition.reads, *transition.outputs]:
             if place not in self.places:
                 self.place(place, "resource")
-        self.transitions[transition.id] = transition
+        if not self.never_made(transition):
+            self.transitions[transition.id] = transition
         return transition
+
+    def never_made(self, t: Transition) -> bool:
+        """Whether `t` is a move made only in a main phase (at sorcery speed, CR 307.1, or by an
+        ability's own condition) that needs a creature in combat: there is none then
+        (`COMBAT_ZONES`). `add` leaves it out, so no later pass makes variants of it. An arc that
+        takes "all there are" needs none: only a constant of one or more does."""
+        window = f"window:sorcery:{t.side}"
+        if not any(place == window for place, _ in (*t.reads, *t.inputs)) and \
+                (t.kind != "activate" or (
+                    t.side, t.provenance.get("card"), t.provenance.get("ability")) not in self.main_phase_abilities):
+            return False
+        return any(place.split(":", 1)[0] in COMBAT_ZONES and (weight.constant() or 0.0) >= 1.0
+                   for place, weight in (*t.inputs, *t.reads))
 
     # semantics
 

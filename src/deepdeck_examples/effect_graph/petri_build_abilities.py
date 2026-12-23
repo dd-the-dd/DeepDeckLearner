@@ -12,6 +12,7 @@ from dataclasses import replace
 from typing import Any
 
 from .petri_build_casts import MAX_CHOSEN, CastsBuilder
+from .petri_build_statics import _conjuncts
 from .petri_ir import (
     EVENT_AMOUNTS,
     LEAVE_EVENTS,
@@ -309,6 +310,8 @@ class AbilitiesBuilder(CastsBuilder):
         condition = rule.get("activationCondition")
         if isinstance(condition, Mapping):
             self.activation_conditions.append((side, name, index, condition))
+            if any(part.get("kind") in {"sorceryTiming", "duringControllerMainPhase"} for part in _conjuncts(condition)):
+                self.net.main_phase_abilities.add((side, name, index))
         self.self_pumps(t, side, name, rule)
         added = _mana_added(rule)
         if len(added) == 1 and added[0][0] is None and not any(p.startswith(f"mana:{side}") for p, _ in t.outputs):
