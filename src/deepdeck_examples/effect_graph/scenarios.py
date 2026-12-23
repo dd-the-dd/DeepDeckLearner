@@ -86,6 +86,8 @@ PLAYS = frozenset({"cast", "land", "activate"})
 """My moves a line may start with (the Engine's priority actions)."""
 ANSWERS = frozenset({"cast", "activate"})
 """Moves that may answer a line."""
+CAPS = {"answers": "max_answers", "lines": "max_lines", "attacks": "max_attacks"}
+"""The caps more time may raise (`ScenarioSearch._widen`), as `Choice.limits` names them."""
 LISTING = 0.35
 """The share of the time that listing the lines may take: the rest is for reading them."""
 WIDTHS = (NATURAL, 8, 32)
@@ -167,6 +169,16 @@ class _Group:
 
 
 @dataclass
+class _Done:
+    """The last complete pass of a `choose` (or what a first one, cut, had read)."""
+
+    reach: dict[str, int]
+    read: list[Line] = field(default_factory=list)
+    passes: int = 0
+    deeper: bool = False
+
+
+@dataclass
 class _Source:
     """A card in hand, or a permanent's ability, that a side may answer with: its moves' ids."""
 
@@ -186,7 +198,6 @@ class Choice:
     player: str
     lines: list[Line]
     best: Line | None
-    truncated: bool = False
     seconds: float = 0.0
     readings: int = 0
     standing: float = 0.0
@@ -198,8 +209,34 @@ class Choice:
     cut: bool = False
     """The clock left something out that more time would read (a wider pass included)."""
     limits: frozenset[str] = frozenset()
-    """What left something out: "clock", or a cap no time lifts: "lines", "attacks", "answers" (`ScenarioSearch`),
-    "blocks" (more declarations than `width`)."""
+    """What left something out: "clock", or a cap: "lines", "attacks", "answers" (`ScenarioSearch`; only
+    `widen` lifts them), "blocks" (more declarations than `width`)."""
+    passes: int = 0
+    """The complete passes over all the lines listed; the last of them gave the lines (0: a cut one did)."""
+    reach: Mapping[str, int] = field(default_factory=dict)
+    """What the pass that gave the lines was allowed: `width`, `moves`, `answers`, `lines`, `attacks`."""
+    deeper: bool = False
+    """A line made all the plays it may: with one play more there may be others."""
+
+    @property
+    def out_of_time(self) -> bool:
+        """The clock left something out."""
+        return "clock" in self.limits
+
+    @property
+    def at_cap(self) -> bool:
+        """A cap left something out."""
+        return bool(self.limits - {"clock"})
+
+    @property
+    def truncated(self) -> bool:
+        """The clock or a cap left something out."""
+        return bool(self.limits)
+
+    @property
+    def open(self) -> bool:
+        """More time would read more: what the clock cut, or what `widen` adds."""
+        return self.cut or self.deeper or not self.limits.isdisjoint(CAPS)
 
     @staticmethod
     def rank(line: Line) -> tuple[float, float]:
@@ -218,6 +255,7 @@ class Choice:
         ranked = sorted(self.lines, key=lambda line: -line.value)
         out: dict[str, Any] = {
             "model": MODEL, "horizon": HORIZON, "truncated": self.truncated,
+            "outOfTime": self.out_of_time, "atCap": self.at_cap, "passes": self.passes, "reach": dict(self.reach),
             "ms": round(1000 * self.seconds, 2), "readings": self.readings, "width": self.width,
             "lines": [{"line": line.label, "value": round(line.value, 4), "sure": line.sure} for line in ranked[:top]],
         }
@@ -268,7 +306,7 @@ class ScenarioSearch:
     def choose(self, marking: Mapping[str, float], holdings: Holdings | None = None, *, settled: bool = False,
                moves: int | None = None, replies: bool = True, max_seconds: float = 1.0,
                origin: Mapping[str, float] | None = None, prefer: Callable[[Line], bool] | None = None,
-               lone: bool = True, early: bool = False) -> Choice:
+               lone: bool = True, early: bool = False, widen: bool = False) -> Choice:
         """The best line at `marking`. `holdings`: what the opponent may hold (None: its hand is
         in the marking). `settled`: a player has priority at `marking`, so what its step declares
         (attackers, blockers) is declared already; off: that declaration is still to make.
@@ -278,7 +316,9 @@ class ScenarioSearch:
         `marking`). `prefer`: lines read first, the best of which is weighed too (the policy's
         move). `lone` off: a position with one line only is not read, there is nothing to choose.
         `early`: before the lines are all listed, read a preferred one and its simplest rivals
-        (`_early`), so that a clock that stops the listing leaves something to compare."""
+        (`_early`), so that a clock that stops the listing leaves something to compare. `widen`:
+        when all of it is read and time is left, read again with higher caps, then a play more
+        (`_widen`)."""
         e = self.e
         started = time.perf_counter()
         before = e.readings
@@ -287,68 +327,137 @@ class ScenarioSearch:
             e.potential.tick = e.check
         e.deadline = started + LISTING * max_seconds
         self.truncated = False
-        read: list[Line] = []
         lines: list[Line] = []
         first: list[Line] = []
         self._cut = False
         self._limits.clear()
         self._moved.clear()
-        full = width = e.block_sets
+        full = e.block_sets
+        most = self.moves if moves is None else moves
+        done = _Done(reach=self._reach(most, full))
         standing = 0.0
         root: dict[str, float] = dict(marking)
         try:
             root = e.net.settle(marking)
             start = root if origin is None else origin
             standing = e.standing(start)
-            theirs: list[_Group] = []
-            mine: list[_Group] = []
-            if e.where(root)[0] == e.player:
-                if early and (self.moves if moves is None else moves) > 0:
-                    e.deadline = deadline
-                    first, width = self._early(root, settled, start, prefer), WIDTHS[0]
-                    now = time.perf_counter()
-                    e.deadline = now + LISTING * (deadline - now)
-                lines = self._my_lines(root, settled, self.moves if moves is None else moves)
-                theirs = self._answers(e.opponent, root, holdings, (ATTACK, MAIN))
-                mine = self._answers(e.player, root, None, (ATTACK,))
-            else:
-                lines = self._replies(root, settled) if replies else [Line((), root, "pass", settled=settled)]
-                self._played = [line.position for line in lines]
-            self._invest(lines, start, root)
+            if early and most > 0 and e.where(root)[0] == e.player:
+                e.deadline = deadline
+                first = self._early(root, settled, start, prefer)
+                now = time.perf_counter()
+                e.deadline = now + LISTING * (deadline - now)
+            lines, theirs, mine = self._listed(root, start, settled, most, replies, holdings)
             e.deadline = deadline
             if len(lines) == 1 and not lone:
-                return Choice(e.player, lines, lines[0], self.truncated, time.perf_counter() - started, 0,
-                              standing, root)
+                return Choice(e.player, lines, lines[0], time.perf_counter() - started, 0, standing, root,
+                              cut=self._cut, limits=self._limited(lines), reach=done.reach)
+            listed = not self._cut
             for wide in [*(w for w in WIDTHS if w < full), full]:
                 e.block_sets = wide
                 began = time.perf_counter()
                 out, finished = self._pass(lines, prefer, start, theirs, mine)
-                if finished or not read:
-                    read, width = out, wide
+                if finished or not done.read:
+                    done.read, done.reach = out, self._reach(most, wide)
                 if not finished:
                     self._cut = True
-                    self.truncated = self.truncated or out is read
                     break
+                done.passes += listed
+                done.deeper = self._deeper(root, out, most)
                 now = time.perf_counter()
-                if not any(line.bounded for line in read):
+                if not any(line.bounded for line in out):
                     break  # (nothing was left out)
                 if WIDER * (now - began) > deadline - now:
                     self._cut = wide < full
                     break  # (a wider pass would not end in time)
+            if widen and not self._cut:
+                e.block_sets = full
+                self._widen(done, root, most, now - began, prefer, start,
+                            lambda plays: self._listed(root, start, settled, plays, replies, holdings))
         except OutOfTime:
             self.truncated = self._cut = True
         finally:
             e.deadline = None
             e.block_sets = full
-        if len(read) < len(first):
-            read, width = first, WIDTHS[0]  # (the clock stopped the pass before it was back where `_early` was)
-        choice = Choice(e.player, read, None, self.truncated or any(line.bounded for line in read),
-                        time.perf_counter() - started, e.readings - before, standing, root, width, self._cut,
-                        frozenset(self._limits | ({"clock"} if self._cut else set())
-                                  | ({"blocks"} if any(line.bounded for line in read) else set())))
-        if len(read) != 1 or len(lines) == 1:
+        if len(done.read) < len(first):
+            # the clock stopped the pass before it was back where `_early` was
+            done.read, done.reach = first, self._reach(1, WIDTHS[0])
+        choice = Choice(e.player, done.read, None, time.perf_counter() - started, e.readings - before, standing, root,
+                        done.reach["width"], self._cut, self._limited(done.read), done.passes, done.reach, done.deeper)
+        if len(done.read) != 1 or len(lines) == 1:
             choice.best = choice.best_of(lambda line: True)
         return choice
+
+    def _listed(self, root: dict[str, float], start: Mapping[str, float], settled: bool, moves: int, replies: bool,
+                holdings: Holdings | None) -> tuple[list[Line], list[_Group], list[_Group]]:
+        """The lines at `root`, the opponent's answers and mine, under the present caps."""
+        e = self.e
+        theirs: list[_Group] = []
+        mine: list[_Group] = []
+        if e.where(root)[0] == e.player:
+            lines = self._my_lines(root, settled, moves)
+            theirs = self._answers(e.opponent, root, holdings, (ATTACK, MAIN))
+            mine = self._answers(e.player, root, None, (ATTACK,))
+        else:
+            lines = self._replies(root, settled) if replies else [Line((), root, "pass", settled=settled)]
+            self._played = [line.position for line in lines]
+        self._invest(lines, start, root)
+        return lines, theirs, mine
+
+    def _widen(self, done: _Done, root: Mapping[str, float], moves: int, took: float,
+               prefer: Callable[[Line], bool] | None, start: Mapping[str, float],
+               listed: Callable[[int], tuple[list[Line], list[_Group], list[_Group]]]) -> None:
+        """Read all of it again with more allowed, one step at a time while there is time: twice the
+        answers while some are left out, then twice the lines and the attacks, then one play more a line.
+        `done`, the last complete pass (`took` seconds), changes only when a step is complete: the clock
+        may cut its listing or its reading, and what it leaves is not the answer. A step begins when
+        `WIDER` times the last one's time is left."""
+        end = self._end
+        assert end is not None
+        caps = {name: getattr(self, name) for name in CAPS.values()}
+        plays, limits = moves, set(self._limits)
+        try:
+            while True:
+                raised = ["answers"] if "answers" in limits else [name for name in ("lines", "attacks") if name in limits]
+                if not raised and (plays > moves or not done.deeper):
+                    return  # (nothing is left out that this may add)
+                began = time.perf_counter()
+                if WIDER * took > end - began:
+                    self._cut = True
+                    return
+                for name in raised:
+                    setattr(self, CAPS[name], max(1, 2 * getattr(self, CAPS[name])))
+                if not raised:
+                    plays += 1
+                self.truncated = False
+                self._limits.clear()
+                lines, theirs, mine = listed(plays)
+                if self._cut:
+                    return
+                read, finished = self._pass(lines, prefer, start, theirs, mine)
+                if not finished:
+                    self._cut = True
+                    return
+                limits, took = set(self._limits), time.perf_counter() - began
+                done.read, done.reach = read, self._reach(plays, self.e.block_sets)
+                done.passes += 1
+                done.deeper = self._deeper(root, read, plays)
+        except OutOfTime:
+            self._cut = True
+        finally:
+            self._limits = limits
+            for name, cap in caps.items():
+                setattr(self, name, cap)
+
+    def _reach(self, moves: int, width: int) -> dict[str, int]:
+        return {"width": width, "moves": moves, **{name: getattr(self, cap) for name, cap in CAPS.items()}}
+
+    def _deeper(self, root: Mapping[str, float], lines: list[Line], moves: int) -> bool:
+        """Whether a line of my turn made all the plays it may."""
+        return self.e.where(root)[0] == self.e.player and 0 < moves <= max((line.plays for line in lines), default=0)
+
+    def _limited(self, lines: list[Line]) -> frozenset[str]:
+        return frozenset(self._limits | ({"clock"} if self._cut else set())
+                         | ({"blocks"} if any(line.bounded for line in lines) else set()))
 
     def _invest(self, lines: list[Line], start: Mapping[str, float], root: Mapping[str, float]) -> None:
         """Set the position each line's shares count from: `start`, moved by what its plays cost me
