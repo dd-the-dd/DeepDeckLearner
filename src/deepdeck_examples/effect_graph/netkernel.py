@@ -129,7 +129,7 @@ def build_net_kernel(net: PetriNet) -> Any:
     prog = _Program()
     for place in net.places:
         prog.place(place)
-    tobjs = list(net.transitions.values())
+    tobjs = net.moves()
     arcs: dict[str, list[Any]] = {k: [] for k in (
         "in0", "rd0", "ou0", "gd0", "rs0", "tr0", "in_place", "in_expr", "rd_place", "rd_expr", "ou_place",
         "ou_expr", "gd_place", "gd_op", "gd_expr", "rs_place", "tr_src", "tr_dst", "gen_side", "gen_expr",
@@ -195,9 +195,23 @@ def build_net_kernel(net: PetriNet) -> Any:
     if not prog.ex["kind"]:
         prog.expr(Lin(0.0))
     arcs["anc_head"], arcs["anc_items"] = _csr(anchored, len(prog.names))
-    kernel = _netkernel.NetKernel(prog.names, prog.ex, arcs, net.transitions, tobjs)
+    count = _Count(net.transitions, len(tobjs) - len(net.transitions))
+    kernel = _netkernel.NetKernel(prog.names, prog.ex, arcs, count, tobjs)
+    net.kernel_moves = count
     kernel_program[id(kernel)] = prog
     return kernel
+
+
+class _Count:
+    """How many moves a kernel of this net would hold: the net's transitions, and the payments derived
+    from them when the kernel was built (`petri_net.Moves`). The kernel is stale once it differs."""
+
+    def __init__(self, transitions: Mapping[str, Any], derived: int) -> None:
+        self.transitions = transitions
+        self.derived = derived
+
+    def __len__(self) -> int:
+        return len(self.transitions) + self.derived
 
 
 kernel_program: dict[int, _Program] = {}
@@ -215,7 +229,8 @@ def attach(net: PetriNet) -> Any:
         return None
     KEY = _netkernel.marking_key
     current = getattr(net, "kernel", None)
-    if current is not None and len(net.transitions) == current.NT:
+    count = net.kernel_moves
+    if current is not None and count is not None and count.transitions is net.transitions and len(count) == current.NT:
         return current
     try:
         net.kernel = build_net_kernel(net)

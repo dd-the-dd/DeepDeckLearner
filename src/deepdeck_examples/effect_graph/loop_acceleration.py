@@ -118,7 +118,7 @@ class LoopAcceleration(ChildGenerator):
             if not steps or there.outcomes is not None or (not there.mine and there.blocks_ok):
                 return None
             for s in steps:
-                t = self.net.transitions.get(s.transition)
+                t = self.net.move(s.transition)
                 if t is None or t.kind == "draw":
                     return None
             moves.append(tuple(steps))
@@ -248,7 +248,7 @@ class LoopAcceleration(ChildGenerator):
         seen: set[str] = set()
         for move in body:
             for step in move:
-                t = self.net.transitions.get(step.transition)
+                t = self.net.move(step.transition)
                 if t is None or t.id in seen:
                     continue
                 seen.add(t.id)
@@ -325,11 +325,11 @@ class LoopAcceleration(ChildGenerator):
         Returns the position reached (mine to move) and the approximation flags gone through."""
         net = self.net
         at = next((i for i, s in enumerate(steps)
-                   if s.transition not in net.transitions or net.transitions[s.transition].kind != "mana"), None)
+                   if net.move(s.transition) is None or net.transitions[s.transition].kind != "mana"), None)
         if at is None:
             return None
         action = steps[at]
-        t = net.transitions.get(action.transition)
+        t = net.move(action.transition)
         if t is None or t.kind == "draw":
             return None
         if self._my_ids is None:
@@ -407,7 +407,7 @@ class LoopAcceleration(ChildGenerator):
         cost = 0
         for move in body:
             for s in move:
-                t = self.net.transitions.get(s.transition)
+                t = self.net.move(s.transition)
                 kind = t.kind if t is not None else ""
                 cost += s.times * (3 if kind in {"cast", "activate"} else 2 if kind == "trigger" else 1)
         return max(1, cost)
@@ -431,7 +431,7 @@ class LoopAcceleration(ChildGenerator):
         period = 0
         for move in body:
             for s in move:
-                t = self.net.transitions.get(s.transition)
+                t = self.net.move(s.transition)
                 if t is not None and t.kind not in NOT_PROMPTS:
                     period += s.times
         return max(1, period)

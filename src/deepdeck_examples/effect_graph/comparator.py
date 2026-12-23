@@ -321,7 +321,7 @@ def blame(net: PetriNet, path: Sequence[str], divergences: Iterable[Divergence])
     """Each divergence with the last transition of `path` that wrote its quantity, and the IR
     primitive behind that transition; a quantity no transition of the path wrote is "unmodeled"
     when the net has no transition at all that writes it."""
-    writers = [(t_id, _keys_written(net, net.transitions[t_id])) for t_id in path if t_id in net.transitions]
+    writers = [(t_id, _keys_written(net, net.transitions[t_id])) for t_id in path if net.move(t_id) is not None]
     out = []
     for d in divergences:
         family = _family(d.quantity)
@@ -487,7 +487,7 @@ def reach(net: PetriNet, start: Mapping[str, float], target: Mapping[str, float]
         _, depth, _, marking, path = heapq.heappop(frontier)
         if depth >= max_depth:
             continue
-        last = net.transitions.get(path[-1]) if path else None
+        last = net.move(path[-1]) if path else None
         last_block = _block_order(last) if last is not None and last.kind in BLOCK_KINDS else None
         for steps_taken, after in _successors(net, movers, marking):
             move = net.transitions[steps_taken[-1].transition]

@@ -2510,7 +2510,7 @@ def _mapping(value: Any) -> dict[str, Any]:
 def _leading_taps(net: PetriNet, plan: Sequence[Step]) -> int:
     """How many taps for mana the plan starts with, before the move they pay for (0 when it holds
     no move after them)."""
-    return next((i for i, s in enumerate(plan) if s.transition not in net.transitions
+    return next((i for i, s in enumerate(plan) if net.move(s.transition) is None
                  or net.transitions[s.transition].kind != "mana"), 0)
 
 
@@ -2527,7 +2527,7 @@ def _floating_taps_last(net: PetriNet, marking: Mapping[str, float], plan: Seque
     current: Mapping[str, float] = marking
     for step in plan[:count + 1]:
         for _ in range(step.times):
-            if step.transition not in net.transitions or not net.enabled(current, net.transitions[step.transition]):
+            if net.move(step.transition) is None or not net.enabled(current, net.transitions[step.transition]):
                 return list(plan)
             current = net.fire(current, step.transition)
     side = taps[0].side
@@ -2934,7 +2934,7 @@ def _copy_aims(net: PetriNet, rest: Sequence[Step]) -> list[tuple[str | None, st
         kind = t.provenance.get("target")
         if t.kind != "trigger" or t.provenance.get("path") != "copyStackItem" or not isinstance(kind, str):
             continue
-        variant = net.transitions.get(t.id.split("~")[1]) if t.id.count("~") >= 2 else None
+        variant = net.move(t.id.split("~")[1]) if t.id.count("~") >= 2 else None
         spell = _fold(str(_acting_card(net, variant))) if variant is not None else None
         side = _target_side(net, t, kind)
         if side is None:
@@ -3440,14 +3440,14 @@ def _unplayed(net: PetriNet, chain: Sequence[Node], played: Iterable[str]) -> li
         if not before.mine:
             continue
         steps = next((st for st, child in before.children or [] if child is after), ())
-        out += [s.transition for s in steps if s.transition not in done and s.transition in net.transitions
+        out += [s.transition for s in steps if s.transition not in done and net.move(s.transition) is not None
                 and net.transitions[s.transition].kind in FOLLOWED and net.transitions[s.transition].side in (None, "me")]
     return out
 
 
 def _unexplained(net: PetriNet, places: Sequence[str], played: Iterable[str]) -> list[str]:
     """The places none of the moves the follower played writes."""
-    written = {place for t_id in played if t_id in net.transitions
+    written = {place for t_id in played if net.move(t_id) is not None
                for place, _ in (*net.transitions[t_id].inputs, *net.transitions[t_id].outputs)}
     return [p for p in places if p not in written]
 
@@ -3477,7 +3477,7 @@ def _uncertain_names(net: PetriNet, path: Sequence[str]) -> set[str]:
     without naming it left every name's count as it was (`leavesNames`: the names that are still
     right). The graveyard's size is still compared."""
     out: set[str] = set()
-    for t in [net.transitions[tid] for tid in set(path) if tid in net.transitions]:
+    for t in [net.transitions[tid] for tid in set(path) if net.move(tid) is not None]:
         if "leavesNames" not in t.provenance:
             continue
         right = {f"gy:{t.side}:{name}" for name in t.provenance["leavesNames"]}

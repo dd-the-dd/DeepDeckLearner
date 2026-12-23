@@ -211,7 +211,7 @@ class Relaxation:
         h = inf, and the search cut it as lost.) The turn-based draws of that player are left out."""
         out: list[Transition] = []
         unseen: dict[str, list[Transition]] = defaultdict(list)
-        for t in self.net.transitions.values():
+        for t in self.net.moves():  # a move's payments with one colour first too, each with its budgets
             if t.side is not None and t.side != self.player:
                 if t.kind in CHOICES:
                     continue
@@ -303,7 +303,7 @@ class Relaxation:
         kept: list[tuple[str, tuple[str, ...], tuple[str, ...]]] = []
         bodies: dict[str, tuple[str, ...]] = {}
         for pid, body, places in pumps:
-            moves = tuple(dict.fromkeys(t for t in body if t in self.net.transitions))
+            moves = tuple(dict.fromkeys(t for t in body if self.net.move(t) is not None))
             needs = tuple(t for t in moves if t in self.compiled)
             grows = tuple(dict.fromkeys(places))
             if needs and grows and pid not in bodies:
@@ -534,8 +534,7 @@ class Relaxation:
                 history.clear()
                 quiet = 0
         plan = self._extract(marking, hi, lo, fires, first, produced, grown, pumps)
-        transitions = self.net.transitions
-        cost = sum(math.ceil(n / max(1, peak[tid])) if tid in transitions and transitions[tid].batch else n
+        cost = sum(math.ceil(n / max(1, peak[tid])) if (t := self.net.move(tid)) is not None and t.batch else n
                    for tid, n in plan.items())
         return self._result(cost, float(layer), plan, computed, jumps, started)
 
@@ -733,9 +732,9 @@ class Relaxation:
 
     def _result(self, h: float, hmax: float, plan: dict[str, int], computed: int, jumps: int,
                 started: float, capped_by: str = "") -> HResult:
-        transitions = self.net.transitions  # a pump (`set_pumps`) is no transition
-        passes = sum(n for tid, n in plan.items() if tid in transitions and transitions[tid].kind == "pass")
-        cards = sorted({card for tid in plan if tid in transitions and (card := transitions[tid].card)})
+        move = self.net.move  # a pump (`set_pumps`) is no transition
+        passes = sum(n for tid, n in plan.items() if (t := move(tid)) is not None and t.kind == "pass")
+        cards = sorted({t.card for tid in plan if (t := move(tid)) is not None and t.card})
         return HResult(h=h, hmax=hmax, actions=(h - passes) if h != INF else INF,
                        passes=passes if h != INF else INF, plan=plan, relevant_cards=cards,
                        layers=computed, jumps=jumps, seconds=time.perf_counter() - started,

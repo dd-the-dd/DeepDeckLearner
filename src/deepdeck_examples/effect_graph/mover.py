@@ -15,12 +15,9 @@ from typing import Any
 
 from .landmarks import arcs_of, expr_places
 from .petri import BATTLEFIELD_ZONES, ORDER, Lin, PetriNet, Transition, instant_window
+from .petri_net import GENERIC_FIRST as GENERIC_FIRST
 from .relaxed import CHOICES
 from .search import MAX_BATCH, PLENTY, Step, marking_key
-
-GENERIC_FIRST = "@gen:"
-"""The id tag of a move paying its generic with one colour first (`generic_splits`): its base
-move's id, then the tag and the colour."""
 
 SETTLE_CACHE = 50000
 """Settled markings kept per move generator (a full cache is cleared)."""
@@ -43,6 +40,11 @@ def holds_priority() -> bool:
     return os.environ.get("DEEPDECK_HOLD_PRIORITY", "").strip().lower() in {"1", "on", "true"}
 
 
+def base_id(t: Transition) -> str:
+    """The id of the net's own move `t` is, or is a payment of (`petri_net.Moves`)."""
+    return str(t.id).rsplit(GENERIC_FIRST, 1)[0] if t.provenance.get("genericFirst") else str(t.id)
+
+
 def _held_resolution(t: Transition) -> bool:
     """The resolution of an activation I left waiting on the stack (`held_activations`): mine
     to choose, which one next, since nothing ends the step while it waits."""
@@ -58,7 +60,10 @@ class Mover:
                  likely_only: bool = False) -> None:
         self.net = net
         self.player = player
-        self.choices = [t for t in net.transitions.values()
+        every = net.moves()
+        """The net's transitions and, for each with a generic cost, its payments with one colour first
+        (`petri_net.Moves`): which colour goes first is this player's choice, a move of its own."""
+        self.choices = [t for t in every
                         if not t.urgent and t.side == player and (
                             (t.kind in CHOICES and t.kind != "mana"
                              and (relevant is None or t.id in relevant or t.kind == "block")
@@ -66,19 +71,19 @@ class Mover:
                             or _held_resolution(t))]
         """`likely_only` leaves out the moves the net keeps only to follow the Engine (an Aura's
         bonus on the other side's creature): a search for a line does without them."""
-        self.forced = [t for t in net.transitions.values()
+        self.forced = [t for t in every
                        if not t.urgent and t.kind not in CHOICES and t.kind != "resolve"
                        and not t.provenance.get("edict") and not t.provenance.get("owes")] \
             if own_turn_moves else []
         """The moves no player chooses that a turn makes (passes, draws). Not a resolution of a move
         waiting on the stack (kind `resolve`): it resolves once the opponent passes (`resolve_held`)."""
-        self.mana = sorted((t for t in net.transitions.values()
+        self.mana = sorted((t for t in every
                             if not t.urgent and t.kind == "mana" and t.side == player), key=lambda t: t.id)
         self.pending: dict[str, list[Transition]] = defaultdict(list)
         """Each place of a trigger of this player's that waits to go on the stack (`trig:`), and
         the trigger moves that take it. CR 603.3: they go on the stack before the player gets
         priority, so while one can, the player's only moves are those (their order a choice)."""
-        for t in net.transitions.values():
+        for t in every:
             if not t.urgent and t.kind == "trigger" and t.side == player:
                 for place, _ in t.inputs:
                     if place.startswith(f"trig:{player}:"):
@@ -605,7 +610,7 @@ class Mover:
             if not self.needs.get(t.id, frozenset()) <= held:
                 continue
             if greedy_only and t.provenance.get("genericFirst") and \
-                    str(t.id).rsplit(GENERIC_FIRST, 1)[0] in ids:
+                    base_id(t) in ids:
                 # a move paying its generic with one colour first is another payment of its base
                 # move (`generic_splits`): held back like the other payments, the base paying greedily
                 self.held_back = True
@@ -791,6 +796,6 @@ def unlockers(net: PetriNet, player: str) -> set[str]:
         kept = {place.split(":", 1)[1] for place, _ in t.outputs if place.split(":", 1)[0] in BATTLEFIELD_ZONES}
         return any(place in mine and place.split(":", 1)[1] not in kept for place, _ in t.inputs)
 
-    return {t.id for t in net.transitions.values()
+    return {t.id for t in net.moves()
             if t.kind in CHOICES and t.side == player and not t.urgent
             and (takes_away(t) or any(q.startswith("prohibit:") for q in t.resets))}

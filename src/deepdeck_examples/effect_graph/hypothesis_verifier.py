@@ -520,7 +520,7 @@ class Verifier:
         self.sims = [dict(self.m0)]
         for t in self.passes:
             self.sims.append(_apply(t, self.sims[-1]))
-        candidates = [t for t in net.transitions.values() if t.kind != "pass" and (
+        candidates = [t for t in net.moves() if t.kind != "pass" and (
             t.kind not in CHOICES or t.side in (None, self.player))]
         blocks = [t for t in net.transitions.values() if t.kind == "block" and t.side == self.opponent
                   and not t.id.endswith("#help")] if active == self.player else []

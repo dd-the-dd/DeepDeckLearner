@@ -155,7 +155,8 @@ class SearchState:
         # tokens (a removal, a tap): the relaxation ignores blocks, so it never needs a removal
         owed_places = {f"edict:{self.opponent}"} | {str(t.provenance["owes"]) for t in net.transitions.values()
                                                      if t.provenance.get("owes") and t.side == self.opponent}
-        self.interaction = {t.id for t in net.transitions.values()
+        every = net.moves()  # a move's payments too (`petri_net.Moves`): these sets hold ids
+        self.interaction = {t.id for t in every
                             if t.kind in CHOICES and t.side == player
                             and (any(p.split(":")[1:2] == [self.opponent] and p.startswith(("bf:", "new:"))
                                      for p, _ in t.inputs)
@@ -167,7 +168,7 @@ class SearchState:
         safe = {place for t in net.transitions.values() if t.kind == "lose" and t.side == player
                 for g in t.guards if g.op == ">=" and isinstance(g.rhs, Lin)
                 for c, place, _ in g.rhs.terms if c > 0}
-        self.survival = {t.id for t in net.transitions.values()
+        self.survival = {t.id for t in every
                          if t.kind in CHOICES and t.side == player and any(p in safe for p, _ in t.outputs)}
         self.survival_only = self.survival - set(self.me.compiled) - self.interaction
         """The survival moves no other reason keeps: held out while nothing threatens me."""
