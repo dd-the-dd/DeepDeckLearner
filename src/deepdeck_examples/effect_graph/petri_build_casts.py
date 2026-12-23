@@ -16,6 +16,7 @@ from .petri_combat import _dies, _to_graveyard
 from .petri_ir import (
     GRAVEYARD_CASTS,
     X_DECISION,
+    _any_type,
     _controller_of_self,
     _is_type,
     _keyword_abilities,
@@ -31,6 +32,7 @@ from .petri_ir import (
     _walk_effects,
     _x_entering,
     _x_in_costs,
+    exile_permission,
 )
 from .petri_kinds import UNKNOWN_KINDS, _present
 from .petri_net import (
@@ -43,6 +45,7 @@ from .petri_net import (
     _bind_arcs,
     _bind_expr,
     _guard_difference,
+    _renamed_arcs,
     const,
 )
 from .petri_turn import life_payable
@@ -54,6 +57,8 @@ from .petri_zones import (
     sorcery_window,
 )
 
+FROM_EXILE = "fromExile"
+"""The zone a cast from exile is built from, before its card's own place replaces it (`permission_casts`)."""
 MAX_CHOSEN = 10
 """The largest number a variant chooses when only its controller's counters bound it."""
 MAX_MODE_SETS = 16
@@ -185,37 +190,8 @@ class CastsBuilder(AttachmentsBuilder):
                     continue
                 if not definition.get("manaCost") and not definition.get("rules"):
                     continue
-                profile = cast_profile(definition)
-                variants: list[tuple[str, list[tuple[str, Expr]], list[tuple[str, Expr]], Any]] = []
-                window = instant_window(side) if profile["timing"] == "instant" else sorcery_window(side)
-                variants.append(("", [(window, const(1))], [], definition.get("manaCost")))
-                if profile["timing"] != "instant":
-                    for source, place in self.flash.get(side, []):
-                        if self._matches(definition, source):
-                            variants.append(("@flash", [(instant_window(side), const(1)), (place, const(1))], [],
-                                             definition.get("manaCost")))
-                            break
-                for alt_index, alt in enumerate(profile.get("alternativeCosts") or []):
-                    extra: list[tuple[str, Expr]] = []
-                    if alt.get("exileFromHand"):
-                        extra += [(f"hand:{side}", const(1))]
-                    mana = alt.get("mana") or {}
-                    cost = "".join(f"{{{c}}}" * n for c, n in (mana.get("pips") or {}).items())
-                    cost += f"{{{mana.get('generic')}}}" if mana.get("generic") else ""
-                    variants.append((f"@alt{alt_index}", [(window, const(1))], extra, cost or "{0}"))
-                    if alt.get("life"):
-                        variants[-1] = (variants[-1][0], variants[-1][1], variants[-1][2] +
-                                        [("life", const(alt["life"]))], variants[-1][3])
-                evoked = {f"@alt{i}" for i, alt in enumerate(profile.get("alternativeCosts") or [])
-                          if alt.get("mode") == "evoke"}
-                kicker = _kicker(definition)
-                for suffix, reads, extra, mana_cost in variants:
-                    self.cast(side, name, definition, suffix, reads, extra, mana_cost, evoke=suffix in evoked)
-                    if kicker is not None and suffix in {"", "@flash"}:
-                        # its kicker paid too: its mana with the spell's, the permanent it
-                        # sacrifices (`cast`), the kicked branch of its effects (CR 702.33d)
-                        self.cast(side, name, definition, f"{suffix}@kicked", reads, extra,
-                                  f"{mana_cost or ''}{kicker[0]}", kicker=kicker)
+                self._cast_ways(side, name, definition)
+                window = instant_window(side) if cast_profile(definition)["timing"] == "instant" else sorcery_window(side)
                 for ability in _keyword_abilities(definition):
                     kind = str(ability.get("kind"))
                     if kind in GRAVEYARD_CASTS:
@@ -225,6 +201,98 @@ class CastsBuilder(AttachmentsBuilder):
             for face, card in sorted(self.faces[side].items()):
                 if face not in self.adventures[side]:
                     self.face_play(side, face, card)
+
+    def _cast_ways(self, side: str, name: str, definition: Mapping[str, Any], *, zone: str = "hand",
+                   origin: str = "", any_mana: bool = False) -> None:
+        """Every way to cast a card for its own cost or one it offers instead: at its timing, as if
+        it had flash, with its kicker. `origin` marks the ids of a cast from elsewhere than the
+        hand. `any_mana`: mana of any type may be spent, so its colours are paid as generic."""
+        from .cast_profile import cast_profile
+
+        def paid(cost: Any) -> Any:
+            return _any_type(cost) if any_mana else cost
+
+        profile = cast_profile(definition)
+        variants: list[tuple[str, list[tuple[str, Expr]], list[tuple[str, Expr]], Any]] = []
+        window = instant_window(side) if profile["timing"] == "instant" else sorcery_window(side)
+        variants.append(("", [(window, const(1))], [], definition.get("manaCost")))
+        if profile["timing"] != "instant":
+            for source, place in self.flash.get(side, []):
+                if self._matches(definition, source):
+                    variants.append(("@flash", [(instant_window(side), const(1)), (place, const(1))], [],
+                                     definition.get("manaCost")))
+                    break
+        for alt_index, alt in enumerate(profile.get("alternativeCosts") or []):
+            extra: list[tuple[str, Expr]] = []
+            if alt.get("exileFromHand"):
+                extra += [(f"hand:{side}", const(1))]
+            mana = alt.get("mana") or {}
+            cost = "".join(f"{{{c}}}" * n for c, n in (mana.get("pips") or {}).items())
+            cost += f"{{{mana.get('generic')}}}" if mana.get("generic") else ""
+            variants.append((f"@alt{alt_index}", [(window, const(1))], extra, cost or "{0}"))
+            if alt.get("life"):
+                variants[-1] = (variants[-1][0], variants[-1][1], variants[-1][2] +
+                                [("life", const(alt["life"]))], variants[-1][3])
+        evoked = {f"@alt{i}" for i, alt in enumerate(profile.get("alternativeCosts") or [])
+                  if alt.get("mode") == "evoke"}
+        kicker = _kicker(definition)
+        for suffix, reads, extra, mana_cost in variants:
+            self.cast(side, name, definition, f"{origin}{suffix}", reads, extra, paid(mana_cost),
+                      zone=zone, evoke=suffix in evoked)
+            if kicker is not None and suffix in {"", "@flash"}:
+                # its kicker paid too: its mana with the spell's, the permanent it
+                # sacrifices (`cast`), the kicked branch of its effects (CR 702.33d)
+                self.cast(side, name, definition, f"{origin}{suffix}@kicked", reads, extra,
+                          paid(f"{mana_cost or ''}{kicker[0]}"), zone=zone, kicker=kicker)
+
+    def permission_casts(self) -> None:
+        """A card a permanent exiled (`until_links`: `held:<side>:<source>:<owner>:<card>`) whose
+        ability also lets its controller cast it while it stays in exile (`exile_permission`): cast
+        as from the hand, at its normal timing and for its normal costs, with mana of any type when
+        the permission says so. It leaves exile, so it does not return when the source leaves. The
+        caster controls it, its owner stays its owner: a creature enters as one the caster has taken
+        control of (its `stolen` kind), a spell goes to its owner's graveyard. Run once every cast
+        is built, for the exiles made as a permanent enters to be known."""
+        done: set[str] = set()
+        while left := sorted(self.until_links - done):
+            for place in left:
+                done.add(place)
+                _, side, source, q, name = place.split(":", 4)
+                rules = (self.definitions.get(side, {}).get(source) or {}).get("rules") or []
+                granted = [p for r in rules if (p := exile_permission(r)) is not None]
+                definition = self.definitions.get(side, {}).get(name)
+                if not granted or definition is None or not self.counts[q][name] or \
+                        _is_type(definition, "Land"):
+                    continue  # no permission, a token (it ceased to exist), or a land (never cast)
+                if _split_faces(definition):
+                    self.net.unclassified["permissionCast:faces"] += 1
+                    continue
+                known = set(self.net.transitions) | set(self.target_bases)
+                self._cast_ways(side, name, definition, zone=FROM_EXILE, any_mana=any(granted),
+                                origin=f"@exiled by {source}{'' if q == side else ' (theirs)'}")
+                arcs = self._exiled_arcs(place, side, q, name)
+                for made in (self.net.transitions, self.target_bases):
+                    for tid in [tid for tid in made if tid not in known]:
+                        made[tid] = replace(
+                            made[tid], inputs=_renamed_arcs(made[tid].inputs, arcs),
+                            outputs=_renamed_arcs(made[tid].outputs, arcs),
+                            provenance={**made[tid].provenance, "fromExile": source})
+        for unused in [i for i in self.net.places if i.split(":", 1)[0] == FROM_EXILE]:
+            del self.net.places[unused]
+
+    def _exiled_arcs(self, held: str, side: str, q: str, name: str) -> dict[str, str]:
+        """The places of a cast by `side` of a card of `q`'s from its hand, as those of the same
+        cast from exile (`held`): what it leaves, and what stays its owner's."""
+        arcs = {f"{FROM_EXILE}:{side}:{name}": held, f"{FROM_EXILE}:{side}": f"exile:{q}"}
+        if q == side:
+            return arcs
+        self.net.place(f"gy:{q}:{name}", "card", q)
+        arcs |= {f"gy:{side}:{name}": f"gy:{q}:{name}"}
+        if (q, name) in self.net.kinds:
+            stolen = self.stolen_kind(side, q, name)
+            arcs |= {f"{zone}:{side}:{name}": self.net.place(f"{zone}:{side}:{stolen}", "zone", side)
+                     for zone in ("bf", "new", "tapped")}
+        return arcs
 
     def evoke_sacrifice(self, side: str, name: str) -> str:
         """Evoke (CR 702.74a): a creature cast for its evoke cost has "when it enters, sacrifice it"
