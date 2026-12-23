@@ -87,10 +87,15 @@ def test_no_move_left_out_could_be_made_in_a_position_reached(seed: int, monkeyp
     left_out = [t for t in net.transitions.values() if t.id not in kept]
     refused = {t.id for t in left_out if never(net, t)}
     assert refused
-    # the others are the resolutions of such moves on a creature in combat: the move is made in a main
-    # phase, and no step ends while it waits, so none is in combat then either
+    # the others resolve such moves (or do nothing for them): each waits for a token only moves left out
+    # make, or takes a creature in combat for a move made in a main phase, whose step does not end
+    # while it waits
+    out = {t.id for t in left_out}
+    made = {p for t in net.transitions.values() if t.id not in out
+            for p in (*(p for p, _ in t.outputs), *(b for _, b in t.transfers))}
     others = [t for t in left_out if t.id not in refused]
-    assert not [t.id for t in others if t.card not in SLOW or not _in_combat(net, t)]
+    assert not [t.id for t in others if t.card not in SLOW or not (_in_combat(net, t) or any(
+        (w.constant() or 0) > 0 and p not in made for p, w in (*t.inputs, *t.reads)))]
     pick = random.Random(seed)
     marking = initial_marking(net, active="me", step="main1", life=20)
     for side in net.players:
