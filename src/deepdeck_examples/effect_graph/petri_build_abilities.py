@@ -224,11 +224,11 @@ def _event_card_plan(rule: Any) -> dict[str, Any] | None:
     owner's hand") and/or makes a token copy of it ("create a token that's a copy of it, except
     it's 1/1"), maybe as a choice ("you may ..., if you do ..."). Its plan: where the card goes
     (`to`, None: it stays), the copy's body (`copy`: (power, toughness), None for the card's own
-    or for no copy, `copied` telling which), and whether its controller may decline. None for a
-    trigger with any other effect (its arcs are read from the effect graph)."""
+    or for no copy, `copied` telling which; `legendary` False when it "isn't legendary"), and
+    whether its controller may decline. None for a trigger with any other effect (its arcs are read from the effect graph)."""
     if not isinstance(rule, Mapping):
         return None
-    plan: dict[str, Any] = {"to": None, "copy": None, "copied": False, "optional": False}
+    plan: dict[str, Any] = {"to": None, "copy": None, "copied": False, "optional": False, "legendary": True}
 
     def visit(effects: Any) -> bool:
         for effect in effects or []:
@@ -256,6 +256,8 @@ def _event_card_plan(rule: Any) -> dict[str, Any] | None:
                 for change in token.get("except") or []:
                     if not isinstance(change, Mapping) or change.get("kind") not in COPY_EXCEPTIONS:
                         return False
+                    if change.get("kind") == "removeSupertype" and change.get("supertype") == "Legendary":
+                        plan["legendary"] = False
                     if change.get("kind") == "setBasePowerToughness":
                         body = [change.get(key) or {} for key in ("power", "toughness")]
                         if any(v.get("kind") != "integer" for v in body):
@@ -1312,7 +1314,7 @@ class AbilitiesBuilder(CastsBuilder):
                         if info is None or info.get("token") or not _is_type(copied, "Creature") or \
                                 not any(not where or self._matches(copied, where) for where in filters or [None]):
                             continue
-                        self.copy_kind(side, card, plan["copy"])
+                        self.copy_kind(side, card, plan["copy"], legendary=plan["legendary"])
 
     def _enter_triggers(self, side: str, card: str) -> tuple[list[tuple[str, Expr]], list[tuple[str, Expr]]]:
         """The enter triggers of `card` as it enters by a move that is not its cast (as
@@ -1368,7 +1370,7 @@ class AbilitiesBuilder(CastsBuilder):
                 inputs += ins
                 outputs += [*self.enter_arcs(q, card, definition), *outs]
         if copy:
-            token = self.copy_kind(q, card, plan["copy"])
+            token = self.copy_kind(q, card, plan["copy"], legendary=plan["legendary"])
             info = self.net.kinds[(q, token)]
             ready = "haste" in info["keywords"]
             outputs += [(f"creatures:{q}", const(1)), (f"perms:{q}", const(1)),

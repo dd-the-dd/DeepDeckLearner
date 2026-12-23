@@ -2,7 +2,7 @@
 
 The net reads indestructible as a keyword of a creature's kind (`petri_kinds.COMBAT_KEYWORDS`):
 printed, gained until end of turn, given by an Aura or an Equipment. Destruction and lethal damage
-leave such a kind where it is; no toughness, a sacrifice and exile still take it. (The net does not read the legend rule.)
+leave such a kind where it is; no toughness, a sacrifice, exile and the legend rule still take it.
 The rest is flagged (`approxIndestructible`, `approximation_arc`), so no proof rests on it:
 
 | Unread | Flagged |

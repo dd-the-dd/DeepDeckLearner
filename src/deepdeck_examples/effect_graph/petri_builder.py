@@ -10,7 +10,7 @@ from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from .petri_build_batches import BatchBuilder
+from .petri_build_legends import LegendsBuilder
 from .petri_combat import close_other_blocks
 from .petri_ir import (
     _animation,
@@ -37,7 +37,7 @@ from .petri_unread import mark_unread_answers
 from .petri_ward import add_damage_wards
 
 
-class NetBuilder(BatchBuilder):
+class NetBuilder(LegendsBuilder):
     """Compiles two decklists (with their Engine `rules`) into a `PetriNet`, through the v1 graph."""
 
     def build(self) -> PetriNet:
@@ -178,6 +178,7 @@ class NetBuilder(BatchBuilder):
         self.damage_leaves()
         self.damage_regenerations()
         self.dooms()
+        self.legend_rule()
         self.aura_links()
         self.aura_abilities()
         self.attached_activation_prohibitions()
@@ -249,6 +250,7 @@ class NetBuilder(BatchBuilder):
             # its creatures in play, blocked attackers in their pair places included
             others = [p for p in in_play_places(self.net, side, kind) if p != guard.place]
             guard.rhs = Lin(n, tuple((-1.0, p, False) for p in others), floor=-BIG_GUARD)
+        self.legends_known()
         self.draw_signals()
         self.blocked_still_there()
         self.stack_waits()

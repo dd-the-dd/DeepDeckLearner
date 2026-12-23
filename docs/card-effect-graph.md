@@ -1279,7 +1279,7 @@ has several copies of its source to choose from (`approxEachOther`), and the ret
 
 Indestructible is a keyword of a creature's kind: printed, gained until end of turn, given by an Aura or an
 Equipment. An effect that destroys such a creature, or the damage marked on it (deathtouch included), leaves it
-where it is (CR 702.12b). No toughness, a sacrifice and exile still take it, and so do -1/-1
+where it is (CR 702.12b). No toughness, a sacrifice, exile and the legend rule still take it, and so do -1/-1
 counters dealt in combat (infect, wither). The order of blocks counts no kill of one. A creature that lost all
 its abilities is of a kind without the keyword. A regeneration shield does not save from "can't be regenerated".
 
@@ -1292,6 +1292,24 @@ What else keeps a permanent from being destroyed is not read, and is flagged (`a
 | another grant, a shield counter, another regeneration of the opponent's | that move |
 | the opponent takes the keyword off my creature | that move |
 | indestructible or a shield counter the Engine shows on a creature whose kind has not got it | the position |
+
+#### The legend rule (`petri_build_legends`)
+
+A player who controls two legendary permanents of one name keeps one, and the other goes to its owner's
+graveyard in the state-based check (CR 704.5j), before any trigger resolves. It is no destruction
+(indestructible does not help) and no sacrifice, but what watches a death or a departure sees it. The moves
+exist only for a name a player may have twice: two cards in the list, a token, a copy, a card of the other
+player's they may take. A copy that "isn't legendary" does not count.
+
+| Case | How it is read |
+|---|---|
+| mine | a fixed choice, which the follower makes too: a tapped copy goes first, then one that has just arrived, then the weaker |
+| my planeswalkers | the new one stays, with its printed loyalty and an ability to activate |
+| the opponent's, both alike (one kind, one place, nothing on either) | one goes: their choice changes nothing |
+| the opponent's, not alike, or more than two | flagged (`approxLegend`) |
+| mine, while a counter, an Aura or a bonus is on their kind or card | read, and flagged: the net does not say which copy has it |
+| Equipment, Auras, Sagas, a static with a condition, the opponent's planeswalkers | flagged |
+| "the legend rule doesn't apply" to a player's permanents | read, while its source is in play; any other exemption is flagged |
 
 #### The triggers of a cost resolve before the effect (`held_targets`, `_costs_first`)
 
