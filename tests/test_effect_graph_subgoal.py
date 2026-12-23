@@ -448,6 +448,22 @@ def test_a_draw_waits_on_the_stack_only_when_a_trigger_asks_for_nothing_else() -
         assert not net.fire(at, drawn).get("drawWaits:opponent")
 
 
+def test_an_enter_trigger_that_only_draws_waits_on_the_stack() -> None:
+    draw = {"kind": "drawCards", "count": {"kind": "integer", "value": 2}, "player": {"kind": "controllerOf", "object": SELF}}
+    gain = {"kind": "gainLife", "amount": {"kind": "integer", "value": 1}, "player": {"kind": "controllerOf", "object": SELF}}
+    for effects, waits in (([draw], 2), ([gain, draw], 0)):
+        rule = {"kind": "triggeredAbility", "event": {"kind": "enterBattlefield", "object": SELF}, "effects": effects}
+        net, marking = main1({"Scholar": ({**BEAR, "name": "Scholar", "rules": [rule]}, 1)}, {"Bear": (BEAR, 1)}, 20)
+        cast = next(t for t in net.transitions.values() if t.kind == "cast" and t.card == "Scholar")
+        at = {**marking, "lib:me": 5.0, "lib:me:Scholar": 5.0, "libSize:me": 5.0, "mana:me": 9.0}
+        for place, weight in cast.inputs:  # its costs and the card in hand
+            at[place] = max(at.get(place, 0.0), weight.value(at))
+        at = net.settle(net.fire(at, cast))
+        assert at["drawReq:me"] == 2 and at.get("drawWaits:me", 0) == waits
+        drawn = next(t for t in net.enabled_transitions(at) if t.kind == "draw" and t.id.startswith("draw:me"))
+        assert not net.fire(at, drawn).get("drawWaits:me")  # the first card ends the wait
+
+
 def test_a_planned_move_gets_the_judges_answers_and_waits_for_an_owed_choice() -> None:
     net, marking = main1({"Bear": (BEAR, 1)}, {"Wall": (WALL, 1)}, 20)
     ability(net, "cram", [("drawReq:opponent", const(1))])

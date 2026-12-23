@@ -7,6 +7,7 @@ from __future__ import annotations
 from typing import Any
 
 from deepdeck_examples.effect_graph.cast_profile import cast_profile
+from deepdeck_examples.effect_graph.mover import Mover
 from deepdeck_examples.effect_graph.petri import build_petri_net, initial_marking
 
 SELF = {"kind": "self"}
@@ -80,6 +81,15 @@ def test_the_evoked_creature_is_sacrificed_after_it_enters_and_its_draws_wait() 
     m = net.settle(net.fire(m, "trigger:me:Crypt:enter0:Seer"))
     m = net.settle(net.fire(m, "draw:me:Seer@top"))
     assert m["hand:me:Seer"] == 1 and m["drawReq:me"] == 1
+
+
+def test_the_sacrifice_may_come_before_the_draw_it_triggers_with() -> None:
+    net = _net()
+    cast = net.settle(net.fire(_position(net), "cast:me:Seer@alt0"))
+    mover, sacrifice = Mover(net, "me", relevant=None, own_turn_moves=True), net.transitions["trigger:me:Seer:evoke@new"]
+    assert cast["drawWaits:me"] == 2 and mover.beside_a_draw(sacrifice, cast)
+    # a draw under way (a spell's) lets nothing in between, one of the two cards is enough
+    assert not mover.beside_a_draw(sacrifice, {**cast, "drawReq:me": 3.0})
 
 
 def test_a_cast_for_its_mana_cost_is_not_sacrificed() -> None:
