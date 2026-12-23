@@ -34,7 +34,7 @@ only right after the pass into the declare-blockers step. In the proof search a 
 choose (the best draw) only when there is no choice to make (one card name left to draw) or when
 the net says I have seen and ordered the whole library left (`libSeen:{player}` at least
 `lib:{player}`): otherwise the draw is a chance node, proven only when every card I may draw wins
-(an AND node over the outcomes). The opponent's hand is what the net knows of it: puzzles are full
+(an AND node over the outcomes). A draw of the opponent's is never mine to choose. The opponent's hand is what the net knows of it: puzzles are full
 information, where everything is 0 or 1. Next: determinization (sample whole hidden hands and
 vote) instead of independent per-card probabilities.
 
@@ -151,6 +151,7 @@ from .proof_tree import (
     REAL,
     SOME_BLOCKS,
     UNPROVEN,
+    UNSERVED,
     AdversarialResult,
     BestWalk,
     BlockWalk,
@@ -187,7 +188,7 @@ __all__ = [
     "LOOP_PUMPS", "LOOP_REPLAY_WEIGHT", "LOOP_STEPS", "LOOP_TIMES", "LOOP_WINDOW_RESERVE", "MAX_BLOCK_SETS",
     "MEMORY_EVERY", "MEMORY_FRACTION", "MEMORY_SOFT", "NOT_PROMPTS", "PAYMENTS", "PAYMENT_SLACK", "PROPAGATE_CAP",
     "PROVEN", "REAL", "SETTLE_CACHE", "SHARED_DISPROVEN", "SHARED_PROVEN", "SHORTCUT_SHOWN", "SOME_BLOCKS",
-    "STOP_EVERY", "TREE_CAP", "UNPROVEN", "VERIFY_BLOCK_SETS", "VERIFY_PASSES", "VERIFY_REPLIES",
+    "STOP_EVERY", "TREE_CAP", "UNPROVEN", "UNSERVED", "VERIFY_BLOCK_SETS", "VERIFY_PASSES", "VERIFY_REPLIES",
     "VERIFY_WALK_SHARE", "WALK_CHECK",
     "AdversarialResult", "AndOrSearch", "BestWalk", "BlockAnswers", "BlockOrder", "BlockWalk", "ChildGenerator",
     "Expectimax", "Holdings", "Landmarks", "LoopAcceleration", "LoopBudget", "Mover", "Node", "ProofTable",

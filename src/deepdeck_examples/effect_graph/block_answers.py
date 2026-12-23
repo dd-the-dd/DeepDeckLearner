@@ -326,21 +326,24 @@ class BlockAnswers(ProofTable):
         """Whether the opponent is still in the game at the end of combat when, from a block
         declaration, both sides only pass (a draw waiting is made first): combat damage, deaths
         and losses settle on the way. A step with no pass (a choice of mine left to make) counts
-        as survived."""
+        as survived, and so does a draw that may give different cards: the search answers each."""
         current: Mapping[str, float] = marking
         end = phase_place(self.player, "endCombat")
         for _ in range(COMBAT_PASSES):
             if self.terminal(current, horizon=False) == "win":
-                return self.unsure_of(current) is not None or bool(self.unsure_answer(marking))
+                return self.unsure_of(current) is not None or bool(self.unsure_answer(marking) or self.unsure_answer(current))
             if current.get(end, 0.0) >= 1 or not self.my_turn(current):
                 return True
             ready = self.net.enabled_transitions(current)
-            step = next((t for t in ready if t.kind == "draw"), None) or next((t for t in ready if t.kind == "pass"), None)
+            draws = [t for t in ready if t.kind == "draw"]
+            if len({(t.side, t.card) for t in draws}) > 1:
+                return True
+            step = next(iter(draws), None) or next((t for t in ready if t.kind == "pass"), None)
             if step is None:
                 return True
             current = self.net.settle(self.net.fire(current, step))
         return self.terminal(current, horizon=False) != "win" or \
-            self.unsure_of(current) is not None or bool(self.unsure_answer(marking))
+            self.unsure_of(current) is not None or bool(self.unsure_answer(marking) or self.unsure_answer(current))
 
     def _gang_blocks(self, marking: Mapping[str, float]) -> list[tuple[tuple[Step, ...], dict[str, float]]]:
         """For each attacking kind, every able blocker on it: its blocks fired while one is

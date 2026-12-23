@@ -55,6 +55,30 @@ def test_two_workers_prove_what_one_search_proves_in_both_modes() -> None:
             prover.close()
 
 
+def test_a_search_started_leaves_the_parent_free_and_can_be_dropped() -> None:
+    net, marking = position(["Wurm", "Ox"])
+    search = AndOrSearch(net, "me")
+    prover = ParallelProver(2, "portfolio")
+    try:
+        prover.start(search, marking, max_nodes=2000, max_seconds=30)
+        until = time.perf_counter() + 30
+        while not prover.settled() and time.perf_counter() < until:
+            time.sleep(0.01)
+        assert prover.settled()
+        result = prover.finish()
+        assert result.status == "proven" and result.verified is True and result.root is not None
+        assert prover.over() and not prover.settled()  # nothing runs any more
+        # a search nobody wants any more: the workers stop, and answer the next one
+        pids = [p.pid for p in prover._processes]
+        prover.start(search, {**marking, "startLife:opponent": 500.0}, max_nodes=10**9, max_seconds=600)
+        prover.drop(within=30)
+        assert all(r["status"] != "lost" for r in prover.last)
+        again = prover.prove(search, marking, max_nodes=2000, max_seconds=30)
+        assert again.status == "proven" and [p.pid for p in prover._processes] == pids
+    finally:
+        prover.close()
+
+
 def test_a_slow_net_load_is_on_the_workers_clock_and_a_late_reply_keeps_the_pool(monkeypatch: Any) -> None:
     monkeypatch.setattr(parallel, "GRACE", 1.0)
     net, marking = position(["Wurm", "Ox"])

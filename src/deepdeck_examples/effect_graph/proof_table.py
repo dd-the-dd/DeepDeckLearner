@@ -14,6 +14,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from .loop_steps import LOOP, loop_body
+from .petri import Lin, Transition
 from .proof_tree import (
     APPROX_BITS,
     APPROX_OTHER,
@@ -26,6 +27,7 @@ from .proof_tree import (
     REAL,
     SOME_BLOCKS,
     UNPROVEN,
+    UNSERVED,
     UNSURE,
     Node,
 )
@@ -46,7 +48,11 @@ class ProofTable(SearchState):
     def _init(self, node: Node, horizon: bool) -> None:
         node.evaluated = True
         node.terminal = self.terminal(node.marking, horizon=horizon)
-        if node.terminal != "loss" and (unsure := self.unsure_of(node.marking)) is not None:
+        unsure = self.unsure_of(node.marking) if node.terminal != "loss" else None
+        if unsure is None and node.terminal == "win" and self._unsure_answers:
+            # however this position was reached: an answer left unread that they could still make
+            unsure = next(iter(self.unsure_answer(node.marking)), None)
+        if unsure is not None:
             # reached through an approximation that may favour me: not a win, nor a proof of the loss
             node.terminal = UNSURE
             node.pn, node.dn, node.cut = INF, 0.0, True
@@ -76,13 +82,34 @@ class ProofTable(SearchState):
             node.pn, node.dn = INF, 0.0  # not even the relaxed world wins: a safe cut
             # ... unless the relaxation stopped before it knew (`HResult.capped`: out of layers,
             # or an unsure extrapolation): no proof
-            node.cut = result.capped
+            # nor when a request nobody can serve holds the turn, where the rules would go on
+            unserved = not result.capped and self.unserved(node.marking)
+            node.cut = result.capped or unserved
             self.disproofs[(EXTRAPOLATION if result.capped_by == CAPPED_EXTRAPOLATION else CAPPED)
-                           if result.capped else REAL] += 1
+                           if result.capped else UNSERVED if unserved else REAL] += 1
             return
         # both sides start at h: an AND node's pass child holds the same marking, so h is as good
         # an estimate of its proof as of an OR node's (it was computed for it anyway)
         node.pn, node.dn = max(1.0, h), 1.0
+
+    def unserved(self, marking: Mapping[str, float]) -> bool:
+        """Whether a request waits (cards to draw, to discard, a choice owed) and nothing can serve
+        any that waits. A request is a place that a pass waits to see empty (`place <= 0`) and that
+        another transition takes from. The rules always serve one (a player with no card to draw
+        loses, one with none to discard is done), so this is a gap of the net, which stops the turn:
+        a loss that follows from it is not proven."""
+        if self._requests is None:
+            waits = {g.place for t in self.net.transitions.values() if t.kind == "pass" for g in t.guards
+                     if g.op == "<=" and isinstance(g.rhs, Lin) and not g.rhs.terms and g.rhs.const <= 0}
+            requests: dict[str, list[Transition]] = {}
+            for t in self.net.transitions.values():
+                if t.kind != "pass":
+                    for place, _ in t.inputs:
+                        if place in waits:
+                            requests.setdefault(place, []).append(t)
+            self._requests = requests
+        waiting = [servers for place, servers in self._requests.items() if marking.get(place, 0.0) >= 1]
+        return bool(waiting) and not any(self.net.enabled(marking, t) for servers in waiting for t in servers)
 
     def _attach(self, node: Node, steps: tuple[Step, ...], child: Node, horizon: bool) -> None:
         """Add `child` to `node`'s children: the table's node when it holds that position."""

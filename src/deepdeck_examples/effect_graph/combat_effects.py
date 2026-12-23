@@ -68,6 +68,7 @@ class CombatEffects:
         self.fed: dict[str, dict[str, float]] = {}
         """The trigger places the blocks feed that are bounded (`block_trigger`), and the constant
         bonuses one token of each gives (place -> amount)."""
+        self.poison = f"poison:{self.defender}"
         self._triggers: dict[str, str | None] = {}
         self._inert: dict[str, bool] = {}
         self._consumers: dict[str, list[Transition]] = defaultdict(list)
@@ -83,18 +84,26 @@ class CombatEffects:
     def inert(self, place: str) -> bool:
         """The damage of this combat does not depend on `place`: no damage weight reads it, it is
         no place of the combat, and every forced move that looks at it (a state-based action, a
-        draw) writes only inert places."""
+        draw) writes only inert places. The defender's poison counters are damage themselves."""
         known = self._inert.get(place)
         if known is not None:
             return known
         self._inert[place] = True  # met again on the way, it adds nothing
-        if place not in self.read and not place.startswith(COMBAT_PLACES) and place not in self.net.resolvers and \
+        if place != self.poison and place not in self.read and not place.startswith(COMBAT_PLACES) and place not in self.net.resolvers and \
                 all(self.inert(p) for t in self._forced.get(place, ()) for p in writes(t)):
             return True
         # an answer that leaned on this place being inert may be wrong: it is asked again
         self._inert = {p: held for p, held in self._inert.items() if not held}
         self._inert[place] = False
         return False
+
+    def turns_on(self, place: str) -> bool:
+        """A forced move waits on a count of `place` (a guard, a token it takes or reads) and changes
+        what the damage depends on: a keyword gained at so many poison counters. One that only
+        reads the count for an amount (proliferate) fires for another reason."""
+        return any((any(place == g.place or place in expr_reads(g.rhs) for g in t.guards)
+                    or any(p == place for p, _ in (*t.inputs, *t.reads)))
+                   and any(p != place and not self.inert(p) for p in writes(t)) for t in self._forced.get(place, ()))
 
     def forces(self, place: str) -> bool:
         """A trigger waiting on `place` resolves by itself."""
@@ -104,7 +113,7 @@ class CombatEffects:
         """Why the trigger a block feeds at `place` is not bounded, None when it is: the net
         resolves it with nobody's say (urgent), it costs nothing, and all it does is linear on
         the places the bound reads: power up or down, toughness up, counters, life a player gains
-        (mine changes no damage), life the defender loses. Anything else it writes must be `inert`."""
+        (mine changes no damage), life the defender loses, poison counters it gets. Anything else it writes must be `inert`."""
         if place not in self._triggers:
             self._triggers[place] = self._block_trigger(place)
         return self._triggers[place]
@@ -126,7 +135,7 @@ class CombatEffects:
                         return "notLinear"
                     if amount < 0:
                         return "shrink"
-                elif target.startswith((*POWER, "lifeGained:")) or target == f"lifeLost:{self.defender}":
+                elif target.startswith((*POWER, "lifeGained:")) or target in (f"lifeLost:{self.defender}", self.poison):
                     if not isinstance(weight, Lin):
                         return "notLinear"
                 elif not self.inert(target):

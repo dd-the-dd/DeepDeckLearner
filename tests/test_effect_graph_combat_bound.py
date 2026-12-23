@@ -15,7 +15,9 @@ from typing import Any
 
 import pytest
 from deepdeck_agent import Decision, Game
+from test_effect_graph_petri_block_rules import BAIT, LURE
 from test_effect_graph_petri_combat import creature, setup, to_step
+from test_effect_graph_petri_infect_grants import TRAITOR
 from test_net_adversary import FINISH, ME, THEM, Stub, attack, card
 from test_search_golden import CASES
 
@@ -409,11 +411,93 @@ def _with_unread(net: PetriNet) -> None:
     net.add(Transition("fog", "activate", "opponent", reads=[("blockedKind:me:Ox", const(1))]))
 
 
+def _with_both(net: PetriNet) -> None:
+    net.transitions["hit:me:Ox:combatDamage"].outputs.append(("poison:opponent", const(1)))
+
+
 def _always(net: PetriNet) -> None:
     """A guard of a shape the bound does not read, always true: the game is the same."""
     for t in net.transitions.values():
         if t.kind == "block":
             t.guards.append(Guard("moon:opponent", "<=", const(0)))
+
+
+CLERIC, MEDIC = creature("Cleric", 1, 1, "lifelink"), creature("Medic", 3, 2, "lifelink", "firstStrike")
+
+
+@pytest.mark.parametrize(("mine", "theirs", "least"), [
+    ({"Ox": (OX, 1), "Pup": (PUP, 1)}, {"Cleric": (CLERIC, 1)}, 0.0),  # on the Ox: 1 dealt, 1 gained
+    ({"Ox": (OX, 1)}, {"Cleric": (CLERIC, 2)}, -2.0),  # the second one joins for the life it gains
+    ({"Ox": (OX, 1), "Pup": (PUP, 1)}, {"Medic": (MEDIC, 1)}, -2.0),  # gained a step earlier
+    ({"Rhino": (RHINO, 1)}, {"Cleric": (CLERIC, 1)}, 5.0),  # 6 over it
+    ({"Knight": (KNIGHT, 1), "Pup": (PUP, 1)}, {"Medic": (MEDIC, 1)}, -2.0),  # all in one step, then the Pup
+    ({"Drake": (DRAKE, 1)}, {"Cleric": (CLERIC, 1)}, 3.0),  # no block, no life
+])
+def test_a_blocker_with_lifelink_gives_back_what_it_deals(mine: Board, theirs: Board, least: float) -> None:
+    net, marking = at_blocks(mine, theirs)
+    search = AndOrSearch(net, "me")
+    assert search.least_through(marking) == least
+    declared = min([marking, *(child for _, child in search.strongest_block_sets(marking, 1) or [])],
+                   key=search._combat_model().damage_through)
+    end = search._combat_outcome(declared)[0]  # and the net's own combat ends there
+    assert end.get("lifeLost:opponent", 0.0) - end.get("lifeGained:opponent", 0.0) == least
+
+
+# -- infect: damage to a player is poison counters, ten of them lose the game
+
+
+RAT, ADDER = creature("Rat", 2, 2, "infect"), creature("Adder", 3, 3, "infect", "firstStrike")
+VIPER, WYRM = creature("Viper", 2, 2, "infect", "doubleStrike"), creature("Wyrm", 7, 7, "infect", "trample")
+
+
+@pytest.mark.parametrize(("mine", "theirs", "dealt"), [
+    ({"Rat": (RAT, 2)}, {}, (0.0, 4.0)),
+    ({"Rat": (RAT, 1), "Ox": (OX, 1)}, {}, (5.0, 2.0)),  # they never add up
+    ({"Rat": (RAT, 1)}, {"Bear": (BEAR, 1)}, (0.0, 0.0)),
+    ({"Viper": (VIPER, 1)}, {}, (0.0, 4.0)),
+    ({"Wyrm": (WYRM, 1)}, {"Wall": (WALL, 1)}, (0.0, 3.0)),
+    ({"Wyrm": (WYRM, 1)}, {"Cleric": (CLERIC, 1)}, (-1.0, 6.0)),  # life gained makes up for no poison
+    ({"Wyrm": (WYRM, 1)}, {"Slayer": (SLAYER, 1)}, (0.0, 0.0)),  # it dies before it strikes
+    ({"Adder": (ADDER, 1), "Ox": (OX, 1)}, {"Bear": (BEAR, 1)}, (5.0, 0.0)),  # the Bear on the Adder: 3 of 10 is nearer
+])
+def test_infect_counts_toward_poison_as_the_net_deals_it(mine: Board, theirs: Board, dealt: tuple[float, float]) -> None:
+    net, marking = at_blocks(mine, theirs)
+    search = AndOrSearch(net, "me")
+    model = search._combat_model()
+    best = model.least(marking)
+    assert model.abstains(marking) is None and best is not None
+    for tid in best[1]:
+        marking = net.fire(marking, tid)
+    assert model.dealt(marking) == dealt
+    end = search._combat_outcome(marking)[0]
+    assert (end.get("lifeLost:opponent", 0.0) - end.get("lifeGained:opponent", 0.0), end.get("poison:opponent", 0.0)) == dealt
+
+
+def test_the_defender_blocks_for_the_total_that_would_kill_it() -> None:
+    net, marking = at_blocks({"Rat": (RAT, 1), "Ox": (OX, 1)}, {"Bear": (BEAR, 1)})
+    model = AndOrSearch(net, "me")._combat_model()
+    # at 20 life, 2 poison of 10 is as near as 4 life of 20: it blocks the Ox
+    assert model.least(marking) == (4.0, ("block:me:Ox:opponent:Bear",))
+    # with 8 counters already, the Rat is lethal: it blocks the Rat and takes 5
+    assert model.least({**marking, "poison:opponent": 8.0}) == (5.0, ("block:me:Rat:opponent:Bear",))
+    # both lethal: no block saves it
+    both = {**marking, "poison:opponent": 8.0, "startLife:opponent": 5.0}
+    found = model.least(both)
+    assert found is not None and found[0] >= model.left(both).life
+
+
+def test_two_blocks_are_found_when_either_attacker_alone_is_lethal() -> None:
+    net, marking = at_blocks({"Rat": (RAT, 1), "Ox": (OX, 1)}, {"Bear": (BEAR, 2)}, life=5)
+    marking["poison:opponent"] = 8.0
+    best = AndOrSearch(net, "me")._combat_model().least(marking)
+    assert best is not None and best[0] == 0.0 and len(best[1]) == 2
+
+
+def test_counters_already_there_make_an_infect_attack_worth_the_whole_total() -> None:
+    net, marking = main1({"Rat": (RAT, 1)}, {}, 20)
+    search = AndOrSearch(net, "me")
+    assert search.attack_value(marking) == 0.2
+    assert search.attack_value({**marking, "poison:opponent": 8.0}) == 1.0
 
 
 MARTYR = creature("Martyr", 2, 2, "firstStrike")
@@ -423,8 +507,10 @@ MARTYR["rules"].append({"kind": "triggeredAbility", "source": SELF, "event": {"k
 
 @pytest.mark.parametrize(("mine", "theirs", "change", "primitive"), [
     ({"Martyr": (MARTYR, 1)}, {"Bear": (BEAR, 1)}, None, "firstStrike:death"),
-    ({"Ox": (OX, 1)}, {"Cleric": (creature("Cleric", 1, 1, "lifelink"), 1)}, None, "lifelink"),
-    ({"Rat": (creature("Rat", 1, 1, "infect"), 1)}, {"Bear": (BEAR, 1)}, None, "infect"),
+    ({"Knight": (KNIGHT, 1)}, {"Cleric": (CLERIC, 1)}, None, "lifelink"),
+    ({"Adder": (ADDER, 1)}, {"Cleric": (CLERIC, 1)}, None, "lifelink"),  # it may kill it before it gains
+    ({"Ox": (OX, 1)}, {"Bear": (BEAR, 1)}, _with_both, "mixed"),
+    ({"Adder": (ADDER, 1), "Traitor": (TRAITOR, 1)}, {"Bear": (BEAR, 1)}, None, "firstStrike:hit"),
     ({"Ox": (OX, 1)}, {"Bear": (BEAR, 1)}, _with_guard, "guard:moon"),
     ({"Ox": (OX, 1)}, {"Bear": (BEAR, 1)}, _with_trigger, "blockTrigger"),
     ({"Ox": (OX, 1)}, {"Bear": (BEAR, 1)}, _with_removal, "blockedEffect:removed"),
@@ -442,10 +528,33 @@ def test_an_unknown_primitive_gives_no_bound(mine: Board, theirs: Board, change:
     assert search.bound_abstained[primitive] == 3  # counted each time, under its name
 
 
-def test_a_block_requirement_gives_no_bound() -> None:
-    net, marking = at_blocks({"Ox": (OX, 1)}, {"Bear": (BEAR, 1)})
-    assert CombatModel(net, "me").abstains(marking) is None
-    assert CombatModel(net, "me", must_block=True).abstains(marking) == "mustBlock"
+def test_creatures_that_all_must_block_one_attacker_leave_the_others_alone() -> None:
+    net, marking = at_blocks({"Bait": (BAIT, 1), "Ox": (OX, 1)}, {"Bear": (BEAR, 2)})
+    search = AndOrSearch(net, "me")
+    assert search.least_through(marking) == 5.0  # both Bears on the Bait, nobody left for the Ox
+    declared = search.strongest_block_sets(marking, 1)
+    assert declared is not None  # and the net deals it
+    assert search._combat_outcome(declared[0][1])[0]["lifeLost:opponent"] == 5.0
+    model = search._combat_model()
+    assert model.unmet(marking) == {"atk:me:Bait"}
+    ranked = model.strongest(marking, 8)
+    assert ranked and all(ids == ("block:me:Bait:opponent:Bear", "block:me:Bait:opponent:Bear#help") for _, ids in ranked)
+
+
+def test_an_attacker_that_must_be_blocked_is_in_every_declaration_listed() -> None:
+    net, marking = at_blocks({"Lure": (LURE, 1), "Pup": (PUP, 1)}, {"Bear": (BEAR, 2)})
+    model = AndOrSearch(net, "me")._combat_model()
+    ranked = model.strongest(marking, 8)
+    assert ranked[0][0] == 0.0 and model.least(marking) == ranked[0]
+    assert all("block:me:Lure:opponent:Bear" in ids for _, ids in ranked)
+
+
+def test_a_block_requirement_nothing_obeys_gives_no_bound() -> None:
+    net, marking = at_blocks({"Ox": (OX, 1)}, {})
+    search = AndOrSearch(net, "me")
+    search._must_block = [Guard("atk:me:Ox", "<=", const(0))]
+    assert search.least_through(marking) is None and search.strongest_block_sets(marking, 3) is None
+    assert search.bound_abstained == {"mustBlock": 2}
 
 
 def test_only_the_attacking_kinds_are_asked() -> None:

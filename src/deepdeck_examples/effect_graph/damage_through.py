@@ -26,19 +26,23 @@ counted (`bound_abstained`).
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from typing import Any
 
 from .block_order import WON, WON_UNSURE, BlockOrder
-from .combat_bound import CombatModel
-from .petri import phase_place
+from .combat_bound import MUST_BLOCK, CombatModel
+from .petri import Transition, phase_place
 from .proof_tree import Node
 from .relaxed import INF
-from .search import Step, marking_key
+from .search import MAX_BATCH, Step, marking_key
 from .search_state import BEST_FIRST, GUARANTEED_DAMAGE, H_CACHE
 
 BEFORE_ATTACKS = ("main1", "beginCombat")
 """My steps `attack_value` passes through to reach the declare-attackers step."""
+
+
+TAXED_ATTACKS = 8
+"""The attacks compared when a tax lets only some of my creatures attack."""
 
 
 class DamageThrough(BlockOrder):
@@ -49,22 +53,24 @@ class DamageThrough(BlockOrder):
         size = len(self.net.transitions)
         held = self._combat
         if held is None or held[0] != size:
-            held = self._combat = (size, CombatModel(self.net, self.player, must_block=bool(self._must_block)))
+            held = self._combat = (size, CombatModel(self.net, self.player, required=self._must_block))
         model: CombatModel = held[1]
         return model
 
     def least_through(self, marking: Mapping[str, float]) -> float | None:
         """At a position where the opponent declares blocks: the damage this combat deals it
         against the declaration that lets the least through (`CombatModel.strongest`, no block
-        included). None where the bound abstains (counted in `bound_abstained`)."""
+        included), in life (`CombatModel.damage_through`: poison scaled to it). None where the bound abstains (counted in `bound_abstained`)."""
         model = self._combat_model()
         reason = model.abstains(marking)
         if reason is not None:
             self.bound_abstained[reason] += 1
             return None
-        least = model.damage_through(marking)
-        best = model.strongest(marking, 1)
-        return min(least, best[0][0]) if best else least
+        least = model.least(marking)
+        if least is None:
+            self.bound_abstained[MUST_BLOCK] += 1
+            return None
+        return least[0]
 
     def strongest_block_sets(self, marking: Mapping[str, float],
                              limit: int) -> list[tuple[tuple[Step, ...], dict[str, float]]] | None:
@@ -76,7 +82,11 @@ class DamageThrough(BlockOrder):
             self.bound_abstained[reason] += 1
             return None
         out: list[tuple[tuple[Step, ...], dict[str, float]]] = []
-        for _, ids in model.strongest(marking, limit):
+        ranked = model.strongest(marking, limit)
+        if not ranked and model.unmet(marking):
+            self.bound_abstained[MUST_BLOCK] += 1
+            return None
+        for _, ids in ranked:
             current = dict(marking)
             for tid in ids:
                 current = self.net.fire(current, tid)
@@ -88,19 +98,84 @@ class DamageThrough(BlockOrder):
     def _blocks_position(self, marking: Mapping[str, float]) -> dict[str, float] | None:
         """The position the opponent would block in if I attacked with everything from `marking`:
         what waits on the stack resolves, I pass up to my declare-attackers step, declare every
-        attack (`all_out_attack`). `marking` itself once the attackers are declared. None when
-        the game ends on the way, combat is behind, or a pass is not there to make."""
+        attack (`all_out_attack`; the best one I can pay for under a tax, `_attack`). `marking`
+        itself once the attackers are declared. None when the game ends on the way, combat is
+        behind, or a pass is not there to make."""
+        current = self.attack_step(marking)
+        if current is None or current.get(phase_place(self.player, "declareBlockers"), 0.0) >= 1:
+            return current
+        return self._attack(current)
+
+    def _attack(self, marking: Mapping[str, float]) -> dict[str, float] | None:
+        """`all_out_attack`'s position from my declare-attackers step. When a tax keeps some
+        creatures home (`unpaid`), the strongest are paid for first, and an attack that starts with
+        each kind in turn is tried too (`TAXED_ATTACKS`): the one that gets the most through. Not
+        every choice of attackers is tried, so that number may be under the best attack's."""
+        found = self.all_out_attack(marking)
+        if found is None or not self.unpaid(found[1]):
+            return None if found is None else found[1]
+        model = self._combat_model()
+        power = {place.replace("atk:", "attack:", 1): sum(w.value(marking) for w in arcs.hits)
+                 for place, arcs in model.attackers.items() if marking.get("bf" + place[3:], 0.0) > 0}
+        strongest = sorted(power, key=lambda a: (-power[a], a))
+        best, most = found[1], -INF
+        for first in [None, *strongest[1:]][:TAXED_ATTACKS]:
+            tried = self.all_out_attack(marking, [*([first] if first else []), *(a for a in strongest if a != first)])
+            if tried is None:
+                continue
+            least = model.least(tried[1])
+            through = model.damage_through(tried[1]) if least is None else least[0]
+            if through > most:
+                best, most = tried[1], through
+        return best
+
+    def attack_moves(self) -> list[Transition]:
+        """My attack transitions, in id order (`CombatModel.attacks`: one list per net)."""
+        return self._combat_model().attacks
+
+    def unpaid(self, position: Mapping[str, float]) -> bool:
+        """Whether a creature of mine stays home at `position` (attackers declared) for want of the
+        mana its attack costs."""
+        return any(t.generic is not None and t.generic[1].value(position) > 0
+                   and all(position.get(p, 0.0) >= 1 for p, _ in t.inputs if p.startswith("bf:"))
+                   and all(g.holds(position) for g in t.guards) for t in self.attack_moves())
+
+    def attack_regardless(self, marking: Mapping[str, float], opened: Collection[str] = ()) -> dict[str, float] | None:
+        """The position the opponent would block in if attacking cost nothing and no prohibition
+        closed the attacks `opened` (transition ids): no position I can reach, the question of
+        what the attack lacks. None when nothing attacks."""
+        current = self.attack_step(marking)
+        passing = self.net.transitions.get(f"pass:{self.player}:declareAttackers")
+        if current is None or passing is None or current.get(phase_place(self.player, "declareAttackers"), 0.0) < 1:
+            return None
+        declared = False
+        for t in self.attack_moves():
+            for _ in range(MAX_BATCH):
+                if any(current.get(p, 0.0) < w.value(current) for p, w in t.inputs) or \
+                        not all(g.holds(current) or t.id in opened and g.family == "prohibition" for g in t.guards):
+                    break
+                made = [(p, w.value(current)) for p, w in t.outputs]
+                for p, w in t.inputs:
+                    current[p] = current.get(p, 0.0) - w.value(current)
+                for p, amount in made:
+                    current[p] = current.get(p, 0.0) + amount
+                declared = True
+        if not declared or not self.net.enabled(current, passing):
+            return None
+        current = self.net.settle(self.net.fire(current, passing))
+        return current if current.get(phase_place(self.player, "declareBlockers"), 0.0) >= 1 else None
+
+    def attack_step(self, marking: Mapping[str, float]) -> dict[str, float] | None:
+        """My declare-attackers step as I get there from `marking` by passing, or `marking` itself
+        once the attackers are declared (`_blocks_position`)."""
         current = self.net.resolve_held(marking) if self.net.waiting(marking) else dict(marking)
         blocks = phase_place(self.player, "declareBlockers")
         attacks = phase_place(self.player, "declareAttackers")
         for _ in range(len(BEFORE_ATTACKS) + 2):
             if self.terminal(current, horizon=False) is not None:
                 return None
-            if current.get(blocks, 0.0) >= 1:
+            if current.get(blocks, 0.0) >= 1 or current.get(attacks, 0.0) >= 1:
                 return current
-            if current.get(attacks, 0.0) >= 1:
-                found = self.all_out_attack(current)
-                return None if found is None else found[1]
             step = next((s for s in BEFORE_ATTACKS if current.get(phase_place(self.player, s), 0.0) >= 1), None)
             passing = None if step is None else self.net.transitions.get(f"pass:{self.player}:{step}")
             if passing is None or not self.net.enabled(current, passing):
@@ -109,7 +184,8 @@ class DamageThrough(BlockOrder):
         return None
 
     def attack_value(self, marking: Mapping[str, float]) -> float | None:
-        """The share of the defender's life (0 to 1) an all-out attack from `marking` takes
+        """The share of the defender's life, or of the poison counters it can still take, whichever is
+        the larger (0 to 1), an all-out attack from `marking` takes
         whatever they block (`_blocks_position`, `least_through`). None when there is no such
         attack to read or the bound abstains. Cached per marking."""
         key = marking_key(marking)
@@ -120,9 +196,7 @@ class DamageThrough(BlockOrder):
         if position is not None:
             least = self.least_through(position)
             if least is not None:
-                them = self.opponent
-                life = position.get(f"startLife:{them}", 0.0) + position.get(f"lifeGained:{them}", 0.0) \
-                    - position.get(f"lifeLost:{them}", 0.0)
+                life = self._combat_model().left(position).life  # (poison is scaled to it)
                 value = 1.0 if life <= 0 else min(1.0, max(0.0, least) / life)
         if len(self._attack_values) >= H_CACHE:
             self._attack_values.clear()

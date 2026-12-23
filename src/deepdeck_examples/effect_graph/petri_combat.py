@@ -92,7 +92,7 @@ def block_requirements(net: PetriNet, p: str) -> list[Guard]:
     block, `_add_helper`). `order` guards: they only put the blocks before the pass. A creature
     that blocks another attacker is no longer untapped there, so the defender may use its
     blockers elsewhere (a requirement the defender could still obey by blocking otherwise is not
-    enforced: a sound subset)."""
+    enforced here: a sound subset; `close_other_blocks` adds the sure part of it)."""
     q = defender_of(net, p)
     big = 1e6
     out: list[Guard] = []
@@ -116,6 +116,43 @@ def block_requirements(net: PetriNet, p: str) -> list[Guard]:
             blocked = Lin(big, ((-big, f"blockedKind:{p}:{a}", False),), floor=0.0)
             out += [Guard(f"bf:{q}:{b}", "<=", blocked, ORDER) for b in able]
     return out
+
+
+def close_other_blocks(net: PetriNet) -> None:
+    """While a creature that all creatures able to block it must block (`ALL_MUST_BLOCK`) attacks, a
+    creature able to block it blocks no attacker without a requirement (CR 509.1c: a declaration
+    obeys as many requirements as it can, and blocking the other one obeys one fewer): each such
+    block is closed while the kind attacks, blocked or not (`atk`, `blockedKind`).
+
+    Only where it is sure: not for a requirement that takes two blockers (menace) or that a second
+    creature may be unable to join (`maxOneBlocker`), nor when the creature's block of it has a
+    condition its other block has not (it may then be unable to block it). Blocks of another
+    attacker that must be blocked stay open. `order` guards, as `block_requirements`. Run once
+    every restriction on blocks is there."""
+    blocks = [t for t in net.transitions.values() if t.kind == "block"]
+    for p in net.players:
+        if any(keyword == "maxOneBlocker" for keyword, _ in net.counter_grants.get(p, [])):
+            continue
+        lures = [a for (side, a), info in net.kinds.items() if side == p and ALL_MUST_BLOCK in info["keywords"]
+                 and not {"menace", "maxOneBlocker"} & info["keywords"]]
+        q = defender_of(net, p)
+        # blocker place -> (the attacker it must block, the conditions of that block)
+        able: dict[str, list[tuple[str, set[str]]]] = {}
+        for a in lures:
+            for side, b in net.kinds:
+                if side == q and (first := net.transitions.get(f"block:{p}:{a}:{q}:{b}")) is not None:
+                    able.setdefault(f"bf:{q}:{b}", []).append((a, {repr(g) for g in first.guards if g.family != ORDER}))
+        for t in blocks if able else ():
+            source = next((place for place, _ in (*t.inputs, *t.reads)
+                           if place.startswith((f"atk:{p}:", f"blockedKind:{p}:"))), None)
+            if source is None or MUST_BE_BLOCKED & net.kinds[(p, source.split(":", 2)[2])]["keywords"]:
+                continue
+            here = {repr(g) for g in t.guards}
+            closing = sorted({a for place, _ in t.inputs for a, needs in able.get(place, ()) if needs <= here})
+            attacking = [f"{zone}:{p}:{a}" for a in closing for zone in ("atk", "blockedKind")]
+            if attacking:  # none of them holds a token
+                t.guards.append(Guard(attacking[0], "<=", Lin(0.0, tuple((-1.0, place, False) for place in attacking[1:]),
+                                                              floor=-1e9), ORDER))
 
 
 def shielded(net: PetriNet, amount: Expr, recipient: str, source: str, combat: bool) -> Expr:

@@ -8,6 +8,10 @@ The relaxation keeps everything that helps and drops the rest:
   are their choices, and a relaxed opponent paying life into my win is no plan (the search's
   opponent nodes handle them). So every attacker is unblocked: the opponent's potential blockers
   never change h;
+- an opponent's draw from a library I have not seen gives what every card it may be gives: a card
+  less in that library, a card in hand, the triggers on the draw, never a card of my choice
+  (`Relaxation._moves`). The draws its own turns give it are left out: an unseen library is no
+  route to deck it turn after turn;
 - a weight that reads the marking takes its optimistic value: every place lies between its initial
   tokens (`lo`) and all the tokens it ever got (`hi`); a cost reducer counts `hi`, a "player who has
   lost" test counts `lo`.
@@ -61,7 +65,7 @@ import math
 import time
 from collections import defaultdict, deque
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from .petri import STEPS, Expr, Least, PetriNet, Transition, Unless
@@ -199,18 +203,36 @@ class Relaxation:
         self.kernel: Any = attach_relaxation(self)
         """The compiled integer net's evaluation (`netkernel`, off by default); None: Python."""
 
+    def _moves(self) -> list[Transition]:
+        """The net's transitions as this relaxation reads them, the opponents' choices left out (they
+        are theirs, never relaxed in my favour). An opponent's draws from a library I have not seen
+        are one move with what they all give: the search answers every card, so none is chosen here,
+        but the library does lose one. (With no such draw, a win by a draw from the empty library had
+        h = inf, and the search cut it as lost.) The turn-based draws of that player are left out."""
+        out: list[Transition] = []
+        unseen: dict[str, list[Transition]] = defaultdict(list)
+        for t in self.net.transitions.values():
+            if t.side is not None and t.side != self.player:
+                if t.kind in CHOICES:
+                    continue
+                if t.provenance.get("unseen"):
+                    unseen[t.side].append(t)
+                    continue
+            out.append(t)
+        if not unseen:
+            return out
+        requests = {f"drawReq:{side}" for side in unseen}
+        out = [replace(t, outputs=[(p, w) for p, w in t.outputs if p not in requests])
+               if t.kind == "pass" and any(p in requests for p, _ in t.outputs) else t for t in out]
+        for draws in unseen.values():
+            shared = set.intersection(*({p for p, _ in t.outputs} for t in draws))
+            out.append(replace(draws[0], outputs=[(p, w) for p, w in draws[0].outputs if p in shared]))
+        return out
+
     def _compile(self) -> dict[str, _Compiled]:
         net = self.net
         producers: dict[str, list[Transition]] = defaultdict(list)
-        for t in net.transitions.values():
-            if t.kind in CHOICES and t.side not in (None, self.player):
-                continue  # the opponents' choices are theirs: never relaxed in my favour
-            if t.provenance.get("unseen") and t.side not in (None, self.player):
-                # an opponent's draw from a library I have not seen: the search answers every card
-                # (the worst for me), never chosen in my favour here. Left out, the relaxed world
-                # wins less (an h = inf cut only disproves, never makes a false proof), and an
-                # unseen library is not a route for it to deck them turn after turn
-                continue
+        for t in self._moves():
             for place, _ in t.outputs:
                 producers[place].append(t)
             for _, place in t.transfers:

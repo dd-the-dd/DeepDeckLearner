@@ -818,6 +818,10 @@ nodes handle them. Every attacker is unblocked in h, so h stays optimistic and a
 blockers the opponent has. A batch transition (an attack, a hit) fired k times in one layer costs
 one action: declaring 20 goblins is one decision.
 
+- **The opponent's unseen draws** (`Relaxation._moves`): one move with what every card they may draw gives,
+  that is a card less in the library, one more in hand and the triggers on the draw, never a card of my
+  choice. So a win by a draw from the empty library has a finite `h`; it was cut as lost before. The
+  draws of the opponent's own turns are left out: decking it turn after turn is no plan.
 - **Plain delete relaxation** (`budgets=False`): each layer fires every applicable transition once.
 - **Budgets** (`budgets=True`, default): a transition that spends a *conserved* place (a card, a
   land drop, the phase token, mana, a draw request) may spend only the tokens that place ever got;
@@ -1302,7 +1306,9 @@ first (`ask:me:...`: I pay or not, before anything else resolves), then they cho
 in play (`wardPick:opponent`), and `ward:opponent:<card>` stops its next combat damage to them, with the
 life and the triggers of mine that damage would have given. The shields the Engine shows are read back.
 Damage outside combat is not modelled: once I have dealt some, a ward they can still make counts as an
-answer left unread. So does any other prevention of damage (a fixed amount, all combat damage, a source
+answer left unread. A win is asked the same question wherever the search reaches it (`ProofTable._init`,
+`ChildGenerator._answerable`): a spell of mine that resolves once they pass, a trigger set off by a land,
+an attack, or a choice or an answer of theirs. So does any other prevention of damage (a fixed amount, all combat damage, a source
 of one colour).
 
 #### An Aura put onto the battlefield without being cast (`returned_auras`)
@@ -1337,6 +1343,84 @@ token with vigilance, one exiled at the end of combat) enters as an ordinary one
 `leftThisTurn:side` counts them in the net (`left_this_turn`) and guards the enter triggers with that
 condition. The reader fills it from the turn's `permanentLeftBattlefield` events, so a position read
 later in the turn still has the condition met, as it does for `creaturesDied`.
+
+#### Effects another player performs (`performers.py`)
+
+"They shuffle, then draw a card for each card exiled from their hand": the IR names the acting player
+in the effect's `performer` and may leave its `player` as the source's controller. The Engine runs
+the effect as the performer's own. `with_performers` writes that player into the effect where a deck
+enters the graph and the net, so the walker and the net builders, which read `player`, see it. It
+covers the effects done to that player (draw, discard, mill, life, counters, tokens, shuffle), not a
+choice of cards or permanents another player makes: that one stays unread.
+
+#### A gain of control on a creature I already have (`_gained_extras`)
+
+"Gain control of target creature, untap it, it gains haste": on a creature its controller already
+has, control does not change and the rest is done. `_gained_extras` reads the untap, the haste and
+the +1/+1 counters on the same target, the counters of another paragraph of the spell included when
+it names the same target decision. `_own_gained` makes the variants aimed at my own creatures (a
+tapped one ready again, one just arrived ready, a ready one with its counters), and `_gained_each`
+does the same to each creature of the caster's when the spell is copied for each of them. A spell
+with any other effect on that target is not read on my own creatures (`gainControl:otherEffects`,
+`copyForEach:gainControl:own`). Counters on "each of up to N targets" that no gain of control shares
+are not read (`counters:severalTargets`); they were counted as energy before.
+
+A copy also does what the spell does to a player (`_repeat_player_effects`): "+3/+3, and you get two
+energy" copied for four creatures gives the energy five times. Player counters, draws and life
+gained of a constant amount are repeated, once per creature a copy is made for; any other effect that
+names no target is counted (`copyForEach:repeat:`), not repeated.
+
+#### Cards looked at on top of a player's library
+
+"Whenever this deals combat damage to a player, look at the top three cards of that player's library,
+exile one, put the rest into their graveyard": `triggeringPlayer` is an opponent of the trigger's
+controller when the event says so (combat damage by the source itself, a trigger on opponents'
+events). The cards looked at (`looked` on the `moves` edges) leave the library together: three
+from the top, one to exile and two to the graveyard, never more than the library holds. "The rest"
+counts the cards looked at less those chosen, when the number chosen is fixed. Which card is exiled
+is a choice the net does not make: with the top cards known, none is named in the graveyard.
+
+#### Cards the opponent draws from a library I have not seen (`unseen_draws`)
+
+Each such draw is a chance node: a proof answers every card of the opponent's list and one more
+outcome, a card the list does not hold (`draw:opponent@unseen`, a card in hand with no name), because
+the list may only be the cards seen so far. The draw is never mine to choose, even when I know my own
+library whole, and a dredge the opponent may make instead is one of the outcomes. What was drawn stays
+hidden from me: a move that names a card does not count the copies drawn this way
+(`drawnUnseen:opponent:<card>`).
+
+When the opponent's library is shown to me, its cards are in the net like the cards seen in the other
+zones, so each is drawn by name, in order. A shown card the net has no place for (a net built from a
+list that lacks it) counts as unseen, with every card under it: otherwise nobody could draw it, the
+draw would wait for ever and the step could not end.
+
+The same goes for a hand shown to me: without its cards in the net the opponent could not answer with
+them. A card of mine that my list lacks (from outside the game) is in the net too, once it shows in my
+hand, library, graveyard or exile. Not read: a card that is only on the stack or in the command zone,
+and a card in exile that a player other than its owner may play.
+
+A draw that waits comes before any other move of mine: the proof search divides no damage and casts
+nothing until it is made (`ChildGenerator._chance`). Only my other attackers may still be declared,
+since a trigger of the attack resolves after them, and a dredge of mine may take the draw's place.
+With `DEEPDECK_HOLD_PRIORITY` on, I may first make a move at instant speed. The rule is written once
+(`Mover.legal`, `Mover.beside_a_draw`), for the proof search and for the subgoal planner.
+
+A request that waits (cards to draw, to discard, a choice owed) with nothing in the net able to serve
+it is a gap of the net: the rules always go on. The search never takes it for a proof of the loss. It
+counts such a leaf as `unserved` (`AndOrSearch.unserved`) and its verdict is at most `unproven`.
+
+Not covered: in the branch of each card drawn, my other moves may still differ from those of the other
+branches, although I could not tell them apart in the game.
+
+#### A removal aimed at a creature that blocks (`removed_blockers`)
+
+Once blocks are declared, an instant that destroys, exiles or returns a creature may take one that
+blocks my attacker: it leaves combat with its strikes, and the attacker stays blocked. The variants
+(`...@blocking:<attacker>:<way>`) say how it was blocking: `help` for a creature that joined, `only`
+for the one blocker (the attacker then deals no damage), `first>c` for the first of several, whose
+place another blocker `c` takes, so the attacker still strikes the blockers left. It comes before
+the attacker's damage is divided. Not covered: a blocker of a menace pair, the only blocker of a
+trampler, two blocked attackers of one kind for `first>c`, and a player saving their own blocker.
 
 #### Acting while my own trigger waits (`DEEPDECK_HOLD_PRIORITY`, off by default)
 
@@ -1552,19 +1636,25 @@ one block primitive. It only orders the search's work: every reply is still play
 | trample | the blocked attacker's `strike` on the defender: power less the toughness left of every blocker | `trample` |
 | first strike, double strike | a `hit` or a `strike` in the first-strike damage step; a double striker has one per step | `unblocked`, `trample` |
 | a blocker's first strike | its `strike` in that step: a blocked attacker it kills deals nothing in the next one | `first_strikes` |
+| a creature that must be blocked, or that all must block | the guards on the pass out of the blocks: only declarations that obey them are listed | `CombatModel.unmet` |
+| a blocker that gains its controller life | its `strike` adds to the defender's life gained | `lifelink` |
 | a trigger a block feeds | a forced move that changes power, adds toughness, puts counters or moves the defender's life | `combat_effects.py`, `block_trigger` |
 | an effect on a blocked attacker | a move of mine is an option I may leave; one that writes nothing the damage reads contributes nothing | `combat_effects.py`, `blocked_effect` |
 
 The number is the damage dealt when both players only pass after the blocks, less the life a block
-trigger gives the defender. It is kept low where it is not exact: a double striker's second strike
+trigger or a blocker with lifelink gives the defender (under 0 when it gains more than it takes).
+Infect gives the defender poison counters, so there are two totals, life and poison, which never add up
+(`CombatModel.dealt`). As one number, poison is scaled to reach the life left when it reaches the
+counters missing to 10 (those already there count), and the larger of the two is taken. It is kept low where it is not exact: a double striker's second strike
 counts the blockers as if the first had left no damage on them.
 
 **Unknown primitive, no bound.** A combat that involves anything else gives no bound, and the
 search does there what it does without one. The reasons are counted by name
 (`AdversarialResult.verify["boundAbstained"]`, the agent's `bound.abstained.<primitive>`):
-`infect`, `lifelink` (a blocker's), `blockCost` (a block with a cost or a limit), `guard:<place>`
+`mixed` (a creature that deals both life loss and poison), `lifelink` (a blocker gains life in the regular
+damage step while an attacker of mine strikes in the first one, and may win or kill it before the gain), `blockCost` (a block with a cost or a limit), `guard:<place>`
 (a guard of another shape on a block), `damage` (a damage weight that is not linear), `mustBlock`
-(a block requirement), `block` (a block of another shape), and three families that say why:
+(no declaration found obeys the block requirements), `block` (a block of another shape), and three families that say why:
 
 - `blockTrigger:<why>`, a block feeds a trigger that is not bounded: `choice` (a player chooses),
   `cost`, `shrink` (toughness lost: a creature may die before damage), `notLinear`, `unread` (an
@@ -1612,13 +1702,93 @@ arcs and guards, what would close that gap:
 | `trample` | enough power over the toughness of all its possible blockers, or of each one alone when only one may block it |
 | `blocker_cap` | the guard that lets a second creature join closed, and enough power over each blocker alone |
 | `cant_block` | a prohibition guard on a block made false, when that alone makes the attack lethal; else a set of them that does, with none to spare |
+| `kept_home` | a creature that stays home may attack, when the attack with it is lethal: a prohibition on its attack lifted, or enough mana kept for an attack tax (or the tax gone) |
+| `direct_damage` | the opponent's life down to what the attack takes through every block, by losses outside combat; and down to nothing, with no attack at all |
+| `empty_library` | the opponent's library down to what the attack and the sources I keep still take out of it, a draw among them |
+
+**An attack tax.** An attack that costs mana is paid from my untapped sources. When they cannot pay for
+every creature, the attack read is the best of a few (`TAXED_ATTACKS`): the strongest first, then one
+that starts with each other kind. The number may be under the best attack's, so it is an estimate
+(`subgoal.estimated.attackTax`) and the position is never called short. Every condition on the attack
+also asks for the mana that attack costs, so a line that spends it does not reach the subgoal.
+
+**Life lost outside combat.** Where a move of mine or a trigger can take the opponent's life before
+combat (a ping, a drain, burn), it counts with combat damage: the conditions on an attacker's damage
+read the life lost since the root too, so a pump and a ping add up. `direct_damage` is also proposed
+where there is no attack to read, or where the bound abstains on it.
+
+**Poison.** Each condition aims at the total its attacker deals to: the poison counters missing for a
+creature with infect (or one that gains it), the life left for the others. Counters given outside combat
+count with infect as a ping does with life, and `direct_damage` has the same two subgoals for them.
+Proliferate counts once the opponent has a counter.
+
+**The library.** A player who draws from an empty library loses: a third total, the cards left plus one
+draw. `LibrarySources` (`library_total.py`) reads from the net's arcs what takes cards out of the
+opponent's library: draws asked of that player, mill, exile. A trigger or a spell that waits is worth
+what it does once it resolves, so the value goes back to the move, the blocker or the unblocked hit
+behind it. Moves that spend the same things (the targets of one spell) are one source, counted
+as often as what it spends (cards, taps, loyalty) allows. Cards milled count, but at least one draw must follow.
+Where all the sources together, at the most they can take and with mana left out, do not reach the total,
+nothing is proposed and nothing more is computed. Otherwise there is one subgoal per set of
+sources to keep that the mana pays for (`library_goals`): each still there, the mana for them, and
+the cards already out with those still to come enough. What a kept source takes may depend on the
+position ("a card for each one exiled from their hand"), so adding to that count is progress.
+`after_combat` and the choice of the attack compare the cards left in the library too, when it can be emptied.
+
+Some moves only count once blocks are declared. When the judge does not prove a block at once
+(`_by_cases`), the library's subgoals are read again there (`_after_blocks`) and searched for with my moves of
+that step, for `AFTER_BLOCKS` (64) expansions. The first `AFTER_BLOCKS_JUDGED` (2) positions reached get
+`JUDGE_AT_ONCE` expansions in the same tree. Counters: `subgoal.proposed.after_blocks`,
+`subgoal.reached.after_blocks`, `subgoal.proven.after_blocks`.
+
+The planner makes the draws that wait before its next move, taking an unknown card when there may be
+one. The moves it plans after a draw are then followed from each card the draw may bring, up to
+`OUTCOMES` (128) positions, and each of them has to be proven (`subgoal.outcomes`). A planned move joins the
+proof only where the judge's own rules allow it (`ChildGenerator.planned_child`): not before a trigger of
+mine or a draw that waits, not while the opponent owes a choice, not when the Engine refused it, and with
+the same answers for the opponent. This is order only: every line is still
+proven by the judge. Not read: a permanent untapped to be used again, and a creature that dies of damage.
 
 First and double strike and the bounded block triggers change the numbers in these conditions.
-Where the bound abstains there is no subgoal; `join` has no generator of its own. Subgoals are
+Where the bound abstains because it cannot read the damage or the blocks there is no subgoal on the attack. Where
+it abstains for an effect on top of a combat it does read (`ESTIMATED`: a block requirement nothing obeys, a
+blocker's lifelink after a first strike, a move or a trigger on a blocked attacker, deaths in the first-strike step), the
+subgoals are read as if that effect did nothing: a gate needs the right number, a subgoal only has to
+point somewhere, and the proof search judges what it leads to. The position is never called short
+there, so the judge gives it its full look. `join` has no generator of its own. Subgoals are
 read once, from the root: one that needs two primitives at once (one blocker fewer *and* a pump)
 is not proposed as such, though the proof search may still find the second half from the first.
 A guard that my own pass out of the main phase has too is no prohibition on blocks: it is a choice
 that waits and holds every move (where an Equipment goes), and nothing is proposed from it.
+
+**Attack first, finish after.** The table asks for an attack that is lethal by itself. Another kind of
+win keeps cards for later: the attack forces blocks, and what is left (burn for the last points, a
+small damage spell on a blocker already damaged, a creature of mine whose death deals damage) ends
+the turn. `after_combat` values a position for that: everything attacks, the block that lets the
+least through is declared, both sides pass to the end of combat, and the relaxed plan from there
+must win before my cleanup step. Where it cannot, the plan is read once more with the blocks just
+declared, for a finish that only works before the damage, and counts `IN_COMBAT` (4) moves more, so it comes
+after most finishes after combat. `SubgoalSearch.after_combat` orders my main-phase positions by the
+casts and activations left in that plan, then by the life left, starting with the root: attack at
+once and keep every card. The judge starts at the beginning of combat. The root's attack gets
+`JUDGE_AT_ONCE` (4000) expansions, the others `JUDGE_NODES`. The search gives up when its first
+`BARREN` (300) positions have no such plan. The relaxed plan is optimistic, so it only orders.
+
+**One block at a time.** A finish after combat has to beat every block. The proof numbers of an
+opponent's node add up over its children, so with many blocks the attack looks dearer than any
+move that puts it off, and the budget is spent on those. The judge therefore takes these positions by
+cases first (`SubgoalPlanner._by_cases`). It values the attack with everything and the attacks that
+keep one or two kinds home (`finish`, against the first block the search orders), and takes the best
+`ATTACKS_TRIED` (3) in turn. Each block gets `JUDGE_NODES` expansions of its own, and the first one that
+holds ends that attack. Blocks that held are looked at first in the next one. The blocks are nodes of
+the judge's own tree, and the proof is then verified against every reply like any other. When no
+attack passes, the judge searches as before. `subgoal.byCases` counts the attacks proven this way.
+
+**Choices still open.** A subgoal may hold while a trigger of mine waits, or while a spell of mine is
+kept on the stack for a copy to read. Where that is a loop, the judge can spend its whole budget going
+round it. So the position is finished up first (`SubgoalSearch.finish_up`): the fewest moves that empty
+what keeps me from going on to combat, the subgoal still holding, among at most `FINISHING` (64)
+positions. The judge gets that position, then the one reached. Draws are left to the judge.
 
 **Whose turn it is.** Each subgoal has its own search. The next one to expand a position is the one
 with the least `made × 4^closest` (`Effort`): the positions it made and the nodes its rejected positions
@@ -1640,13 +1810,26 @@ estimate, not a bound: it only orders. There is no dead-end cut on mana, since a
 untap a source or a trigger may help for free; such positions go to the back.
 
 **The switch.** `AdversarialPlannerAgent(subgoal_planner="combat-bound")`, `SUBGOAL_PLANNERS` in
-`components.py`, or `DEEPDECK_SUBGOAL_PLANNER=1`. The planner takes at most `subgoal_share` (0.25)
-of the decision's proof budget and `subgoal_nodes` (4000) expansions. It has a proof search of its
-own, so when it finds nothing the main search starts from the same state as without it, with the
-time left. It does not run outside my first main phase, against a hidden hand, or when the
+`components.py`, or `DEEPDECK_SUBGOAL_PLANNER=1`. The planner makes at most `subgoal_nodes` (4000)
+expansions, and has a proof search of its own, so it changes nothing in the main search.
+
+- With worker processes (`workers` > 1), the main search starts at once on the whole budget and the
+  planner runs beside it, in the parent process, which would only wait. The first line found wins. The
+  planner gives up (`subgoal.stopped`) once the workers have a verified proof or a real disproof, or,
+  when they ended without an answer, once `subgoal_share` (0.25) of the budget is spent. It uses one more
+  core, and the memory budget is shared between one more process (`default_memory_mb(workers + 1)`).
+- With one process it goes first, on `subgoal_share` of the budget, and the main search has the time left.
+
+The planner's nodes are never charged to the main search. `pns_nodes` is a limit for each worker, while
+a parallel result's `nodes` is their sum: a sum over the limit does not mean the limit was met.
+
+The planner does not run outside my first main phase, against a hidden hand, or when the
 opponent has a move to make at once (`subgoal.skipped.<reason>`). The other counters:
-`subgoal.proposed.<primitive>`, `subgoal.abstained.<primitive>`, `subgoal.unreachable`,
-`subgoal.nodes`, `subgoal.generated`, `subgoal.reached`, `subgoal.short` (the bound called the
+`subgoal.proposed.<primitive>`, `subgoal.abstained.<primitive>`, `subgoal.estimated.<primitive>`
+(subgoals read where the bound abstains), `subgoal.reached.after_combat`, `subgoal.unreachable`,
+`subgoal.nodes`, `subgoal.generated`, `subgoal.lost` (moves left out because I lose by making them: a
+subgoal reached there is worth nothing), `subgoal.reached`, `subgoal.hopeless` (positions the judge
+rejects without an expansion, since not even the relaxed game wins from them), `subgoal.short` (the bound called the
 position reached short), `subgoal.rejected`, `subgoal.proven`,
 `subgoal.proven.<primitive>`, `subgoal.judgeNodes`, `subgoal.ms`.
 
