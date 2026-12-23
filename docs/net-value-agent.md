@@ -28,11 +28,12 @@ tests in `tests/test_effect_graph_first_to_win.py`):
 - a card in either hand, a land or a creature is worth what it changes in the race. v3.2's flat price for a
   card spent for nothing (`Potential.card_lost`) is gone, since the hand is already counted;
 - a land that is or makes a creature is a threat once in play, not before: counted in hand, playing it
-  would look like losing a threat.
+  would look like losing a threat;
+- creatures still to come attack and block like the ones in play, from the turn they arrive.
 
-Estimates it rests on: threats are independent, a creature still to come is never blocked, a side stops
-attackers only with creatures that survive or kill, and the opponent's deck is not really mine. As in
-v3.2, Playbook v2 decides while a spell of the opponent's is on the stack.
+Estimates it rests on: threats are independent, one creature blocks one attacker, a side stops attackers
+only with creatures that survive or kill, and keeps them home for the whole race or not at all, and the
+opponent's deck is not really mine. As in v3.2, Playbook v2 decides while a spell of the opponent's is on the stack.
 
 ## The scale
 

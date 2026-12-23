@@ -164,6 +164,50 @@ def test_a_wall_that_stops_the_only_attacker_slows_the_race() -> None:
     assert value.note({**marking, **low}, "me") == 0.0
 
 
+def test_a_block_ends_the_attacks_from_the_turn_the_blocker_arrives() -> None:
+    targets = WinTargets(9, 10, 50)
+    assert won_by([in_play(3)], [], targets, True, blocked={0: (1.0,)})[-1] == 0.0  # it is there already
+    # cast on the other side's turn 2, after two attacks (one when that side plays first): never a third
+    assert won_by([in_play(3)], [], WinTargets(6, 10, 50), True, blocked={0: (0.0, 0.0, 1.0)})[1] == 1.0
+    assert won_by([in_play(3)], [], targets, True, blocked={0: (0.0, 0.0, 1.0)})[-1] == 0.0
+    assert won_by([in_play(3)], [], WinTargets(6, 10, 50), False, blocked={0: (0.0, 0.0, 1.0)})[-1] == 0.0
+    # it comes one time in four: the attacks go on the three others
+    assert won_by([in_play(3)], [], targets, True, blocked={0: (0.0, 0.25)})[-1] == pytest.approx(0.75)
+
+
+def test_a_creature_still_to_come_is_blocked_like_one_in_play_but_for_what_flies() -> None:
+    bird = creature("Bird", 2, 2, "flying")
+
+    def value(card: dict[str, Any], walls: int) -> float:
+        deck = [*[card] * 16, *[MOUNTAIN] * 16]
+        lines = DeckLines.of_deck(deck)
+        net = build_petri_net(deck, [WALL])
+        valued = FirstToWinPotential(net, lines, land_finders=True, answers=DeckAnswers.of_deck([MOUNTAIN], lines))
+        marking = initial_marking(net, active="me", step="precombatMain", life=20)
+        name = card["name"]
+        marking.update({"lib:me": 40, "lib:opponent": 40, "hand:me": 1, f"hand:me:{name}": 1, f"lib:me:{name}": 14,
+                        "bf:me:Mountain": 3, "lands:me": 3, "startLife:opponent": 6,
+                        "bf:opponent:Wall": walls, "creatures:opponent": walls})
+        return valued.note(marking, "me")
+
+    assert value(BEAR, 1) < value(BEAR, 0)
+    assert value(bird, 1) == value(bird, 0) == pytest.approx(value(BEAR, 0))
+
+
+def test_a_creature_still_to_come_holds_off_an_attacker() -> None:
+    def value(held: dict[str, Any]) -> float:
+        deck = [*[held] * 4, *[MOUNTAIN] * 36]
+        lines = DeckLines.of_deck(deck)
+        net = build_petri_net(deck, [BEAR])
+        valued = FirstToWinPotential(net, lines, land_finders=True, answers=DeckAnswers.of_deck([MOUNTAIN], lines))
+        marking = initial_marking(net, active="me", step="precombatMain", life=8)
+        marking.update({"lib:me": 40, "lib:opponent": 40, "hand:me": 1, f"hand:me:{held['name']}": 1,
+                        "bf:me:Mountain": 3, "lands:me": 3, "bf:opponent:Bear": 1, "creatures:opponent": 1})
+        return valued.note(marking, "me")
+
+    assert value(creature("Guard", 1, 3)) > value(creature("Runt", 1, 1))
+
+
 def test_v4_is_a_variant_of_its_own() -> None:
     class Stub:
         pass

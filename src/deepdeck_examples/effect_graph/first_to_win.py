@@ -12,8 +12,9 @@ turn, against what the other side has left to lose:
   know), as many cards in hand as it holds, none of them known. Two equal positions are then worth 0 but for
   who plays next;
 - a side's **mana** pays for threats and answers together, so mana with nothing to pay for adds nothing;
-- **blocks**: each side either sends everything or keeps home the creatures that stop an attacker (the
-  net's own `block` moves say which may block which), and the position is read as that 2 x 2 game.
+- **blocks**: each side either sends everything or keeps home the creatures that stop an attacker, and the
+  position is read as that 2 x 2 game. The creatures still to come attack and block like the ones in play,
+  from the turn they arrive; the net's own rule says which may block which.
 
 That gives each side the chance to have won by its 1st, 2nd... turn. The value is the chance that I am
 first less the chance that the opponent is, in [-1, +1]; nobody within `HORIZON` turns counts 0. Taking a
@@ -31,7 +32,7 @@ from typing import Any
 
 from .cuts import Answer, Target, answers_of, feasible, mana_value
 from .deck_lines import CACHE, DeckLines, Potential, Seen
-from .petri import STEPS, phase_place
+from .petri import STEPS, _can_block, phase_place
 from .petri_kinds import toughness_of
 from .win import CLOCK_HITS, LIFE, Push, WinTargets, combat_push
 from .win_share import WinShare
@@ -113,6 +114,20 @@ def push_of(line: Any) -> Push:
 
 
 @dataclass(frozen=True)
+class Fighter:
+    """A threat's creature in combat; `info`: its kind in the net (keywords, colors)."""
+
+    kind: str
+    power: float
+    toughness: float
+    info: Mapping[str, Any] = field(compare=False)
+
+    def stops(self, attacker: Fighter) -> bool:
+        """Blocking it kills it, or leaves this creature alive."""
+        return self.power >= attacker.toughness or self.toughness > attacker.power
+
+
+@dataclass(frozen=True)
 class Threat:
     """`arrives[t]`: the chance it arrives on its side's t-th turn ahead, 0 being in play already. It
     pushes `once` as it arrives and `per_turn` on each turn after. `target`: what an answer sees."""
@@ -121,6 +136,7 @@ class Threat:
     per_turn: Push
     once: Push = Push()
     target: Target | None = None
+    fighter: Fighter | None = None
 
     @property
     def lands(self) -> bool:
@@ -151,13 +167,21 @@ class _Side:
     coming: list[Threat]
     replies: list[Reply]
 
+    @property
+    def threats(self) -> list[Threat]:
+        return [*self.board, *self.coming]
+
 
 def won_by(threats: Sequence[Threat], replies: Sequence[Reply], targets: WinTargets, first: bool,
-           horizon: int = HORIZON) -> tuple[float, ...]:
+           horizon: int = HORIZON, blocked: Mapping[int, Sequence[float]] | None = None) -> tuple[float, ...]:
     """The chance that these threats have won by their side's turn 1, 2... `horizon`, against the other
-    side's `replies`. `first`: the threats' side plays the next turn."""
+    side's `replies`. `first`: the threats' side plays the next turn. `blocked`: when the creature that stops
+    a threat arrives (`Threat.arrives` of its side): the threat's attacks end there."""
     ends: list[list[tuple[int, float]]] = [[] for _ in threats]
     left = [1.0] * len(threats)
+    for i, arrives in (blocked or {}).items():
+        ends[i] = [(turn - (0 if first or not turn else 1), odds) for turn, odds in enumerate(arrives) if odds > 0]
+        left[i] = max(0.0, 1.0 - sum(arrives))
     size = [max(t.per_turn.life / targets.life, t.per_turn.poison / targets.poison) * sum(t.arrives) for t in threats]
     for reply in sorted(replies, key=lambda r: r.turn):
         able = [i for i, t in enumerate(threats) if size[i] * left[i] > TINY and reply.hits(t)]
@@ -232,6 +256,8 @@ class FirstToWinPotential(Potential):
                 if t.id.startswith(prefix) and suffix in t.id:
                     self._stops[(parts[1], t.id[len(prefix):t.id.rindex(suffix)])].append(t.card)
         self._tough = {(side, kind): toughness_of(side, kind, info) for (side, kind), info in self.net.kinds.items()}
+        self._may: dict[tuple[str, str, str], bool] = {}
+        """`_may_block` of the pairs one of which is still to come."""
         self._targets_of: dict[tuple[str, str], Target] = {}
         self._races: dict[Any, tuple[float, ...]] = {}
 
@@ -248,7 +274,7 @@ class FirstToWinPotential(Potential):
         other = next(p for p in self.net.players if p != player)
         first = any(marking.get(phase_place(player, step), 0.0) >= 1 for step in STEPS)
         sides = {p: self._side(marking, p) for p in (player, other)}
-        homes = {p: self._guards(marking, p, q) for p, q in ((player, other), (other, player))}
+        homes = {p: self._guards(sides[p], sides[q], q) for p, q in ((player, other), (other, player))}
         table: dict[tuple[bool, bool], float] = {}
         for stay in ((a, b) for a in (False, True) for b in (False, True)):
             choice = tuple(s and bool(homes[p]) for s, p in zip(stay, (player, other), strict=True))
@@ -264,22 +290,28 @@ class FirstToWinPotential(Potential):
 
     def _curve(self, marking: Mapping[str, float], sides: Mapping[str, _Side], homes: Mapping[str, dict[int, int]],
                held: Mapping[str, bool], player: str, other: str, first: bool) -> tuple[float, ...]:
-        out = {i for i in homes[player]} if held[player] else set()  # its own creatures kept home
-        if held[other]:
-            out |= set(homes[other].values())  # its attackers the other side stops
-        side = sides[player]
-        threats = (*(t for i, t in enumerate(side.board) if i not in out), *side.coming)
+        home = homes[player] if held[player] else {}  # its own creatures kept home
+        stopped = {j: i for i, j in homes[other].items()} if held[other] else {}
+        guards = sides[other].threats
+        threats: list[Threat] = []
+        blocked: dict[int, tuple[float, ...]] = {}
+        for i, threat in enumerate(sides[player].threats):
+            if i in home:
+                continue
+            if i in stopped:
+                blocked[len(threats)] = guards[stopped[i]].arrives
+            threats.append(threat)
         targets = self._targets(marking, other)
         key = (tuple((t.arrives, t.per_turn, t.once, t.target and (t.target.name, t.target.toughness)) for t in threats),
                tuple((r.turn, r.odds, r.answers and r.answers[0].card) for r in sides[other].replies),
-               targets.life, targets.poison, targets.library, first)
+               targets.life, targets.poison, targets.library, first, tuple(blocked.items()))
         found = self._races.get(key)
         if found is None:
             if self.tick is not None:
                 self.tick()
             if len(self._races) >= CACHE:
                 self._races.clear()
-            found = self._races[key] = won_by(threats, sides[other].replies, targets, first)
+            found = self._races[key] = won_by(threats, sides[other].replies, targets, first, blocked=blocked)
         return found
 
     def _bodies_in_play(self, marking: Mapping[str, float], player: str) -> list[str]:
@@ -287,32 +319,43 @@ class FirstToWinPotential(Potential):
         return [kind for kind, n in sorted(self.in_play(marking, player).items()) if (player, kind) in self._bodies
                 for _ in range(n)]
 
-    def _guards(self, marking: Mapping[str, float], player: str, other: str) -> dict[int, int]:
-        """`player`'s creatures that stop an attacker of `other`'s (it dies, or cannot kill the blocker),
-        each with the one it stops: the biggest attackers first, the smallest creature that is enough."""
-        mine, theirs = self._bodies_in_play(marking, player), self._bodies_in_play(marking, other)
-
-        def size(side: str, kind: str) -> tuple[float, float]:
-            return self._bodies[(side, kind)][0].value(marking), self._tough[(side, kind)].value(marking)
-
+    def _guards(self, mine: _Side, theirs: _Side, other: str) -> dict[int, int]:
+        """The creatures of `mine` that stop an attacker of `theirs` (`other`'s side), each with the one it
+        stops, by their places in `_Side.threats`: the attackers that push the most first, against each the
+        likeliest creature that is enough, the soonest, then the smallest of those."""
+        attackers = [(t.fighter.power * sum(t.arrives), j, t.fighter, t.lands)
+                     for j, t in enumerate(theirs.threats) if t.fighter is not None]
+        homes = [(-sum(t.arrives), sum(k * odds for k, odds in enumerate(t.arrives)), t.fighter.power, i, t.fighter, t.lands)
+                 for i, t in enumerate(mine.threats) if t.fighter is not None and sum(t.arrives) > TINY]
+        homes.sort(key=lambda h: h[:4])
         out: dict[int, int] = {}
-        for j in sorted(range(len(theirs)), key=lambda j: -size(other, theirs[j])[0]):
-            power, tough = size(other, theirs[j])
-            if power <= 0:
-                continue
-            able = [i for i, kind in enumerate(mine) if i not in out and kind in self._stops[(other, theirs[j])]
-                    and (size(player, kind)[0] >= tough or size(player, kind)[1] > power)]
-            if able:
-                out[min(able, key=lambda i: (size(player, mine[i])[0], i))] = j
+        for push, j, attacker, landed in sorted(attackers, key=lambda a: (-a[0], a[1])):
+            if push <= TINY:
+                break
+            for _, _, _, i, blocker, there in homes:
+                if i not in out and blocker.stops(attacker) and self._may_block(
+                        attacker, blocker, other, in_play=landed and there):
+                    out[i] = j
+                    break
         return out
+
+    def _may_block(self, attacker: Fighter, blocker: Fighter, side: str, *, in_play: bool) -> bool:
+        """The net's `block` moves for two creatures in play; its rule on their kinds when one is still to come."""
+        if in_play:
+            return blocker.kind in self._stops[(side, attacker.kind)]
+        key = (side, attacker.kind, blocker.kind)
+        if key not in self._may:
+            self._may[key] = _can_block(attacker.info, blocker.info)
+        return self._may[key]
 
     def _side(self, marking: Mapping[str, float], player: str) -> _Side:
         board = []
         for kind in self._bodies_in_play(marking, player):
             power, keywords = self._bodies[(player, kind)]
             tough = self._tough[(player, kind)].value(marking)
-            board.append(Threat((1.0,), combat_push(power.value(marking), keywords),
-                                target=self._target(player, kind, tough)))
+            size = power.value(marking)
+            board.append(Threat((1.0,), combat_push(size, keywords), target=self._target(player, kind, tough),
+                                fighter=Fighter(kind, size, tough, self.net.kinds[(player, kind)])))
         mine = player == self.player
         coming, replies = self._ahead(marking, self.seen(marking) if mine else self._hidden(marking, player), mine)
         if mine:
@@ -364,17 +407,23 @@ class FirstToWinPotential(Potential):
                 curves[line.goal] = (curve, cost, line)
         sized = {line: (tough, grows) for line, tough, grows in self._sized}
         usual = [push_of(c[2]).life for c in curves.values() if c[2] not in sized and c[2].body is not None]
+        typical = sum(usual) / len(usual) if usual else 0.0
+        bodies: dict[Any, tuple[float, float]] = {}  # the size of a line's creature where it is not the printed one
         plans: list[tuple[list[float], float, Any, Push]] = []
         for goal, (curve, mana, line) in curves.items():
             push = push_of(line)
             if line in sized and not mine:
-                push = Push(life=sum(usual) / len(usual) if usual else 0.0)
+                push = Push(life=typical)
+                bodies[line] = (typical, typical)
             elif line in sized:
                 tough, grows = sized[line]
-                if tough + sum(per * marking.get(place, 0.0) for place, _, per in grows) <= 0:
+                tough += sum(per * marking.get(place, 0.0) for place, _, per in grows)
+                bonus = sum(per * marking.get(place, 0.0) for place, per, _ in grows)
+                if tough <= 0:
                     push = Push()
                 elif line.body is not None:
-                    push = line.body.resized(push, sum(per * marking.get(place, 0.0) for place, per, _ in grows))
+                    push = line.body.resized(push, bonus)
+                    bodies[line] = (line.body.power + bonus, tough)
             held_now = min(COPIES, seen.hand.get(goal[0], 0)) if len(goal) == 1 else 0
             plans += [(curve, mana, line, push)] * max(1, held_now)
             if len(goal) == 1 and len(line.needs) == 1:  # and the copies after those
@@ -393,7 +442,12 @@ class FirstToWinPotential(Potential):
             target = None if body is None else Target(
                 body.card, body.card, frozenset({"Creature"}), None if info is None else float(info["toughness"]),
                 body.keywords, spell=True)
-            coming.append(Threat((0.0, *_steps([curve[t] * scale[t] for t in range(HORIZON)])), push, once, target))
+            fighter = None
+            if body is not None and info is not None:
+                power, tough = bodies.get(line, (body.power, float(info["toughness"])))
+                fighter = Fighter(body.card, power, tough, info)
+            coming.append(Threat((0.0, *_steps([curve[t] * scale[t] for t in range(HORIZON)])), push, once, target,
+                                 fighter))
         replies, paid = [], 0.0
         for card, _ in cards:
             paid += self.deck.costs.get(card, 0.0)
