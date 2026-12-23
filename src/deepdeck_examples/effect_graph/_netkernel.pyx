@@ -458,6 +458,21 @@ cdef class RelaxKernel:
     cdef vector[int] more_l
     cdef vector[int] anc_head, anc_ci, unanchored
     cdef vector[double] anc_val
+    # the count credit (`count_credit.Tables`): cells (cl_), their members (cm_, first arcs cm_a0/ca_),
+    # each transition's cells (cc), the cells a place wakes (wk), rows (rw_: ra_ alone, rs_/rm_ sharing a
+    # card, rl_ loose); per evaluation, what each cell gave, each member's rate, the cells to read again
+    cdef bint credit
+    cdef vector[char] ou_plain, rw_lin
+    cdef vector[int] cl_place, cl_src, cl_m0, cm_c, cm_slot, cm_a0, ca_row, cc0, cc, wk0, wk
+    cdef vector[int] rw_owner, rw_expr, rw_a0, ra_c, rw_s0, rs_src, rs_m0, rm_c, rw_l0, rl_c, rl_p
+    cdef vector[double] cl_w, ca_val, rw_own, ra_x, rs_w, rm_x, cl_given, cl_new, cm_rate
+    cdef vector[char] cl_dirty
+    cdef vector[int] dirty_l, new_l, given_l, soon_l
+    cdef vector[double] soon  # the layer that first filled a place (the plan's extraction)
+    cdef vector[long long] now
+    cdef vector[pair[double, long long]] ways
+    cdef vector[vector[int]] h_cl
+    cdef vector[vector[double]] h_ca
     # per evaluation (reset from touched lists)
     cdef vector[double] lo, hi, moved, spent, delta, rate, supply, need, produced, outnow
     cdef vector[char] hi_t, moved_t, spent_t, delta_t, rate_t, supply_t, need_t
@@ -499,6 +514,20 @@ cdef class RelaxKernel:
         self.ou0 = data["ou0"]; self.ou_place = data["ou_place"]; self.ou_expr = data["ou_expr"]
         self.ou_slot = data["ou_slot"]; self.ou_hasc = data["ou_hasc"]; self.ou_cval = data["ou_cval"]
         self.ou_lin = data["ou_lin"]
+        self.credit = data["credit"]
+        self.ou_plain = data["ou_plain"]; self.rw_lin = data["rw_lin"]
+        self.cl_place = data["cl_place"]; self.cl_src = data["cl_src"]; self.cl_w = data["cl_w"]
+        self.cl_m0 = data["cl_m0"]; self.cm_c = data["cm_c"]; self.cm_slot = data["cm_slot"]
+        self.cm_a0 = data["cm_a0"]; self.ca_val = data["ca_val"]; self.ca_row = data["ca_row"]
+        self.cc0 = data["cc0"]; self.cc = data["cc"]; self.wk0 = data["wk0"]; self.wk = data["wk"]
+        self.rw_owner = data["rw_owner"]; self.rw_expr = data["rw_expr"]; self.rw_own = data["rw_own"]
+        self.rw_a0 = data["rw_a0"]; self.ra_c = data["ra_c"]; self.ra_x = data["ra_x"]
+        self.rw_s0 = data["rw_s0"]; self.rs_src = data["rs_src"]; self.rs_w = data["rs_w"]
+        self.rs_m0 = data["rs_m0"]; self.rm_c = data["rm_c"]; self.rm_x = data["rm_x"]
+        self.rw_l0 = data["rw_l0"]; self.rl_c = data["rl_c"]; self.rl_p = data["rl_p"]
+        self.cl_given.assign(self.cl_place.size(), 0.0); self.cl_new.assign(self.cl_place.size(), 0.0)
+        self.cl_dirty.assign(self.cl_place.size(), 0); self.cm_rate.assign(self.cm_c.size(), 0.0)
+        self.now.assign(len(data["tids"]), 0)
         self.ou_own = data["ou_own"]; self.ou_filled = data["ou_filled"]
         self.w0 = data["w0"]; self.wait = data["wait"]
         self.tf0 = data["tf0"]; self.tf_src = data["tf_src"]; self.tf_dst = data["tf_dst"]
@@ -525,6 +554,7 @@ cdef class RelaxKernel:
         self._grow()
         self.stamp = 0
         self.h_dp.resize(self.period); self.h_da.resize(self.period); self.h_fc.resize(self.period)
+        self.h_cl.resize(self.period); self.h_ca.resize(self.period)
         self.h_fk.resize(self.period); self.h_os.resize(self.period); self.h_oa.resize(self.period)
         self.set_pumps([])
 
@@ -557,6 +587,7 @@ cdef class RelaxKernel:
         self.rate_t.resize(P, 0); self.supply_t.resize(P, 0); self.need_t.resize(P, 0)
         self.released.resize(P, 0); self.blocked_t_flag.resize(P, 0); self.blocked.resize(P)
         self.grown.resize(P, 0)
+        self.soon.resize(P, INFINITY)
 
     # -- helpers
 
@@ -727,6 +758,127 @@ cdef class RelaxKernel:
                     return True
         return False
 
+    # -- the count credit
+
+    cdef void _wake(self, int p) noexcept:
+        """The cells that count p, or whose card it holds, are read again."""
+        cdef int j
+        if p + 1 >= <int>self.wk0.size():
+            return
+        for j in range(self.wk0[p], self.wk0[p + 1]):
+            self._dirty(self.wk[j])
+
+    cdef inline void _dirty(self, int i) noexcept:
+        if not self.cl_dirty[i]:
+            self.cl_dirty[i] = 1
+            self.dirty_l.push_back(i)
+
+    cdef double _copies(self, int source, double spends) noexcept:
+        cdef double have = self.hi[source]
+        return have if have == INFINITY else floor(have / spends + 1e-9)
+
+    cdef double _best(self, double copies) noexcept:
+        """`count_credit.best` of `ways` ((minus what one gives, how many fired))."""
+        cdef double total = 0.0, take
+        cdef long long fired = 0
+        cdef int i
+        for i in range(<int>self.ways.size()):
+            fired += self.ways[i].second
+        if <double>fired <= copies:
+            for i in range(<int>self.ways.size()):
+                if self.ways[i].second > 0:
+                    total += -self.ways[i].first * self.ways[i].second
+            return total
+        csort(self.ways.begin(), self.ways.end())
+        for i in range(<int>self.ways.size()):
+            take = pymin(<double>self.ways[i].second, copies)
+            if take > 0:
+                total += -self.ways[i].first * take
+                copies -= take
+        return total
+
+    cdef double _count(self, int r) noexcept:
+        """`Relaxation._count` of a row."""
+        cdef double* hi = &self.hi[0]
+        cdef double* lo = &self.lo[0]
+        cdef double most = self.k.bound(self.rw_expr[r], hi, lo, True)
+        cdef double gain
+        cdef int j, i, c, owner = self.rw_owner[r]
+        cdef long long n
+        cdef pair[double, long long] way
+        if not self.rw_lin[r] or most == INFINITY:
+            return most
+        for j in range(self.rw_l0[r], self.rw_l0[r + 1]):
+            if self.fires[self.rl_c[j]] > 0 and (self.rl_p[j] < 0 or hi[self.rl_p[j]] > 0):
+                return most
+        gain = -self.rw_own[r]
+        for j in range(self.rw_a0[r], self.rw_a0[r + 1]):
+            c = self.ra_c[j]
+            n = self.fires[c]
+            if c == owner and n < 1:
+                n = 1
+            gain += self.ra_x[j] * n
+        for i in range(self.rw_s0[r], self.rw_s0[r + 1]):
+            self.ways.clear()
+            for j in range(self.rs_m0[i], self.rs_m0[i + 1]):
+                c = self.rm_c[j]
+                n = self.fires[c]
+                if c == owner and n < 1:
+                    n = 1
+                way.first = -self.rm_x[j]
+                way.second = n
+                self.ways.push_back(way)
+            gain += self._best(self._copies(self.rs_src[i], self.rs_w[i]))
+        return pymin(most, self.k.bound(self.rw_expr[r], lo, lo, True) + pymax(0.0, gain))
+
+    cdef bint _credited(self, vector[int]& batch_c, vector[long long]& batch_k) noexcept:
+        """`Relaxation._credited`: `cl_new` / `new_l`, what each cell gives more in this layer."""
+        cdef int i, j, a, m, c
+        cdef long long n
+        cdef double rate, amount
+        cdef vector[double] rates
+        cdef vector[long long] counts
+        cdef pair[double, long long] way
+        for i in range(<int>batch_c.size()):
+            c = batch_c[i]
+            self.now[c] = batch_k[i]
+            for j in range(self.cc0[c], self.cc0[c + 1]):
+                self._dirty(self.cc[j])
+        self.new_l.clear()
+        for i in self.dirty_l:
+            self.cl_dirty[i] = 0
+            rates.clear()
+            counts.clear()
+            for m in range(self.cl_m0[i], self.cl_m0[i + 1]):
+                c = self.cm_c[m]
+                n = self.fires[c] + self.now[c]
+                if n <= 0:
+                    continue
+                rate = 0.0
+                for a in range(self.cm_a0[m], self.cm_a0[m + 1]):
+                    if self.ca_row[a] < 0:
+                        rate += self.ca_val[a]
+                    else:
+                        rate += self._count(self.ca_row[a])
+                self.cm_rate[m] = rate
+                rates.push_back(rate)
+                counts.push_back(n)
+            self.ways.clear()
+            for j in range(<int>rates.size()):
+                way.first = -rates[j]
+                way.second = counts[j]
+                self.ways.push_back(way)
+            amount = self._best(INFINITY if self.cl_src[i] < 0 else self._copies(self.cl_src[i], self.cl_w[i]))
+            if amount - self.cl_given[i] > 1e-9:
+                self.cl_new[i] = amount - self.cl_given[i]
+                self.new_l.push_back(i)
+                self.given_l.push_back(i)
+                self.cl_given[i] = amount
+        self.dirty_l.clear()
+        for c in batch_c:
+            self.now[c] = 0
+        return self.new_l.size() > 0
+
     cdef bint _outgrown(self) noexcept:
         """`Relaxation._outgrown`: marks the transitions in `more`; whether there is one."""
         cdef int c, j, i, p
@@ -742,7 +894,7 @@ cdef class RelaxKernel:
                     self.more[c] = 1
                     self.more_l.push_back(c)
                     break
-            if self.more[c]:
+            if self.more[c] or self.credit:  # (with the credit the counts are kept up to date)
                 continue
             for i in range(self.ou0[c], self.ou0[c + 1]):
                 if self.ou_hasc[i]:
@@ -784,6 +936,10 @@ cdef class RelaxKernel:
                 if self.fires[c] > 0:
                     for j in range(self.w0[c], self.w0[c + 1]):
                         self._block(self.wait[j], c)
+                    if self.credit:  # more copies of its card: more of its firings count
+                        for j in range(self.cc0[c], self.cc0[c + 1]):
+                            if self.cl_src[self.cc[j]] >= 0:
+                                self._block(self.cl_src[self.cc[j]], c)
         while queue.size() > 0:
             p = queue.back()
             queue.pop_back()
@@ -842,7 +998,10 @@ cdef class RelaxKernel:
 
     cdef void _queue_output_needs(self, int c, int place, double amount, vector[int]& qp,
                                   vector[double]& qk) noexcept:
-        cdef int j, e, t
+        cdef int j, e, t, i
+        cdef double room, held
+        cdef pair[double, long long] term
+        cdef vector[pair[double, long long]] order
         cdef double total, need, share, coef
         cdef NetKernel k = self.k
         for j in range(self.tf0[c], self.tf0[c + 1]):
@@ -871,6 +1030,27 @@ cdef class RelaxKernel:
                         qp.push_back(k.term_place[t])
                         qk.push_back(need / coef)
                         break
+                continue
+            if self.credit:
+                # what the places hold now first, then the ones the graph filled first
+                order.clear()
+                for t in range(k.e_t0[e], k.e_t1[e]):
+                    if k.term_coef[t] > 0 and not k.term_harm[t]:
+                        need -= k.term_coef[t] * self.lo[k.term_place[t]]
+                        term.first = self.soon[k.term_place[t]]
+                        term.second = t
+                        order.push_back(term)
+                csort(order.begin(), order.end())
+                for i in range(<int>order.size()):
+                    if need <= 1e-9:
+                        break
+                    t = <int>order[i].second
+                    held = self.lo[k.term_place[t]]
+                    room = k.term_coef[t] * (self.hi[k.term_place[t]] - held)
+                    if room > 0:
+                        qp.push_back(k.term_place[t])
+                        qk.push_back(held + pymin(need, room) / k.term_coef[t])
+                        need -= room
                 continue
             for t in range(k.e_t0[e], k.e_t1[e]):
                 coef = k.term_coef[t]
@@ -911,6 +1091,9 @@ cdef class RelaxKernel:
             while j < <int>items.size() and items[j].first.first == items[i].first.first:
                 j += 1
             ranges[items[i].first.first] = (i, j)
+            if self.credit:
+                self.soon[items[i].first.first] = <double>items[i].first.second
+                self.soon_l.push_back(items[i].first.first)
             i = j
         qp.push_back(self.goal)
         qk.push_back(1.0)
@@ -1057,7 +1240,7 @@ cdef class RelaxKernel:
         cdef object result = None
         cdef bint inf = False
         cdef int capped = 0
-        cdef bint grew
+        cdef bint grew, credited
         for key, value in marking.items():
             k._place(key)
         self._grow()
@@ -1097,7 +1280,8 @@ cdef class RelaxKernel:
                 else:
                     for j in range(b0, b1):
                         self._block(self.blk[j], c)
-            if batch_c.size() == 0:
+            credited = self.credit and self._credited(batch_c, batch_k)
+            if batch_c.size() == 0 and not credited:
                 inf = True
                 if self._outgrown():
                     if not have_alive:
@@ -1116,6 +1300,8 @@ cdef class RelaxKernel:
                 kk = batch_k[i]
                 self._fired(c)
                 for j in range(self.ou0[c], self.ou0[c + 1]):
+                    if self.credit and not self.ou_plain[j]:
+                        continue
                     w = self.ou_cval[j] if self.ou_hasc[j] else k.bound(self.ou_expr[j], hi, lo, True)
                     amount = w * kk
                     if amount > 0:
@@ -1148,6 +1334,9 @@ cdef class RelaxKernel:
                 if self.first[c] == -1:
                     self.first[c] = layer
                     new = True
+            if credited:
+                for i in self.new_l:
+                    self._delta(self.cl_place[i], self.cl_new[i], dl)
             for p in drained:
                 if not self.moved_t[p]:
                     self.moved_t[p] = 1
@@ -1166,6 +1355,8 @@ cdef class RelaxKernel:
                     self.blocked[p].clear()
                     self.blocked_t_flag[p] = 0
                 self._release(p, self.hi[p], nxt)
+                if self.credit:
+                    self._wake(p)
             if new and pending > 0:
                 for u in range(npu):
                     if self.pu_on[u]:
@@ -1195,6 +1386,8 @@ cdef class RelaxKernel:
                             self.blocked[p].clear()
                             self.blocked_t_flag[p] = 0
                         self._release(p, INFINITY, nxt)
+                        if self.credit:
+                            self._wake(p)
             agenda.swap(nxt)
             # history (a deque of the last `period` layers)
             if self.h_len < self.period:
@@ -1204,6 +1397,11 @@ cdef class RelaxKernel:
                 slot = self.h_head
                 self.h_head = (self.h_head + 1) % self.period
             self._record(slot, dl, batch_c, batch_k, on_l)
+            self.h_cl[slot].clear(); self.h_ca[slot].clear()
+            if credited:
+                for i in self.new_l:
+                    self.h_cl[slot].push_back(i)
+                    self.h_ca[slot].push_back(self.cl_new[i])
             for p in dl:
                 self.delta[p] = 0.0
                 self.delta_t[p] = 0
@@ -1220,7 +1418,14 @@ cdef class RelaxKernel:
                     # a proof only when the period grew nothing or nothing leads to the goal now
                     # and no move would give more now than when it fired
                     grew = self._grew()
-                    if (self._outgrown() or grew) and self._goal_may_grow(alive):
+                    self._outgrown()
+                    for i in self.dirty_l:  # the cells the last layer woke
+                        for j in range(self.cl_m0[i], self.cl_m0[i + 1]):
+                            c = self.cm_c[j]
+                            if self.fires[c] > 0 and not self.more[c]:
+                                self.more[c] = 1
+                                self.more_l.push_back(c)
+                    if (self.more_l.size() > 0 or grew) and self._goal_may_grow(alive):
                         capped = 2 if grew else 3
                     break
                 if periods > 1:
@@ -1234,6 +1439,12 @@ cdef class RelaxKernel:
                         for j in range(<int>self.h_os[slot].size()):
                             s = self.h_os[slot][j]
                             self.produced[s] = self.produced[s] + self.h_oa[slot][j] * skip
+                        for j in range(<int>self.h_cl[slot].size()):
+                            i = self.h_cl[slot][j]
+                            self.cl_given[i] = self.cl_given[i] + self.h_ca[slot][j] * skip
+                    if self.credit:
+                        for i in range(<int>self.cl_place.size()):
+                            self._dirty(i)
                     layer += skip * self.period
                     jumps += 1
                     self.stamp += 1
@@ -1245,6 +1456,10 @@ cdef class RelaxKernel:
                 self.h_head = 0
                 quiet = 0
         if not inf:
+            for i in range(<int>self.cm_c.size()):
+                if self.cm_rate[i] > 0:
+                    s = self.cm_slot[i]
+                    self.produced[s] = self.produced[s] + self.cm_rate[i] * self.fires[self.cm_c[i]]
             self._extract(0)
             steps = []
             cost = 0
@@ -1303,6 +1518,17 @@ cdef class RelaxKernel:
                 self.produced[i] = 0.0
         self.c_l.clear()
         self.plan_l.clear()
+        for i in self.given_l:
+            self.cl_given[i] = 0.0
+        self.given_l.clear()
+        for i in self.dirty_l:
+            self.cl_dirty[i] = 0
+        self.dirty_l.clear()
+        for i in range(<int>self.cm_rate.size()):
+            self.cm_rate[i] = 0.0
+        for p in self.soon_l:
+            self.soon[p] = INFINITY
+        self.soon_l.clear()
         for c in self.more_l:
             self.more[c] = 0
         self.more_l.clear()

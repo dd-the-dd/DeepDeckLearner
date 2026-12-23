@@ -837,6 +837,11 @@ permanent that raises the count may come in the same layer: the graph then holds
 infinite h is `capped` (`capped_by = "count"`, no proof of the loss) when a move that fired would give more
 now, by a count or a transfer it reads, and that may lead to the goal (`Relaxation._outgrown`).
 
+With the **count credit** (`count_credit.py`, `DEEPDECK_COUNT_CREDIT=1`, off by default) such a move gives the
+difference each time its count grows, in Python and in the net kernel. The count is at most what the marking
+holds plus what every firing nets on it, so a permanent counts once whatever the zones it goes through; the
+ways to make one card (its payments, its targets) give together no more than its copies allow.
+
 Unit tests (`tests/test_effect_graph_petri.py`; combat in
 `tests/test_effect_graph_petri_combat.py`): land drop and Exploration (real IR), mana
 emptying between steps, the hand limit with and without Reliquary Tower (through a marking read

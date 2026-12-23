@@ -27,6 +27,10 @@ Two modes:
   token a later consumer needed, and cut a line that wins (`h = inf`) or delayed it a turn. The
   extracted plan does share them: its firings spend at most the tokens a place ever got.
 
+With the count credit (`count_credit.py`, `DEEPDECK_COUNT_CREDIT`, off by default) a move that gives a
+count gives the difference each time the count grows, and the ways to make one card give together no
+more than its copies allow.
+
 A batch transition (an attack, a hit: one firing per creature of a kind) costs one action per
 combat it is used in, not one per creature: the plan counts `ceil(firings / most in one layer)`.
 A swarm of 50 identical tokens is one attack and one hit a combat.
@@ -66,6 +70,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
+from . import count_credit
 from .petri import STEPS, Expr, Least, Lin, PetriNet, Transition, Unless
 
 INF = math.inf
@@ -175,7 +180,9 @@ def _counting(outputs: Iterable[tuple[str, Expr, float | None]], transfers: Iter
 class Relaxation:
     """Compiles once per net (relevance pruning, watch lists); `evaluate` runs per marking."""
 
-    def __init__(self, net: PetriNet, player: str | None = None, *, budgets: bool = True) -> None:
+    def __init__(self, net: PetriNet, player: str | None = None, *, budgets: bool = True,
+                 credit_counts: bool | None = None) -> None:
+        """`credit_counts`: the count credit (`count_credit.py`), by default its flag."""
         self.net = net
         self.player = player or net.players[0]
         self.goal = f"Victory:{self.player}"
@@ -222,6 +229,9 @@ class Relaxation:
         self._counters = [c for c in self._all if c.counting or c.transfers]
         """The transitions whose firing gives what a place holds then: an output that reads a count,
         a transfer (`_outgrown`)."""
+        on = count_credit.ENABLED if credit_counts is None else credit_counts
+        self.credit = count_credit.build(self._all) if on and budgets else None
+        """The count credit's tables; None: off, or no output of the net reads a count."""
         self.pumps: list[tuple[str, tuple[str, ...], tuple[str, ...]]] = []
         """(id, the body's transitions the graph must fire, the places it grows): `set_pumps`."""
         self.pump_bodies: dict[str, tuple[str, ...]] = {}
@@ -432,6 +442,13 @@ class Relaxation:
         for place, amount in marking.items():
             if amount > 0:
                 release(place, amount, agenda)
+        credit = self.credit
+        given: dict[int, float] = {}
+        """What each cell of the credit has given its place so far."""
+        rates: dict[tuple[int, int], float] = {}
+        """What one firing of a cell's member gives, by (cell, member)."""
+        dirty: set[int] = set()
+        """The cells to read again: a place they count, or their card's, has grown."""
         history: deque[Any] = deque(maxlen=self.period)
         quiet = 0
         layer = 0
@@ -454,7 +471,11 @@ class Relaxation:
                 else:
                     for place in blockers:
                         blocked[place].append(tid)
-            if not batch:
+            credited: dict[int, float] = {}
+            if credit is not None:
+                credited = self._credited(credit, batch, dirty, fires, hi, lo, rates, given)
+                dirty = set()
+            if not batch and not credited:
                 more = self._outgrown(fires, produced, moved, hi, lo)
                 unsure = bool(more) and self._goal_may_grow(alive(), fires, hi, lo, more)
                 return self._result(INF, INF, {}, computed, jumps, started,
@@ -468,7 +489,7 @@ class Relaxation:
                 tid = c.t.id
                 made = produced[tid]
                 mine: dict[str, float] | None = None
-                for place, weight, value in c.outputs_c:
+                for place, weight, value in c.outputs_c if credit is None else credit.plain[tid]:
                     amount = (weight.bound(hi, lo, True) if value is None else value) * k
                     if amount > 0:
                         delta[place] += amount
@@ -495,6 +516,9 @@ class Relaxation:
                 if tid not in first:
                     first[tid] = layer
                     new = True
+            if credit is not None:
+                for i, amount in credited.items():
+                    delta[credit.cells[i].place] += amount
             for source in drained:
                 moved[source] = hi.get(source, 0.0)
             next_agenda = {c.t.id for c, _ in batch}
@@ -504,6 +528,8 @@ class Relaxation:
                 if waiting:
                     next_agenda.update(waiting)
                 release(place, hi[place], next_agenda)
+                if credit is not None:
+                    dirty.update(credit.wake.get(place, ()))
             if new and pending:
                 for i in list(pending):
                     _, body, places = pumps[i]
@@ -519,22 +545,26 @@ class Relaxation:
                         if waiting:
                             next_agenda.update(waiting)
                         release(place, INF, next_agenda)
+                        if credit is not None:
+                            dirty.update(credit.wake.get(place, ()))
             agenda = next_agenda
-            history.append((dict(delta), fired_now, out_now))
+            history.append((dict(delta), fired_now, out_now, credited))
             quiet = 0 if new else quiet + 1
             if quiet >= self.period and hi.get(self.goal, 0.0) < 1:
                 periods = self._periods_to_next(alive(), fires, hi, lo, history)
                 if periods == INF:
                     # a proof only when the round grew nothing or nothing leads to the goal now
-                    grew = any(amount > 0 for d, _, _ in history for amount in d.values())
+                    grew = any(amount > 0 for d, *_ in history for amount in d.values())
                     # and no move would give more now than when it fired
                     more = self._outgrown(fires, produced, moved, hi, lo)
+                    if credit is not None:  # the cells the last layer woke
+                        more |= {tid for i in dirty for tid, _ in credit.cells[i].members if fires.get(tid, 0) > 0}
                     unsure = (grew or bool(more)) and self._goal_may_grow(alive(), fires, hi, lo, more)
                     return self._result(INF, INF, {}, computed, jumps, started, capped_by="" if not unsure
                                         else CAPPED_EXTRAPOLATION if grew else CAPPED_COUNT)
                 if periods > 1:
                     skip = int(periods) - 1
-                    for d, f, out in history:
+                    for d, f, out, cells in history:
                         for place, amount in d.items():
                             hi[place] = hi.get(place, 0.0) + amount * skip
                         for tid, k in f.items():
@@ -542,24 +572,84 @@ class Relaxation:
                         for tid, amounts in out.items():
                             for place, amount in amounts.items():
                                 produced[tid][place] += amount * skip
+                        for i, amount in cells.items():
+                            given[i] += amount * skip
+                    if credit is not None:
+                        dirty = set(range(len(credit.cells)))
                     layer += skip * self.period
                     jumps += 1
                     agenda = {c.t.id for c in alive()}
                     blocked.clear()
                 history.clear()
                 quiet = 0
+        if credit is not None:
+            for (i, j), rate in rates.items():
+                if rate > 0:
+                    tid = credit.cells[i].members[j][0]
+                    produced[tid][credit.cells[i].place] += rate * fires[tid]
         plan = self._extract(marking, hi, lo, fires, first, produced, grown, pumps)
         transitions = self.net.transitions
         cost = sum(math.ceil(n / max(1, peak[tid])) if tid in transitions and transitions[tid].batch else n
                    for tid, n in plan.items())
         return self._result(cost, float(layer), plan, computed, jumps, started)
 
+    # -- the count credit (`count_credit.py`)
+
+    def _credited(self, credit: count_credit.Tables, batch: list[tuple[_Compiled, int]], dirty: set[int],
+                  fires: Mapping[str, int], hi: Mapping[str, float], lo: Mapping[str, float],
+                  rates: dict[tuple[int, int], float], given: dict[int, float]) -> dict[int, float]:
+        """What each cell gives more in this layer, by its index: those of the moves that fire now
+        (`batch`, not in `fires` yet) and the `dirty` ones. Updates `rates` and `given`."""
+        now = {c.t.id: k for c, k in batch}
+        out: dict[int, float] = {}
+        for i in sorted(dirty.union(*(credit.cells_of.get(tid, ()) for tid in now))):
+            cell = credit.cells[i]
+            ways: list[tuple[float, int]] = []
+            for j, (tid, arcs) in enumerate(cell.members):
+                n = fires.get(tid, 0) + now.get(tid, 0)
+                if n > 0:
+                    rate = 0.0
+                    for value, row in arcs:
+                        rate += self._count(credit.rows[row], fires, hi, lo) if value is None else value
+                    rates[i, j] = rate
+                    ways.append((rate, n))
+            amount = count_credit.best(ways, INF if cell.source is None else self._copies(cell.source, cell.spends, hi))
+            more = amount - given.get(i, 0.0)
+            if more > 1e-9:
+                out[i] = more
+                given[i] = amount
+        return out
+
+    @staticmethod
+    def _copies(source: str, spends: float, hi: Mapping[str, float]) -> float:
+        have = hi.get(source, 0.0)
+        return have if have == INF else math.floor(have / spends + 1e-9)
+
+    def _count(self, row: count_credit.Row, fires: Mapping[str, int], hi: Mapping[str, float],
+               lo: Mapping[str, float]) -> float:
+        """The most a count is read at by a firing of its owner, among all the firings so far: what
+        the marking holds and what the others netted, never above `hi`'s reading."""
+        most = row.weight.bound(hi, lo, True)
+        if type(row.weight) is not Lin or most == INF:
+            return most
+        for tid, moved in row.loose:
+            if fires.get(tid, 0) > 0 and (moved is None or hi.get(moved, 0.0) > 0):
+                return most
+        owner = row.owner
+        gain = -row.own  # the firing that reads is one of those counted below: it is left out
+        for tid, x in row.alone:
+            gain += x * (max(fires.get(tid, 0), 1) if tid == owner else fires.get(tid, 0))
+        for (source, spends), ways in row.shared.items():
+            gain += count_credit.best([(x, max(fires.get(tid, 0), 1) if tid == owner else fires.get(tid, 0))
+                                       for tid, x in ways], self._copies(source, spends, hi))
+        return min(most, row.weight.bound(lo, lo, True) + max(0.0, gain))
+
     def _periods_to_next(self, alive: list[_Compiled], fires: Mapping[str, int], hi: Mapping[str, float],
                          lo: Mapping[str, float], history: deque[Any]) -> float:
         """Whole periods until some transition that never fired becomes applicable, at the growth
         of the last period; `inf` if none can."""
         rate: dict[str, float] = defaultdict(float)
-        for d, _, _ in history:
+        for d, *_ in history:
             for place, amount in d.items():
                 rate[place] += amount
         best = INF
@@ -595,6 +685,8 @@ class Relaxation:
             if any(hi.get(source, 0.0) > moved.get(source, 0.0) for source, _ in c.transfers):
                 out.add(c.t.id)
                 continue
+            if self.credit is not None:
+                continue  # its counts are kept up to date
             for place, filled, arcs in c.counting:
                 now = given = 0.0
                 for weight, value, own in arcs:
@@ -630,7 +722,11 @@ class Relaxation:
             else:
                 for place in blockers:
                     waiting[place].append(c)
-                if (c.counting or c.transfers) and fires.get(c.t.id, 0) > 0:
+                if fires.get(c.t.id, 0) > 0:
+                    if self.credit is not None:  # more copies of its card: more of its firings count
+                        for i in self.credit.cells_of.get(c.t.id, ()):
+                            if (card := self.credit.cells[i].source) is not None:
+                                waiting[card].append(c)
                     for source, _ in c.transfers:
                         waiting[source].append(c)
                     for _, _, arcs in c.counting:
@@ -674,6 +770,7 @@ class Relaxation:
                     achievers[place].append((first[tid], -amount / n, tid))
         for items in achievers.values():
             items.sort()
+        soon = {place: items[0][0] for place, items in achievers.items()}
         plan: dict[str, int] = {}
         need: dict[str, float] = {}
         supply: dict[str, float] = defaultdict(float)
@@ -716,7 +813,7 @@ class Relaxation:
                     if out_place not in moves or out_place == place:
                         supply[out_place] += amount / n * add
                 queue += self._preconditions(self.compiled[tid], plan[tid], hi, lo)
-                queue += self._output_needs(self.compiled[tid], place, min(per, deficit / add), hi, lo)
+                queue += self._output_needs(self.compiled[tid], place, min(per, deficit / add), hi, lo, soon)
                 deficit -= per * add
         return plan
 
@@ -739,9 +836,10 @@ class Relaxation:
                 spent[place] += w * add
 
     def _output_needs(self, c: _Compiled, place: str, amount: float, hi: Mapping[str, float],
-                      lo: Mapping[str, float]) -> list[tuple[str, float]]:
+                      lo: Mapping[str, float], soon: Mapping[str, int]) -> list[tuple[str, float]]:
         """An output that reads the marking (an attack deals the power on board): to give `amount`
-        a fire, its places must hold their share of it."""
+        a fire, its places must hold their share of it. With the count credit: what they hold now
+        first, then the places the graph filled first (`soon`)."""
         out: list[tuple[str, float]] = [(source, amount) for source, target in c.transfers if target == place]
         for target, weight in c.outputs:
             if target != place or weight.constant() is not None:
@@ -760,6 +858,17 @@ class Relaxation:
                     if hi.get(q, 0.0) == INF:
                         out.append((q, need / coef))
                         break
+                continue
+            if self.credit is not None:
+                for coef, q in terms:
+                    need -= coef * lo.get(q, 0.0)
+                for coef, q in sorted(terms, key=lambda term: soon.get(term[1], INF)):
+                    if need <= 1e-9:
+                        break
+                    room = coef * (hi.get(q, 0.0) - lo.get(q, 0.0))
+                    if room > 0:
+                        out.append((q, lo.get(q, 0.0) + min(need, room) / coef))
+                        need -= room
                 continue
             for coef, q in terms:
                 share = coef * hi.get(q, 0.0) / total

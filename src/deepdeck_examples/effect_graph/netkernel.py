@@ -353,10 +353,70 @@ def build_relaxation_kernel(relaxation: Any, net_kernel: Any) -> Any:
     d["rank"] = [rank[tid] for tid in tids]
     d["period"] = int(relaxation.period)
     d["budgets"] = 1 if relaxation.budgets else 0
+    _credit_arrays(d, relaxation.credit, comp, ci, place, prog)
     from . import relaxed
 
     d["max_layers"] = int(relaxed.MAX_LAYERS)
     return _netkernel.RelaxKernel(net_kernel, d)
+
+
+def _credit_arrays(d: dict[str, Any], credit: Any, comp: list[Any], ci: dict[str, int], place: Any, prog: Any) -> None:
+    """The count credit's tables (`count_credit.Tables`) as the kernel's arrays, empty when there are none."""
+    for key in ("ou_plain", "cl_place", "cl_src", "cl_w", "cl_m0", "cm_c", "cm_slot", "cm_a0", "ca_val", "ca_row", "cc0",
+                "cc", "wk0", "wk", "rw_owner", "rw_expr", "rw_lin", "rw_own", "rw_a0", "ra_c", "ra_x", "rw_s0", "rs_src",
+                "rs_w", "rs_m0", "rm_c", "rm_x", "rw_l0", "rl_c", "rl_p"):
+        d[key] = []
+    d["credit"] = 0 if credit is None else 1
+    if credit is None:
+        return
+    inside = {(tid, cell.place) for cell in credit.cells for tid, _ in cell.members}
+    for c in comp:
+        d["ou_plain"] += [0 if (c.t.id, p) in inside else 1 for p, _, _ in c.outputs_c]
+        d["cc0"].append(len(d["cc"]))
+        d["cc"] += credit.cells_of.get(c.t.id, [])
+    d["cc0"].append(len(d["cc"]))
+    for cell in credit.cells:
+        d["cl_place"].append(place(cell.place))
+        d["cl_src"].append(-1 if cell.source is None else place(cell.source))
+        d["cl_w"].append(float(cell.spends))
+        d["cl_m0"].append(len(d["cm_c"]))
+        for tid, arcs in cell.members:
+            i = ci[tid]
+            slots = d["slot_place"][d["sl0"][i]:d["sl0"][i + 1]]
+            d["cm_c"].append(i)
+            d["cm_slot"].append(d["sl0"][i] + slots.index(place(cell.place)))
+            d["cm_a0"].append(len(d["ca_row"]))
+            d["ca_val"] += [0.0 if value is None else float(value) for value, _ in arcs]
+            d["ca_row"] += [row for _, row in arcs]
+    d["cl_m0"].append(len(d["cm_c"]))
+    d["cm_a0"].append(len(d["ca_row"]))
+    for row in credit.rows:
+        d["rw_owner"].append(ci[row.owner])
+        d["rw_expr"].append(prog.known(row.weight))
+        d["rw_lin"].append(1 if type(row.weight) is Lin else 0)
+        d["rw_own"].append(float(row.own))
+        d["rw_a0"].append(len(d["ra_c"]))
+        d["ra_c"] += [ci[tid] for tid, _ in row.alone]
+        d["ra_x"] += [float(x) for _, x in row.alone]
+        d["rw_s0"].append(len(d["rs_src"]))
+        for (source, spends), ways in row.shared.items():
+            d["rs_src"].append(place(source))
+            d["rs_w"].append(float(spends))
+            d["rs_m0"].append(len(d["rm_c"]))
+            d["rm_c"] += [ci[tid] for tid, _ in ways]
+            d["rm_x"] += [float(x) for _, x in ways]
+        d["rw_l0"].append(len(d["rl_c"]))
+        d["rl_c"] += [ci[tid] for tid, _ in row.loose]
+        d["rl_p"] += [-1 if source is None else place(source) for _, source in row.loose]
+    d["rw_a0"].append(len(d["ra_c"]))
+    d["rw_s0"].append(len(d["rs_src"]))
+    d["rs_m0"].append(len(d["rm_c"]))
+    d["rw_l0"].append(len(d["rl_c"]))
+    wake = {place(p): cells for p, cells in credit.wake.items()}
+    for at in range(max(wake, default=-1) + 1):
+        d["wk0"].append(len(d["wk"]))
+        d["wk"] += wake.get(at, [])
+    d["wk0"].append(len(d["wk"]))
 
 
 def attach_relaxation(relaxation: Any) -> RelaxationKernel | None:

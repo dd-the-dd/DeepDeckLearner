@@ -118,15 +118,15 @@ def _signature(r: Any) -> tuple[Any, ...]:
 
 def _compare_relaxation(net: PetriNet, markings: list[dict[str, float]], monkeypatch: pytest.MonkeyPatch,
                         pumps: list[tuple[str, list[str], list[str]]] | None = None) -> set[str]:
-    """Both evaluations of every marking, for both players and both modes (with `pumps`: with
+    """Both evaluations of every marking, for both players and every mode (with `pumps`: with
     and without them). Returns the pumps some plan used."""
     used: set[str] = set()
-    for budgets in (True, False):
+    for budgets, credit in ((True, False), (True, True), (False, False)):
         for player in net.players:
             monkeypatch.setattr(netkernel, "ENABLED", False)
-            python = Relaxation(net, player, budgets=budgets)
+            python = Relaxation(net, player, budgets=budgets, credit_counts=credit)
             monkeypatch.setattr(netkernel, "ENABLED", True)
-            compiled = Relaxation(net, player, budgets=budgets)
+            compiled = Relaxation(net, player, budgets=budgets, credit_counts=credit)
             assert python.kernel is None and compiled.kernel is not None
             if pumps is not None:
                 python.set_pumps(pumps)
