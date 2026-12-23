@@ -96,6 +96,34 @@ def test_a_forced_trigger_of_the_cost_resolves_before_the_effect() -> None:
     assert done["creaturesDied:me"] == 1 and done["creaturesDied:opponent"] == 1
 
 
+def _self_razes(net: Any) -> list[str]:
+    """My casts of Raze that sacrifice a Drainer from the battlefield and target a Drainer there."""
+    return [t.id for t in net.transitions.values() if t.kind == "cast" and t.card == "Raze"
+            and "bf:me:Drainer" in {p for p, _ in t.inputs} and "bf:me:Drainer" in {p for p, _ in t.reads}]
+
+
+def test_a_spell_whose_target_paid_for_it_does_nothing_to_the_card_that_returned() -> None:
+    net = build_petri_net([RAZE] * 5 + [DRAINER] * 10 + [RETURNER] * 5, [BEAR] * 20)
+    marking = _marking(net, **{"bf:me:Returner": 1, "enchants:me:Returner:me:Drainer": 1})
+    [cast] = _self_razes(net)
+    waiting = net.settle(net.fire(marking, cast))
+    assert waiting["new:me:Drainer"] == 1  # back on the battlefield, a new object
+    done = net.resolve_held(waiting)
+    assert done["new:me:Drainer"] == 1 and done["creaturesDied:me"] == 1
+    assert done["gy:me:Raze"] == 1 and not done.get("gy:me:Drainer")
+    assert not any(v and p.startswith(("held:", "stack:", "trig:", "there:")) for p, v in done.items())
+
+
+def test_a_spell_paid_with_another_of_its_kind_still_takes_its_target() -> None:
+    net = build_petri_net([RAZE] * 5 + [DRAINER] * 10 + [RETURNER] * 5, [BEAR] * 20)
+    marking = _marking(net, **{"bf:me:Returner": 1, "enchants:me:Returner:me:Drainer": 1, "bf:me:Drainer": 2,
+                               "creatures:me": 2, "perms:me": 3})
+    [cast] = _self_razes(net)
+    done = net.resolve_held(net.settle(net.fire(marking, cast)))
+    assert done["creaturesDied:me"] == 2 and done["gy:me:Raze"] == 1
+    assert not any(v and p.startswith(("held:", "stack:", "there:")) for p, v in done.items())
+
+
 def test_a_trigger_that_asks_is_answered_before_the_effect() -> None:
     from deepdeck_examples.effect_graph.adversarial import AndOrSearch, Landmarks, Node
 

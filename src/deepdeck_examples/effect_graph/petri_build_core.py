@@ -258,6 +258,8 @@ class BuilderCore:
         self.seed_kinds = dict(seed_kinds or {})
         self.known_depth = min(KNOWN_DEPTH_CAP, max(KNOWN_DEPTH, known_depth))
         """How many cards on top of a library the net keeps known in order (`known_library_order`)."""
+        self.aimed: dict[str, tuple[str, str]] = {}
+        """Per `held:` place of a targeted move, its target's side and kind (`StackBuilder.targets_kept`)."""
         self.held_costs: dict[str, list[tuple[str, Expr]]] = {}
         """Per `held:` place, what paying the costs of its move makes (`StackBuilder._costs_paid`)."""
         self._held_alike: dict[Any, str] = {}

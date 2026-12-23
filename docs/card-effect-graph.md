@@ -1250,6 +1250,17 @@ Undying and persist return their own card the same way, and only if it died with
 several creatures of the kind there and a counter an effect put on one, the net does not know which died,
 and takes the case that is worse for me (mine does not return, the opponent's does).
 
+#### A waiting move acts on the very permanent it targeted (`targets_kept`)
+
+A target is chosen before the costs are paid (CR 601.2). A permanent that left the battlefield and came
+back is a new object (CR 400.7), so the spell that targeted it does nothing (CR 608.2b): sacrificing the
+target itself to pay, then having a trigger return it, does not give the spell its target back. The net
+counts permanents by kind, so beside a move waiting on the stack it counts its target still there
+(`there:target:`). Paying with the target, or any move that takes it off the battlefield, takes that token;
+without it the move fizzles. With several of the kind there, I spare the target when I choose which one
+leaves; otherwise the target is the one that left, the worst case for me. Not read: a creature that came
+this turn, exiled and returned by one effect.
+
 #### The triggers of a cost resolve before the effect (`held_targets`, `_costs_first`)
 
 Paying for a spell or an ability (a creature sacrificed, a card discarded) may set off triggers. They go

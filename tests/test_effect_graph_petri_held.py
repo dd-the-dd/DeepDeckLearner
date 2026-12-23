@@ -53,6 +53,16 @@ def test_a_target_the_opponent_can_sacrifice_waits_on_the_stack() -> None:
     assert not any(p.startswith(("held:", "stack:")) for p, v in fizzled.items() if v)
 
 
+def test_the_target_is_one_permanent_not_any_of_its_kind() -> None:
+    net = build_petri_net([EXILE] * 20, [MARTYR] * 20)
+    two = {**_start(net), "bf:opponent:Martyr": 2, "creatures:opponent": 2, "perms:opponent": 2}
+    held = net.settle(net.fire(two, "cast:me:Banish@Martyr~cast"))
+    assert net.resolve_held(held)["bf:opponent:Martyr"] == 1  # no answer: one is exiled
+    fizzled = net.resolve_held(net.settle(net.fire(held, "act:opponent:Martyr:0")))  # the target, sacrificed
+    assert fizzled["bf:opponent:Martyr"] == 1 and not fizzled.get("exile:opponent")
+    assert not any(p.startswith(("held:", "stack:", "there:")) for p, v in fizzled.items() if v)
+
+
 def test_no_step_ends_while_my_move_waits_on_the_stack() -> None:
     net = build_petri_net([EXILE] * 20, [MARTYR] * 20)
     held = net.settle(net.fire(_start(net), "cast:me:Banish@Martyr~cast"))

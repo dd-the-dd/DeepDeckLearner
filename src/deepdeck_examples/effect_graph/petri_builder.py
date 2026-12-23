@@ -242,6 +242,7 @@ class NetBuilder(BatchBuilder):
         self.stack_waits()
         self.draws_atomic()
         self.event_objects_kept()
+        self.targets_kept()
         self.trigger_batches()
         merge_duplicates(self.net)
         self.cost_asks()
