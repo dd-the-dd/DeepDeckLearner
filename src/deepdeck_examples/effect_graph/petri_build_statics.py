@@ -30,6 +30,7 @@ from .petri_kinds import (
     UNKNOWN_KINDS,
     UNTARGETABLE,
     derive_kind,
+    in_play_places,
     lineage,
     power_of,
 )
@@ -827,7 +828,7 @@ class StaticsBuilder(BuilderCore):
                     if not self._matches(definition, where):
                         continue
                     kinds = [k for (s, k), info in self.net.kinds.items() if s == q and str(info.get("card") or k) == card]
-                    zones = [f"{z}:{q}:{k}" for k in kinds for z in BATTLEFIELD_ZONES] if kinds else [f"bf:{q}:{card}"]
+                    zones = [z for k in dict.fromkeys([card, *kinds]) for z in in_play_places(self.net, q, k)]
                     terms += [(1.0, z, False) for z in zones if z in self.net.places]
             self.net.counted[place] = Lin(0.0, tuple(terms))
             unit: list[tuple[str, Lin]] = []
@@ -1091,8 +1092,8 @@ class StaticsBuilder(BuilderCore):
                 if where and not (definition is not None and self.kind_accepts(definition, info, where)):
                     continue
                 t.guards.append(Guard(place, "<=", const(0), "prohibition"))
-            terms = tuple((k, f"{zone}:{source.split(':', 1)[0]}:{source.split(':', 1)[1]}", False)
-                          for k, source in self.attack_taxes.get(side, []) for zone in BATTLEFIELD_ZONES)
+            terms = tuple((k * c, place, harmful) for k, source in self.attack_taxes.get(side, [])
+                          for c, place, harmful in self.on_battlefield(*source.split(":", 1)).terms)
             if terms:
                 t.generic = (side, Lin(0.0, terms, floor=0.0))
 

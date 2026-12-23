@@ -177,8 +177,10 @@ def add_combat(net: PetriNet) -> None:
         # the same, given while the kind has a +1/+1 counter and the source is there: more than
         # one blocker only while the source is gone or the kind has no counter
         big = 1e6
-        one_if = [Guard(net.place(f"ctr:{p}:{a}", "rule", p), "<=", Lin(big, tuple((-big, f"{z}:{p}:{source}", False)
-                                                        for z in BATTLEFIELD_ZONES), floor=-1e9))
+        one_if = [Guard(net.place(f"ctr:{p}:{a}", "rule", p), "<=", Lin(big, tuple(
+            (-big, f"{z}:{p}:{k}", False) for k in (source, *(k for (s, k), i in kinds.items() if s == p and k != source
+                                                              and i.get("card") == source and not i.get("blank")))
+            for z in BATTLEFIELD_ZONES), floor=-1e9))
                   for keyword, source in net.counter_grants.get(p, []) if keyword == "maxOneBlocker"]
         if "menace" in info["keywords"] and alone:
             pass  # two blockers needed, one allowed: it can't be blocked
