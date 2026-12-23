@@ -65,7 +65,12 @@ class Mover:
                              and not (likely_only and t.provenance.get("unlikely")))
                             or _held_resolution(t))]
         """`likely_only` leaves out the moves the net keeps only to follow the Engine (an Aura's
-        bonus on the other side's creature): a search for a line does without them."""
+        bonus on the other side's creature): a search for a line does without them. Those the net
+        holds a reason for are kept (`off_side_gains`)."""
+        self.left_out = [t for t in net.transitions.values()
+                         if likely_only and not t.urgent and t.side == player and t.kind in CHOICES
+                         and t.provenance.get("unlikely")]
+        """The legal moves `likely_only` leaves out for good (`leaves_out`)."""
         self.forced = [t for t in net.transitions.values()
                        if not t.urgent and t.kind not in CHOICES and t.kind != "resolve"
                        and not t.provenance.get("edict") and not t.provenance.get("owes")] \
@@ -546,6 +551,13 @@ class Mover:
         if t.id in self.tap_first and not self.net.enabled(marking, t):
             return bool(self.tapped_first(marking, t))
         return self.with_mana(marking, t) is not None
+
+    def leaves_out(self, marking: Mapping[str, float]) -> bool:
+        """Whether a move `likely_only` leaves out could be made here: a loss found without it is
+        no proof of the loss."""
+        return any(t.id not in self.banned and all(
+            marking.get(p, 0.0) >= (w.constant() or 0.0) for p, w in t.inputs if not p.startswith("mana:"))
+            and self.with_mana(marking, t) is not None for t in self.left_out)
 
     def lone_pass(self, marking: Mapping[str, float]) -> bool:
         """Whether a pass is the one transition `moves(marking)` makes moves of: False as soon as

@@ -64,6 +64,8 @@ class ChildGenerator(DamageThrough):
             last_kind = self.net.transitions[steps[-1].transition].kind
             into_blocks = last_kind == "pass" and child.get(phase_place(self.player, "declareBlockers"), 0.0) >= 1
             out.append((steps, Node(child, mine=False, blocks_ok=into_blocks)))
+        # the moves with little to gain (`off_side_gains`) after the others: a tie goes to the first
+        out.sort(key=lambda item: "last" in self.net.transitions[item[0][-1].transition].provenance)
         return out
 
     def _follow(self, steps: tuple[Step, ...], child: dict[str, float]) -> tuple[tuple[Step, ...], dict[str, float]]:

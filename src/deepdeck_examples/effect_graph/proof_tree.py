@@ -124,6 +124,8 @@ class Node:
     cut when any child's disproof is; an AND node takes the flag of its disproven children (cut
     only when every disproven child is). Kept on the node, so the transposition table never
     hands it out as a proven disproof, and it is never published."""
+    narrowed: bool = False
+    """My node where a legal move was left out for good (`Mover.leaves_out`): its disproof is cut."""
     loops: frozenset[int] | None = None
     """The children (their `id`) that led back to a node on the search's path when the search
     came down through here with nothing else open (`AndOrSearch._run`): counted as cut losses

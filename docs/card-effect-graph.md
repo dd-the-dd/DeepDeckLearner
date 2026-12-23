@@ -1300,6 +1300,15 @@ moves it makes until none is new).
 Size: about four moves per return and creature kind of the Aura's side, one per kind of the other side. Not read: vigilance
 gained by a creature that attacks already.
 
+#### An Aura on the side it is not meant for (`off_side_gains`)
+
+A bonus is meant for my creatures, a malus for the opponent's. The net keeps the other side too, to follow
+the Engine, and a search leaves those moves out (`unlikely`). It keeps the ones the arcs give a reason for,
+after its other moves (provenance `last`): an amount counts the Aura itself (devotion), the move sets off a
+trigger of its player's, a part of a mixed Aura (+2/-1) helps its player's creature, or it lowers the
+toughness of a creature whose death sets off a trigger of its player's. Where a move is still left out, a
+search that finds no win has proven no loss (`Mover.leaves_out`, `filtered`).
+
 #### Tokens created tapped and attacking
 
 A token an attack trigger of its source creates "tapped and attacking" enters in `atk`: it hits and may
