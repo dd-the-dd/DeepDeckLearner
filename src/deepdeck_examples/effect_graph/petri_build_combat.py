@@ -619,7 +619,11 @@ class CombatBuilder(AbilitiesBuilder):
         colour) gets no variant. Run right after the combat net."""
         scratch = {*COMBAT_SCRATCH, "pair", "firstB", "helpTough"}
         per_pair = {"pair", "owedA", "owedB"}
-        places = sorted(self.net.places)
+        # the combat places by their first two parts after the zone (the side and the kind's first part)
+        near: dict[tuple[str, ...], list[str]] = defaultdict(list)
+        for place in sorted(self.net.places):
+            if place.split(":", 1)[0] in scratch:
+                near[tuple(place.split(":", 3)[1:3])].append(place)
         for t in list(self.net.transitions.values()):
             kind = t.provenance.get("kind")
             if not t.provenance.get("grant") or not isinstance(kind, str) or not t.id.endswith("@atk"):
@@ -630,6 +634,7 @@ class CombatBuilder(AbilitiesBuilder):
                 continue
             q, derived = ending.split(":", 2)[1:]
             base = f"{q}:{kind}"
+            places = near.get(tuple(base.split(":", 2)[:2]), [])
             for pair in [p for p in places if p.startswith(f"pair:{base}:")]:
                 rest = pair[len(f"pair:{base}:"):]
                 moved = f"pair:{q}:{derived}:{rest}"

@@ -1145,6 +1145,9 @@ class StaticsBuilder(BuilderCore):
         +X/+Y its other copies got from it, only when one of them stays (read before it leaves).
         A counter replacement's "plus N" (`ctrPlus`) goes with its source the same way."""
         others = {(side, card): (power, toughness, zones) for side, card, power, toughness, zones in self.anthem_others}
+        if not others and not any(place.startswith(("ctrPlus:", "boost:", "tough:"))
+                                  for info in self.net.cards.values() for place, _ in info.get("presence", [])):
+            return  # no permanent gives such a bonus
         for t in list(self.net.transitions.values()):
             for side, kind, _ in self._leaving(t):
                 card = str((self.net.kinds.get((side, kind)) or {}).get("card") or kind)
