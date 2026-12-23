@@ -1101,18 +1101,22 @@ class ZonesBuilder(TargetsBuilder):
                         continue
                     t.inputs.append((count, Least(const(1), tokens(count))))
 
-    def owners_zones(self) -> None:
+    def owners_zones(self, *, deaths: bool = False) -> None:
         """A creature its controller does not own (a `stolen` kind) leaves the battlefield for its
         owner's graveyard, hand, library or exile, never its controller's (CR 400.3): the arcs of
         each move that takes one of them away go to the owner's places. A sweep counts by weights
-        that are not constant, and keeps the controller's. Run once every such move is built."""
+        that are not constant, and keeps the controller's. Run once every such move is built, and before that for the
+        graveyard only (`deaths`), while a move that will wait on the stack still holds both its cost
+        and what the cost makes (`held_targets`)."""
         for t in self.net.transitions.values():
             if not any(":stolen:" in p for p, _ in t.inputs):
                 continue
             for side, kind, zone in self._leaving(t):
-                if not kind.startswith("stolen:"):
+                if not kind.startswith("stolen:") or deaths and zone != "gy":
                     continue
                 card = str((self.net.kinds.get((side, kind)) or {}).get("card") or kind.removeprefix("stolen:"))
+                if zone == "gy" and not any(p == f"gy:{side}:{card}" for p, _ in t.outputs):
+                    continue  # done already: what is left there is the move's own card
                 for tail in ("", f":{card}"):
                     at = next((i for i, (p, w) in enumerate(t.outputs)
                                if p == f"{zone}:{side}{tail}" and (w.constant() or 0.0) >= 1), None)

@@ -82,6 +82,67 @@ def test_damage_outside_combat_is_left_unread_while_they_can_use_the_ward() -> N
     assert _prove([], life=3, theirs=0, lands=1, bolt=True).verified is True
 
 
+BURN = {"kind": "dealDamage", "amount": {"kind": "integer", "value": 3}, "source": SELF,
+        "recipient": {"kind": "opponentsOf", "player": YOU}}
+CREATURE = {"kind": "cardTypeContains", "value": "Creature"}
+
+
+def _burns_when(event: dict[str, Any]) -> dict[str, Any]:
+    return {"kind": "triggeredAbility", "source": SELF, "event": event, "effects": [BURN]}
+
+
+def _spell(name: str, *effects: dict[str, Any], sacrifice: bool = False) -> dict[str, Any]:
+    """An instant for {R}, a creature of mine sacrificed as it is cast if `sacrifice`."""
+    declaration: dict[str, Any] = {"kind": "castingDeclaration", "decisions": []}
+    if sacrifice:
+        declaration["additionalCosts"] = [
+            {"kind": "sacrificePermanent", "permanent": {"kind": "chosenObject", "id": "cost"}}]
+        declaration["decisions"] = [{"kind": "chooseObjects", "id": "cost", "minimum": 1, "maximum": 1,
+                                     "candidates": {"kind": "permanents", "controller": YOU, "where": CREATURE}}]
+    return {"name": name, "typeLine": "Instant", "manaCost": "{R}", "rules": [
+        {"kind": "spellAbility", "source": SELF, "declaration": declaration, "effects": list(effects)}]}
+
+
+MOURNER = _creature("Mourner", 0, {  # whenever another creature dies, each opponent loses 1 life
+    "kind": "triggeredAbility", "source": SELF,
+    "event": {"kind": "permanentDied", "where": CREATURE, "excludeSource": True},
+    "effects": [{"kind": "loseLife", "amount": {"kind": "integer", "value": 1},
+                 "player": {"kind": "opponentsOf", "player": YOU}}]})
+WAKE = _creature("Wake", 0, _burns_when({"kind": "permanentDied", "where": CREATURE, "excludeSource": True}))
+RAIDER = _creature("Raider", 0, _burns_when({"kind": "declaredAttacker", "object": SELF}))
+CRATER = {"name": "Crater", "typeLine": "Land", "manaCost": "",
+          "rules": [_burns_when({"kind": "enterBattlefield", "object": SELF})]}
+FLING = _spell("Fling", BURN, sacrifice=True)
+AIMED = {"kind": "chosenTarget", "id": "player"}
+EDICT = _spell(
+    "Edict",
+    {"kind": "chooseCards", "id": "given", "player": AIMED, "count": {"kind": "integer", "value": 1},
+     "from": {"kind": "eachPermanent", "player": AIMED, "where": CREATURE}},
+    {"kind": "sacrificePermanents", "player": AIMED, "objects": {"kind": "decisionResult", "decisionId": "given"}})
+EDICT["rules"][0]["declaration"]["decisions"] = [{"kind": "chooseTargets", "id": "player", "minimum": 1, "maximum": 1,
+                                                  "candidates": {"kind": "players", "where": {"kind": "isOpponentOf"}}}]
+
+
+@pytest.mark.parametrize(("mine", "hand", "life"), [
+    ({"tapped:me:Ox": 1, "tapped:me:Mourner": 1}, "Fling", 4),  # waits on the stack: its cost sets off a trigger
+    ({}, "Crater", 3),  # a land's enter trigger
+    ({"bf:me:Raider": 1}, None, 3),  # an attack trigger
+    ({"tapped:me:Wake": 1}, "Edict", 3),  # the creature they choose to sacrifice
+])
+def test_no_win_by_damage_outside_combat_however_it_is_dealt(mine: dict[str, int], hand: str | None, life: int) -> None:
+    net = build_petri_net([OX, MOURNER, WAKE, RAIDER, CRATER, FLING, EDICT, MOUNTAIN],
+                          [_warder(OFFER), WURM, MOUNTAIN])
+    for theirs in (0, 1):  # their lands: no mana for the ward, then enough for one
+        marking = initial_marking(net, active="me", step="main1", life=20)
+        marking.update({**mine, "creatures:me": len(mine), "bf:me:Mountain": 1, "lands:me": 1, "perms:me": 1 + len(mine),
+                        "bf:opponent:Warder": 1, "tapped:opponent:Wurm": 1, "creatures:opponent": 1,
+                        "bf:opponent:Mountain": theirs, "lands:opponent": theirs, "perms:opponent": 2 + theirs,
+                        "startLife:opponent": life, **({f"hand:me:{hand}": 1, "hand:me": 1} if hand else {})})
+        result = AndOrSearch(net, "me").prove(marking, max_nodes=4000, max_seconds=20)
+        assert (result.status, result.verified is True) == (("unproven", False) if theirs else ("proven", True)), theirs
+        assert not theirs or result.disproofs["approxUnreadPreventDamage"] >= 1
+
+
 def test_only_the_wards_the_net_models_are_read() -> None:
     rule = {"kind": "activatedAbility", "costs": [ONE]}
     assert read_ward({**rule, "effects": [OFFER]}) is not None

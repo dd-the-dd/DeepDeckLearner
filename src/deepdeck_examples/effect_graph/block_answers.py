@@ -331,7 +331,7 @@ class BlockAnswers(ProofTable):
         end = phase_place(self.player, "endCombat")
         for _ in range(COMBAT_PASSES):
             if self.terminal(current, horizon=False) == "win":
-                return self.unsure_of(current) is not None or bool(self.unsure_answer(marking))
+                return self.unsure_of(current) is not None or bool(self.unsure_answer(marking) or self.unsure_answer(current))
             if current.get(end, 0.0) >= 1 or not self.my_turn(current):
                 return True
             ready = self.net.enabled_transitions(current)
@@ -343,7 +343,7 @@ class BlockAnswers(ProofTable):
                 return True
             current = self.net.settle(self.net.fire(current, step))
         return self.terminal(current, horizon=False) != "win" or \
-            self.unsure_of(current) is not None or bool(self.unsure_answer(marking))
+            self.unsure_of(current) is not None or bool(self.unsure_answer(marking) or self.unsure_answer(current))
 
     def _gang_blocks(self, marking: Mapping[str, float]) -> list[tuple[tuple[Step, ...], dict[str, float]]]:
         """For each attacking kind, every able blocker on it: its blocks fired while one is

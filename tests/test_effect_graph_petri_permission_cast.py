@@ -81,6 +81,27 @@ def test_the_exiled_creature_is_cast_under_its_casters_control(side: str) -> Non
         assert {f"gy:{owner}:Wolf", f"gy:{owner}"} <= gained and not gained & {f"gy:{side}:Wolf", f"gy:{side}"}
 
 
+def test_a_borrowed_creature_sacrificed_as_a_cost_goes_to_its_owners_graveyard() -> None:
+    watcher = {"name": "Watcher", "typeLine": "Enchantment", "manaCost": "{1}", "rules": [{
+        "kind": "triggeredAbility", "source": SELF, "event": {"kind": "permanentDied", "where": CREATURE},
+        "effects": [{"kind": "gainLife", "amount": {"kind": "integer", "value": 1}, "player": YOU}]}]}
+    feast = {"name": "Feast", "typeLine": "Instant", "manaCost": "{B}", "rules": [{
+        "kind": "spellAbility", "source": SELF, "effects": [
+            {"kind": "gainLife", "amount": {"kind": "integer", "value": 3}, "player": YOU}],
+        "declaration": {"kind": "castingDeclaration", "additionalCosts": [
+            {"kind": "sacrificePermanent", "permanent": {"kind": "chosenObject", "id": "cost"}}], "decisions": [
+                {"kind": "chooseObjects", "id": "cost", "minimum": 1, "maximum": 1,
+                 "candidates": {"kind": "permanents", "controller": YOU, "where": CREATURE}}]}}]}
+    for others in ([], [watcher] * 4):  # done at once, then waiting for the trigger its cost sets off
+        net = build_petri_net([*[_keeper()] * 8, *[feast] * 4, *others], [WOLF] * 8)
+        gone = [t for t in net.transitions.values() if t.kind == "cast" and t.card == "Feast"
+                and any(":stolen:Wolf" in p for p, _ in t.inputs)]
+        assert gone and any(t.id.endswith("~cast") for t in gone) is bool(others)
+        for t in gone:
+            filled = {p for p, _ in t.outputs}
+            assert {"gy:opponent:Wolf", "gy:opponent"} <= filled and "gy:me:Wolf" not in filled
+
+
 def test_a_creature_is_not_cast_on_the_other_players_turn() -> None:
     net = build_petri_net([_keeper()] * 8, [WOLF] * 8)
     marking = _held(net, "me", "opponent", "Wolf", step="main1", active="opponent")

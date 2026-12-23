@@ -190,6 +190,7 @@ class NetBuilder(BatchBuilder):
         self.activation_gates()
         self.riots()
         keepable = self.keepable_spells()
+        self.owners_zones(deaths=True)
         self.held_targets()
         self.kept_spells(keepable)
         self.copy_stack_items(keepable)
@@ -249,9 +250,9 @@ class NetBuilder(BatchBuilder):
         self.blocked_still_there()
         self.stack_waits()
         self.draws_atomic()
+        self.owners_zones()  # before the cards a waiting trigger names are counted, zone by zone
         self.event_objects_kept()
         self.trigger_batches()
-        self.owners_zones()
         add_damage_wards(self.net, self.definitions, self.mana_cost_arcs)
         mark_unread_answers(self.net, self.definitions)
         merge_duplicates(self.net)

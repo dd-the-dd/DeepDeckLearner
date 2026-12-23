@@ -1306,7 +1306,9 @@ first (`ask:me:...`: I pay or not, before anything else resolves), then they cho
 in play (`wardPick:opponent`), and `ward:opponent:<card>` stops its next combat damage to them, with the
 life and the triggers of mine that damage would have given. The shields the Engine shows are read back.
 Damage outside combat is not modelled: once I have dealt some, a ward they can still make counts as an
-answer left unread. So does any other prevention of damage (a fixed amount, all combat damage, a source
+answer left unread. A win is asked the same question wherever the search reaches it (`ProofTable._init`,
+`ChildGenerator._answerable`): a spell of mine that resolves once they pass, a trigger set off by a land,
+an attack, or a choice or an answer of theirs. So does any other prevention of damage (a fixed amount, all combat damage, a source
 of one colour).
 
 #### An Aura put onto the battlefield without being cast (`returned_auras`)

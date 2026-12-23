@@ -436,6 +436,9 @@ def test_a_planned_move_gets_the_judges_answers_and_waits_for_an_owed_choice() -
     marking = shelf(marking, 5, 1)
     judge = AndOrSearch(net, "me")
     assert judge.planned_child(Node(marking, mine=True), (Step("cram"),)) is not None
+    net.transitions["cram"].provenance = {"averaged": True}  # an average proves nothing
+    assert judge.planned_child(Node(marking, mine=True), (Step("cram"),)) is None
+    net.transitions["cram"].provenance = {}
     judge._owed_places = ["owed:opponent"]
     assert judge.planned_child(Node({**marking, "owed:opponent": 1.0}, mine=True), (Step("cram"),)) is None
     judge.ban({"cram"})

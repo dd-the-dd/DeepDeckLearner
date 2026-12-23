@@ -375,8 +375,9 @@ class StackBuilder(CombatBuilder):
         for kind in gone:
             info = self.net.kinds.get((side, kind))
             card = self._card_of(side, kind)
-            if not (info or {}).get("token") and card not in self.pieces.get(side, set()):
-                want += [(f"gy:{side}", const(1)), (f"gy:{side}:{card}", const(1))]
+            owner = _other(side) if kind.startswith("stolen:") else side
+            if not (info or {}).get("token") and card not in self.pieces.get(owner, set()):
+                want += [(f"gy:{owner}", const(1)), (f"gy:{owner}:{card}", const(1))]
             if info is not None or _is_type(self.definitions.get(side, {}).get(card, {}), "Creature"):
                 want.append((f"creaturesDied:{side}", const(1)))
             want.append((f"leftThisTurn:{side}", const(1)))
