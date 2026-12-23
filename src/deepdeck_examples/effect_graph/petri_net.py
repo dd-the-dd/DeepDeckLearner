@@ -64,6 +64,8 @@ class Lin(Expr):
         return max(self.floor, total)
 
     def helpful(self, upper: bool) -> set[str]:
+        if not self.terms:
+            return set()  # a constant, as most weights are
         return {p for c, p, harmful in self.terms if not harmful and (c > 0) == upper}
 
     def constant(self) -> float | None:
@@ -228,6 +230,8 @@ class PetriNet:
         """IR shapes this net could not turn into arcs (a static's modifier kind, a trigger event)."""
         self.families: Counter[str] = Counter()
         """Statics sorted into the four families, by `family:modifierKind`."""
+        self.hold_answers: dict[str, frozenset[str]] = {}
+        """The moves worth making while an activation of mine waits, by its waiting place (`holds_that_matter`)."""
         self.open_triggers: set[str] = set()
         """The `trig:` places of triggered abilities that choose nothing as they are put on the stack
         (no target, no mode, no intervening condition): all they read is read as they resolve, so
@@ -270,8 +274,19 @@ class PetriNet:
         """The compiled integer net (`netkernel.attach`); None: the Python code below runs."""
         self.full: PetriNet | None = None
         """The net this one was pruned from (`prune.pruned`): a position is read through it."""
+        self.mana_class_cache: dict[str, tuple[int, Any]] = {}
+        """Per player: the transitions the net had and its `mover.mana_classes` then. Every move
+        generator of a player reads one, a worker's too (it comes with the net it is sent)."""
+        self.dead_cache: dict[tuple[str, ...], tuple[int, frozenset[str]]] = {}
+        """Per seeds: the transitions the net had and its `dead_places` then (`known_dead_places`);
+        it comes with the net a worker is sent, as the mana classes do."""
+        self.compiled_cache: dict[str, tuple[int, Any]] = {}
+        """Per player: the transitions the net had and what `Relaxation` compiled from it then, never
+        changed after: two searches on one net share it. Not sent to a worker."""
         # each `held:` place's resolutions and fizzle, in order (`held_targets`, `resolve_held`)
         self.resolvers: dict[str, list[Transition]] = {}
+        self.whole_casts: dict[str, str] = {}
+        """The casts that could not be held as steps (`cast_steps`), and why: the net has all their variants."""
         self.cost_held: set[str] = set()
         """The `held:` places of the moves whose cost may set off a trigger (`StackBuilder._costs_paid`)."""
         self.held_top = ""
@@ -538,6 +553,15 @@ def dead_places(net: PetriNet, seeds: tuple[str, ...] = ()) -> frozenset[str]:
                         live |= need
                         grew = True
     return frozenset(universe - live)
+
+
+def known_dead_places(net: PetriNet, seeds: tuple[str, ...] = ()) -> frozenset[str]:
+    """`dead_places`, computed once per net and seeds (`PetriNet.dead_cache`), again when the net
+    has grown."""
+    known = net.dead_cache.get(seeds)
+    if known is None or known[0] != len(net.transitions):
+        known = net.dead_cache[seeds] = (len(net.transitions), dead_places(net, seeds))
+    return known[1]
 
 
 def _input_takes(marking: Mapping[str, float], inputs: Sequence[tuple[str, Expr]],

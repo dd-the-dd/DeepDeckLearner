@@ -1076,6 +1076,59 @@ same tree:
    another move's P(win) is at least 5 points higher, or when another wins whatever the opponent
    holds. Budget: depth 2, 300 ms.
 
+### What is read from the net once
+
+Before the first position is searched, the whole net is read several times: which mana sources are
+interchangeable, which places can never matter for the result (`dead_places`), and which moves can
+lead to a win and what they need (the relaxation's compiled moves). A net can hold more than a
+hundred thousand moves, so each reading takes seconds. The answers depend on the net alone. They are
+therefore kept with it (`PetriNet.mana_class_cache`, `dead_cache`, `compiled_cache`) and read again
+only when the net grows. The subgoal planner's search, which runs on the same net, shares them.
+
+The worker processes get the pruned net with its mana classes and dead places, without the full net
+it was cut from: only the reading of a live decision goes through that one, and a worker never does
+it. The plain A* search over the full net is built only for the agent that uses it. Python's search
+for unreachable cycles is paused while these large structures are made (`collector_paused`).
+
+### A cast that sacrifices one creature and aims at another (`DEEPDECK_CAST_STEPS`, off by default)
+
+Such a cast is one transition per (target, creature sacrificed), a product: one card can be most of a
+large net. With `DEEPDECK_CAST_STEPS=1` the net holds a cast of mine of that shape as steps instead
+(`effect_graph/cast_steps.py`): its payment, one step per creature sacrificed, one per target.
+
+- **One move.** `Mover` adds up the steps into the transition the net would have held, with the same
+  id, and returns the cast as one child. A guard that never holds closes each step, so no position
+  ever has a cast half done. The net's table (`MoveTable`) finds a whole cast by its id: the proof,
+  the follower and the walker read it as before.
+- **Where the steps come from.** The builder still makes a few variants of the cast, and every pass
+  reads those. Each step is the difference between two of them, and every variant made must be
+  exactly the sum of its steps. A variant that is not stays a transition of its own when all those it
+  may stand for were made too; otherwise the net is built again with the whole cast.
+- **A cast that waits on the stack** (the opponent can answer on its target, or its sacrifice sets
+  off a trigger of mine) only pays and names its target: it is split as a cast of its own. Whether a
+  pair waits depends on the creature sacrificed or on the target alone, so the variants are made for
+  each class: every target with creatures that set off a trigger and with creatures that do not. The
+  casts at one target that resolve alike wait on one place, those that set off a trigger on another
+  than those that do not (the first also wait for my triggers). A target of the kind sacrificed can
+  resolve otherwise (its counters and damage are read as they were when the cost was paid): these
+  variants stay whole.
+- **What that does not prove.** A variant nobody made is not compared. `differences(whole, steps)`
+  compares all of them with the net built whole: run it on a new pool of cards before relying on
+  the switch. A move wrongly composed could give a false proof in the net (the Engine still judges).
+- **h.** The relaxation reads the steps; a cast counts as one action. Every real line is a firing
+  sequence of the steps, so `inf` still cuts nothing that wins. Finite values change (one sacrifice
+  no longer counts once per target), and with them the order in which moves are tried.
+- **With `DEEPDECK_HOLD_PRIORITY`**, a cast answers what waits on the stack when one of its steps
+  does; the variants made check that too.
+- **Left whole:** an opponent's casts, a cast that reads a number from the creature sacrificed, and
+  one that is kicked or gives counters on the way.
+
+`PetriNet.whole_casts` names the casts that could not be split, and says why. On the small decks of
+`tests/test_effect_graph_cast_steps.py` (two or three creatures of mine, two of theirs) none is left
+whole, and the net goes from 1,442 to 672 transitions when no sacrifice sets off a trigger, from 2,236
+to 1,028 with a creature that has a death trigger, from 1,962 to 1,112 with a watcher of deaths, from
+3,134 to 1,382 with undying. The share kept falls as the deck has more creatures.
+
 ### Which answers the opponent gets
 
 The opponent has more legal moves than a search can visit, so its answers are cut by
@@ -1190,6 +1243,15 @@ by emptying each candidate and checking that h_me becomes infinite. The opponent
     card in play, minus the one leaving when it says "another".
   - **Not read:** "dies after this source damaged it this turn", the death of the permanent an
     Aura or Equipment is attached to, and "whenever you sacrifice".
+
+#### A creature that comes back is a new one (`bonuses_leave`)
+
+The net keeps bonuses per creature kind. When the last creature of the kinds of one body leaves, an
+urgent move takes them away before any trigger resolves: +1/+1 counters and their share of `boost` and
+`tough`, and what lasts until end of turn. So a creature that dies and returns the same turn has its
+printed body. Only the direction that would help me is taken: my bonuses, the opponent's temporary
+penalties. A kind whose bonuses a waiting trigger reads (damage equal to its power) keeps them, as
+last-known information. Not covered: the -1/-1 counters of an opponent's creature that returns.
 
 #### Riot (`petri_build_riot.py`)
 
@@ -1307,6 +1369,23 @@ it resolves: they grow a place it needs or counts, themselves or through the urg
 - the move leaves nothing else waiting (`WAITING`): it would resolve first, an order the net does
   not keep.
 
+An activated ability may wait too (`held_paid_activations`, same switch). It matters when the answer
+changes what the ability does: "sacrifice two creatures: draw a card" is activated, and in response
+another ability takes the first one's source and sets off a trigger that puts a card on top of my
+library; each draw then takes its card. `~hold` pays the costs at once, `~resolve` gives the effects.
+
+- **When it is offered.** At the build, only for an ability whose effects set off a move (a draw, a
+  dredge in its place) that needs a card in a zone another instant-speed move of mine can put there,
+  itself or through a trigger (`holds_that_matter`). At a position, only if one of those moves can be
+  made once the costs are paid (`Mover._worth_holding`). No card name and no tactical rule.
+- **Order.** One such activation waits at most. The answer is an immediate move: its triggers, its draw
+  and the opponent's sacrifice are done before the first ability resolves. No step ends and nothing is
+  done at sorcery speed meanwhile; the opponent still answers after each of my moves.
+- **Which abilities.** Costs that tap or sacrifice permanents; constant effects among mana, draws, life
+  and a sacrifice the opponent owes. No target but the opponent, nothing its controller sacrifices as
+  it resolves.
+- **Extra moves.** At most one per activation already offered, none when no such answer can be made.
+
 A spell of mine kept on the stack for a copy effect is another mechanism, always on (`kept_spells`).
 
 ### Checking in the Engine
@@ -1337,9 +1416,19 @@ A spell of mine kept on the stack for a copy effect is another mechanism, always
 - With the opponent's hand hidden, a proof covers only the answers it surely has. The proof's move
   is also valued by the expectimax, and the line is followed only if that move is within 5 points
   of the best expected move.
+- Activations of mine that wait on the stack (`held_activations`) resolve last in, first out: one
+  resolves only with none held after it still waiting (`above:`). The net leaves out a line that holds
+  the same activation twice with another one between them.
 - The net has no stack. When the stack holds only my own objects, or a line is waiting, the agent
   passes priority so that they resolve, then searches the position they leave. The opponent's
   objects are answered by Playbook v2.
+- A trigger of mine that pays as it resolves is paid with the plan's mana (`_tap_for_trigger`): the
+  Engine empties my pool first, then takes lands of its own choice, maybe those the plan keeps for a
+  later spell. So the follower makes the plan's taps once that trigger is on top of the stack, and
+  passes after them. The trigger's number, payment and target are read past those taps, also when a
+  response of mine was cast above it.
+- The Engine's dredge offer is answered with a plain draw when the plan draws, and a trigger that puts a
+  card of my graveyard on top of my library is given the plan's card.
 - The plan's target narrows the Engine's actions to that creature: for a removal, a keyword
   or an Aura, it is the creature the proof chose.
 

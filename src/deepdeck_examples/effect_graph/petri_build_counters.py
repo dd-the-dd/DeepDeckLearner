@@ -7,7 +7,7 @@ persist).
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import replace
 from itertools import product
 from typing import Any
@@ -15,7 +15,14 @@ from typing import Any
 from .petri_build_mana import ManaBuilder
 from .petri_combat import _dies, _to_graveyard
 from .petri_ir import _creatures_may_match, _events_this_turn, _is_type, _keyword_abilities, _number
-from .petri_kinds import UNKNOWN_KINDS, counted_kind, power_of, toughness_of
+from .petri_kinds import (
+    UNKNOWN_KINDS,
+    counted_kind,
+    in_play_places,
+    lineage,
+    power_of,
+    toughness_of,
+)
 from .petri_net import (
     BIG_GUARD,
     Expr,
@@ -27,6 +34,7 @@ from .petri_net import (
     _move_key,
     carried_const,
     const,
+    expr_reads,
     tokens,
 )
 from .petri_zones import BATTLEFIELD_ZONES, IDLE_ZONES, SACRIFICE_ZONES
@@ -610,14 +618,15 @@ class CountersBuilder(ManaBuilder):
         return variants
 
     def own_sacrifices(self, t: Transition, side: str, name: str, where: Any, exclude_source: bool, *,
-                       counted: bool = True) -> list[Transition]:
+                       counted: bool = True, only: Collection[str] | None = None) -> list[Transition]:
         """`t` sacrificing one creature of its controller's: one variant per creature kind of
         theirs the filter accepts, in any zone it may be sacrificed from (it leaves the battlefield
         and dies). A
         quantity read on the sacrificed creature (`bound:power`, `bound:toughness`) becomes the
         power or toughness of the kind. "Another creature" (`exclude_source`) may be another copy
         of the source's card, when its controller may have one: a {T} cost already takes the
-        source's own token, any other cost waits for one copy more than it sacrifices."""
+        source's own token, any other cost waits for one copy more than it sacrifices. `only`: the
+        variants with these tags alone (what each adds to `t`'s id, `cast_steps.plan`)."""
         # the sacrifice's own count arc (the walker's `consumes`) is the sacrificed creature's
         # (`counted`: a cost the walker reads; a kicker's is not)
         own = next((arc for arc in t.inputs if arc[0] in {f"creatures:{side}", f"perms:{side}"}), None) \
@@ -638,8 +647,11 @@ class CountersBuilder(ManaBuilder):
                 continue
             stats = {"bound:power": power_of(q, kind, info), "bound:toughness": toughness_of(q, kind, info)}
             for zone in SACRIFICE_ZONES:
+                tag = f"~{kind}{'' if zone == 'bf' else '@' + zone}"
+                if only is not None and tag not in only:
+                    continue
                 variants.append(Transition(
-                    f"{t.id}~{kind}{'' if zone == 'bf' else '@' + zone}", t.kind, t.side, t.card,
+                    f"{t.id}{tag}", t.kind, t.side, t.card,
                     f"{t.label}, sacrificing {kind}",
                     inputs=[*_bind_arcs(base_inputs, stats), (f"{zone}:{q}:{kind}", const(1)), *_dies(q)],
                     reads=list(t.reads), guards=[*t.guards, *second],
@@ -765,6 +777,48 @@ class CountersBuilder(ManaBuilder):
                         (f"boost:{side}:{kind}", const(1)), (f"tough:{side}:{kind}", const(1))],
                 outputs=[(f"{zone}:{side}:{base}", const(1))],
                 provenance={"card": info.get("card"), "path": "counterAnnihilation", "kind": kind}))
+
+    def bonuses_leave(self) -> None:
+        """A creature that leaves the battlefield and comes back is a new object (CR 400.7): the
+        bonuses the net keeps per kind (`ctr` counters with their share of `boost` and `tough`,
+        `boostEot` and `toughEot` until end of turn) leave with the last creature of the kinds of one
+        body (`lineage`), at once, before a trigger can return one of them. Only what would help me:
+        my bonuses above 0, the opponent's end-of-turn ones below. What else `boost` holds (a static's
+        share, the difference the Engine shows) stays. A kind whose bonuses a waiting move reads (a
+        trigger that deals damage equal to its power) keeps them: they are its last-known
+        information (CR 608.2h). Run once every kind and every block pair exists."""
+        read: set[str] = set()
+        grown: set[str] = set()
+        for t in self.net.transitions.values():
+            grown |= {p for p, _ in t.outputs if p.startswith(("boostEot:", "toughEot:"))}
+            if any(p.startswith(("trig:", "pending:")) for p, _ in t.inputs):
+                read |= {q for p, w in (*t.inputs, *t.reads, *t.outputs) for q in expr_reads(w)}
+                read |= {q for g in t.guards for q in (g.place, *expr_reads(g.rhs))}
+        families: dict[tuple[str, str], list[str]] = {}
+        for (side, kind), info in sorted(self.net.kinds.items()):
+            families.setdefault((side, lineage(kind, info)[-1]), []).append(kind)
+        for (side, root), kinds in families.items():
+            out = list(dict.fromkeys(z for kind in kinds for z in in_play_places(self.net, side, kind)))
+            until = [f"{zone}:{side}:{kind}" for kind in kinds for zone in ("boostEot", "toughEot")]
+            counted = [f"ctr:{side}:{kind}" for kind in kinds if f"ctr:{side}:{kind}" in self.net.places]
+            lasting = [f"{zone}:{side}:{kind}" for kind in kinds for zone in ("boost", "tough")]
+            if read & {*until, *counted, *lasting}:
+                continue
+            card = str(self.net.kinds[(side, root)].get("card") or root)
+            none = Guard(out[0], "<=", Lin(0.0, tuple((-1.0, z, False) for z in out[1:]), floor=-BIG_GUARD))
+            for place in until:
+                if place in grown:
+                    held = Guard(place, ">=", const(1e-9)) if side == "me" else Guard(place, "<=", carried_const(-1e-9))
+                    self.net.add(Transition(
+                        f"{place}:leaves", "clear", side, card, f"what {root} had until end of turn leaves with it",
+                        urgent=True, priority=2, guards=[held, none], resets=list(until)))
+            for place in counted if side == "me" else ():
+                kind = place.split(":", 2)[2]
+                bonus = [f"{zone}:{side}:{k}" for k in lineage(kind, self.net.kinds[(side, kind)]) for zone in ("boost", "tough")]
+                self.net.add(Transition(
+                    f"{place}:leaves", "clear", side, card, f"the counters on {root} leave with it",
+                    urgent=True, priority=2, guards=[Guard(place, ">=", const(1e-9)), none],
+                    inputs=[(place, tokens(place)), *((p, Least(tokens(place), tokens(p))) for p in bonus)]))
 
     def permanent_counters_leave(self) -> None:
         """The counters on a card's permanents (`pctr:side:card:counter`) leave with the last of

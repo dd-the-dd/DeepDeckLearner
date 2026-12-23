@@ -825,8 +825,10 @@ class CombatBuilder(AbilitiesBuilder):
                 else:
                     reads[index - len(inputs)] = (where, reads[index - len(inputs)][1])
                 tag = where.split(":", 3)[3].replace(":", "@") if where in self.net.pairs else where.split(":")[0]
+                # (a sacrifice's id ends with where the creature sacrificed was, not the target)
+                at_id = f"{t.id}@{'target:' if 'sacrifices' in t.provenance else ''}{tag}"
                 variant = self.net.add(replace(
-                    t, id=f"{t.id}@{tag}", label=f"{t.label} ({tag})", inputs=[*inputs, *blocked], reads=reads,
+                    t, id=at_id, label=f"{t.label} ({tag})", inputs=[*inputs, *blocked], reads=reads,
                     outputs=list(t.outputs), guards=list(t.guards), resets=list(t.resets),
                     transfers=list(t.transfers), provenance=dict(t.provenance)))
                 self.target_bases[variant.id] = base

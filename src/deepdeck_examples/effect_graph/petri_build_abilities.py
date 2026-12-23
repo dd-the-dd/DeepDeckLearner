@@ -7,7 +7,7 @@ signals that feed them (enter, leave, draw, combat, damage, zone changes), and S
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from typing import Any
 
@@ -50,6 +50,7 @@ from .petri_zones import (
     BATTLEFIELD_ZONES,
     ENGINE_STEPS,
     SACRIFICE_ZONES,
+    holds_priority,
     instant_window,
     sorcery_window,
 )
@@ -284,6 +285,23 @@ def _attached_departure(event: Any) -> tuple[str, ...] | None:
     return (zones[str(to)],) if to in zones else None
 
 
+def _without_arcs(arcs: Sequence[tuple[str, Expr]], taken: Sequence[tuple[str, Expr]]) -> list[tuple[str, Expr]]:
+    """`arcs` less those of `taken`, one for one, by place and weight."""
+    left = [repr(arc) for arc in taken]
+    out = []
+    for arc in arcs:
+        if repr(arc) in left:
+            left.remove(repr(arc))
+        else:
+            out.append(arc)
+    return out
+
+
+def _permanents_paid(rule: Mapping[str, Any]) -> int:
+    """How many permanents an activation's costs tap or sacrifice."""
+    return sum(1 for c in rule.get("costs") or [] if isinstance(c, Mapping) and c.get("kind") in {"tap", "sacrificePermanent"})
+
+
 class AbilitiesBuilder(CastsBuilder):
     """Activated and triggered abilities, and the signals that feed triggers."""
 
@@ -314,6 +332,7 @@ class AbilitiesBuilder(CastsBuilder):
         if not t.outputs and not untaps:
             self.net.unclassified["activated:noProduct"] += 1
         seen: set[tuple[Any, ...]] = set()
+        keeps = side == "me" and not sorcery and not picks and _permanents_paid(rule) and holds_priority()
         for chosen, numbers in self.chosen_variants(t, side, [rule], paid_x=True):
             self._chosen = numbers  # the targets' damage reads the chosen number too
             for transition in (each for picked in self.expand_picks(chosen, picks)
@@ -332,6 +351,9 @@ class AbilitiesBuilder(CastsBuilder):
                                             seen.add(key)
                                             self.net.add(tapped)
                                             self._derive_target_base(tapped, transition)
+                                            if keeps:
+                                                self.paid_effects[tapped.id] = (
+                                                    _without_arcs(transition.outputs, outputs), _permanents_paid(rule))
             self._chosen = {}
 
     def derived_abilities(self) -> None:

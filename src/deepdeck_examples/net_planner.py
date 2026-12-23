@@ -30,6 +30,7 @@ from deepdeck_agent.decisions import Action
 from deepdeck_agent.protocol import DecisionResolvedRequest
 
 from .effect_graph.adversarial import block_parts
+from .effect_graph.collector import collector_paused
 from .effect_graph.petri import (
     PetriNet,
     Transition,
@@ -185,7 +186,8 @@ class NetPlannerAgent(Agent):
         self.max_ms = max_ms
         self._deck: list[Mapping[str, Any]] = []
         self._rules: dict[str, Mapping[str, Any]] = {}
-        self._nets: dict[frozenset[str], tuple[PetriNet, NetSearch]] = {}
+        self._nets: dict[frozenset[str], tuple[PetriNet, NetSearch | None]] = {}
+        """Each net built, and its `NetSearch` once this agent searched with it (`_net_search`)."""
         self._known_depth = 0
         """The deepest known library top a decision of this game has shown (`known_library_depth`):
         it only grows, so the net is not rebuilt each time fewer cards are known."""
@@ -329,7 +331,8 @@ class NetPlannerAgent(Agent):
         return response
 
     def _search(self, decision: Decision) -> tuple[PetriNet, SearchResult]:
-        net, search = self._net(decision)
+        net = self._net(decision)[0]
+        search = self._net_search(net)
         with self.clock.phase("marking"):
             marking = marking_from_decision(net, {"playerId": decision.player_id, "observation": decision.game.raw},
                                             decks={"me": self._deck})
@@ -342,7 +345,18 @@ class NetPlannerAgent(Agent):
             self.plan_lengths.append(len(result.plan))
         return net, result
 
-    def _net(self, decision: Decision) -> tuple[PetriNet, NetSearch]:
+    def _net_search(self, net: PetriNet) -> NetSearch:
+        """The A* search over a net of `_nets`, made the first time it is asked for: an agent that
+        searches another way (`AdversarialPlannerAgent`, on the pruned net) never needs it."""
+        key = next(k for k, (known, _) in self._nets.items() if known is net)
+        search = self._nets[key][1]
+        if search is None:
+            with self.clock.phase("buildNet"), collector_paused():
+                search = NetSearch(net, "me")
+            self._nets[key] = (net, search)
+        return search
+
+    def _net(self, decision: Decision) -> tuple[PetriNet, NetSearch | None]:
         """The net of my list, my tokens in play, and the opponents' cards seen so far (their rules
         read from my list when I play the same card; otherwise the visible body only). Rebuilt
         when a new card shows, or more cards on top of a library are known than it keeps."""
@@ -373,9 +387,9 @@ class NetPlannerAgent(Agent):
         self._known_depth = max(self._known_depth, known_library_depth(decision.game.raw))
         key = frozenset(seen) | frozenset(f"token:{name}" for name in mine) | {f"knownDepth:{self._known_depth}"}
         if key not in self._nets:
-            with self.clock.phase("buildNet"):
+            with self.clock.phase("buildNet"), collector_paused():
                 net = build_petri_net([*self._deck, *mine.values()], list(seen.values()), known_depth=self._known_depth)
-                self._nets[key] = (net, NetSearch(net, "me"))
+                self._nets[key] = (net, None)
             self.clock.note("buildNet", "built")
         elif "buildNet" not in self.clock.notes:
             self.clock.note("buildNet", "hit")

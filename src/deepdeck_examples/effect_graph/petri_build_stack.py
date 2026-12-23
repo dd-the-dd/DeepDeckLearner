@@ -11,6 +11,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from typing import Any
 
+from .cast_steps import TAG, wait
 from .petri_build_abilities import _counter_filter
 from .petri_build_combat import CombatBuilder
 from .petri_ir import (
@@ -39,8 +40,24 @@ from .petri_net import (
     carried_const,
     const,
     expr_reads,
+    tokens,
 )
-from .petri_zones import BATTLEFIELD_ZONES, IN_PLAY_ZONES, _other, sorcery_window
+from .petri_zones import (
+    BATTLEFIELD_ZONES,
+    IN_PLAY_ZONES,
+    SACRIFICE_ZONES,
+    _other,
+    holds_priority,
+    instant_window,
+    sorcery_window,
+)
+
+HELD_EFFECTS = frozenset({"drawReq", "lifeLost", "lifeGained", "edict", "mana"})
+"""What the effects of a held activation may give (`held_paid_activations`): amounts, no permanent."""
+HELD_COSTS = frozenset({"tapped", "gy", "creaturesDied", "leftThisTurn"})
+"""What paying its costs gives: the permanents tapped or put in the graveyard, and their counts."""
+PAID_WITH = frozenset({*SACRIFICE_ZONES, "creatures", "perms", "mana", "once"})
+"""What its costs take."""
 
 
 def _spell_target_sides(definition: Mapping[str, Any], caster: str) -> set[str]:
@@ -161,6 +178,11 @@ class StackBuilder(CombatBuilder):
         # every targeted variant as built, the held ones included: an enter trigger's new target
         originals = {tid: t for tid, t in self.net.transitions.items() if tid in self.target_bases}
         retarget: dict[str, tuple[Transition, str]] = {}
+        for t in self.net.transitions.values() if self.cast_plans else ():  # which of the casts held as steps wait (`cast_steps`)
+            if (planned := t.provenance.get(TAG)) is not None:
+                found = self._held_mark(t)
+                self.cast_plans[planned[0]].classify(planned[1], planned[2], self._cost_sets_off(t), found is not None and (
+                    f"{other(str(t.side))}>{found[1]}", found[2]) in takers)
         for t in list(self.net.transitions.values()):
             found = self._held_mark(t)
             if found is None:
@@ -177,6 +199,9 @@ class StackBuilder(CombatBuilder):
             self.held_costs[mark] = paid
             side = str(first.side)
             lock = f"stack:{side}"
+            waits = wait(self.cast_plans, [first, *variants], base)
+            # a sacrifice's: whose target too, for an id that does not depend on the other variants made
+            at = f"{q}:{kind}" if first.kind == "cast" and "sacrifices" in first.provenance else kind
             for t in variants:
                 del self.net.transitions[t.id]
             zones = _target_zones(variants, base, q, kind, self.net.pairs)
@@ -189,27 +214,29 @@ class StackBuilder(CombatBuilder):
             if base.id in self.enter_targets:
                 again = f"retarget:{side}:{base.id}"
                 steps.append(Transition(
-                    f"{base.id}@{kind}~fizzle", "resolve", first.side, first.card,
+                    f"{base.id}@{at}~fizzle", "resolve", first.side, first.card,
                     f"{base.label}: it enters, its trigger needs another target",
                     inputs=[(mark, const(1)), (lock, const(1))], guards=gone, outputs=[*own, (again, const(1))],
                     provenance={**first.provenance, "held": mark, "fizzle": True}))
                 retarget.setdefault(again, (base, side))
             else:
                 steps.append(Transition(
-                    f"{base.id}@{kind}~fizzle", "resolve", first.side, first.card, f"{base.label} -> {kind} (fizzles)",
+                    f"{base.id}@{at}~fizzle", "resolve", first.side, first.card, f"{base.label} -> {kind} (fizzles)",
                     inputs=[(mark, const(1)), (lock, const(1))], guards=gone, outputs=own,
                     provenance={**first.provenance, "held": mark, "fizzle": True}))
-            mark = self._waits_as(mark, steps, base)
+            mark = self._waits_as(mark, steps, base, alike=waits is not None)
             # the cast: the costs, the target there now (any zone a variant reads it in)
             for place in zones:
-                self.net.add(Transition(
-                    f"{base.id}@{kind}~cast{_zone_suffix(place, self.net.pairs)}",
+                cast = self.net.add(Transition(
+                    f"{base.id}@{at}~cast{_zone_suffix(place, self.net.pairs)}",
                     first.kind, first.side, first.card, f"{base.label} -> {kind} (on the stack)",
                     inputs=list(base.inputs), reads=[*base.reads, (place, const(1))],
                     guards=[*base.guards, Guard(lock, "<=", const(0), ORDER)],
                     outputs=[(mark, const(1)), (lock, const(1)), *paid], generic=base.generic, max_fires=base.max_fires,
                     urgent=first.urgent, priority=first.priority,
                     provenance={**first.provenance, "held": mark}))
+                if waits is not None:
+                    waits.cast(place, cast)
         # a step does not end while a move waits on the stack (CR 117.4, 500.2): it resolves or
         # fizzles first (`resolve_held`, or its `~resolve` and `~fizzle` moves)
         for lock in sorted({f"stack:{first.side}" for (_, _, _), (first, *_) in held.items()}):
@@ -218,13 +245,16 @@ class StackBuilder(CombatBuilder):
                     t.guards.append(Guard(lock, "<=", const(0), ORDER))
         self._retargets(retarget, originals)
 
-    def _waits_as(self, mark: str, steps: list[Transition], base: Transition) -> str:
+    def _waits_as(self, mark: str, steps: list[Transition], base: Transition, alike: bool = False) -> str:
         """The `held:` place the move waits on, its resolutions registered. Once its cost is paid, a
         spell resolves alike whatever was sacrificed for it: the casts whose resolutions are the
-        same wait on one place (none of a net that copies spells: it tells them apart by place)."""
+        same wait on one place (none of a net that copies spells: it tells them apart by place).
+        `alike`: also a cast held as steps whose cost sets off nothing, on a place of its own: it
+        does not wait for my triggers (`PetriNet.waiting`)."""
         key = None
-        if mark in self.net.cost_held and not self.stack_copies and base.id not in self.enter_targets:
-            key = tuple(_transition_key(replace(s, inputs=[a for a in s.inputs if a[0] != mark])) for s in steps)
+        loud = mark in self.net.cost_held
+        if (loud or alike) and not self.stack_copies and base.id not in self.enter_targets:
+            key = (loud, *(_transition_key(replace(s, inputs=[a for a in s.inputs if a[0] != mark])) for s in steps))
             if key in self._held_alike:
                 self.net.cost_held.discard(mark)
                 return self._held_alike[key]
@@ -279,8 +309,8 @@ class StackBuilder(CombatBuilder):
         a permanent it sacrifices leave or die (its own, another's, an Aura on it, one an effect
         created, undying and persist), or one that watches me discard."""
         side = "me"
-        if t.side != side or t.kind not in {"cast", "activate"}:
-            return False
+        if t.side != side or t.kind not in {"cast", "activate"} or t.provenance.get("hold"):
+            return False  # `~hold` pays its costs in a step of its own already
         gone, cards = self._cost_kinds(t)
         if cards and self.listeners.get(f"playerDiscardedCard:{side}"):
             return True
@@ -363,8 +393,10 @@ class StackBuilder(CombatBuilder):
         """A move of mine with no creature target whose cost may set off a trigger (`_cost_sets_off`)
         waits on the stack as a targeted one does (`held_targets`): `~cast` pays, the triggers of
         the cost resolve, then `~resolve` does the rest. Its other choices (a card in a graveyard)
-        are taken as it is cast."""
+        are taken as it is cast. It may answer an activation held on the stack
+        (`held_paid_activations`), and is then above it."""
         lock = "stack:me"
+        below = self._held_below()
         for t in list(self.net.transitions.values()):
             if self._held_mark(t) is None and self._cost_sets_off(t):
                 if any((q, str(t.provenance.get("target"))) in self.net.kinds for q in self.net.players) or \
@@ -374,14 +406,20 @@ class StackBuilder(CombatBuilder):
                 mark = f"held:me:{t.id}"
                 paid, [effect] = self._costs_paid(mark, t, [t])
                 del self.net.transitions[t.id]
+                planned = effect.provenance.pop(TAG, None)
                 mark = self._waits_as(mark, [Transition(
                     f"{t.id}~resolve", "resolve", t.side, t.card, f"{t.label} (resolves)",
                     inputs=[(mark, const(1)), (lock, const(1))], outputs=effect.outputs, transfers=effect.transfers,
-                    resets=effect.resets, provenance={**t.provenance, "held": mark})], t)
+                    resets=effect.resets, provenance={**effect.provenance, "held": mark})], t, alike=planned is not None)
                 self.net.add(replace(
                     t, id=f"{t.id}~cast", label=f"{t.label} (on the stack)", outputs=[(mark, const(1)), (lock, const(1)), *paid],
                     inputs=list(t.inputs), reads=list(t.reads), transfers=[], resets=[],
-                    guards=[*t.guards, Guard(lock, "<=", const(0), ORDER)], provenance={**t.provenance, "held": mark}))
+                    guards=[*t.guards, Guard(lock, "<=", below, ORDER)], provenance={**t.provenance, "held": mark}))
+
+    def _held_below(self) -> Lin:
+        """How many of the moves on my stack (`stack:me`) are activations held for an answer."""
+        return Lin(0.0, tuple((1.0, p, False) for p in sorted(self.net.places)
+                              if p.startswith("pending:me:") and ":paid" in p))
 
     def cost_asks(self) -> None:
         """The triggers of mine that ask me something, by place, and the moves that answer
@@ -403,10 +441,14 @@ class StackBuilder(CombatBuilder):
         `~hold` pays the costs, reads the source and the window as the move does, and adds a token
         to `pending:{side}:{card}:{index}[:n{X}]` (and to the `stack:{side}` lock);
         `~resolve` (kind `resolve`, a choice of mine: `Mover`) takes one token and gives the move's
-        outputs, without reading the source. Several may wait at once, and any of them may resolve
-        next (the stack's order is the order they were held in: a line holds them in the reverse
-        of the order it resolves them). No step ends, and no sorcery-speed move is made, while one
-        waits (CR 117.4, 307.1). An ability that cannot hit its own source stays atomic."""
+        outputs, without reading the source. Several may wait at once: the last one held resolves
+        first (CR 405.5). `above:{...}` counts, for each waiting activation, those of another kind
+        held since: a hold adds one to every other kind that waits, a resolution takes it back, and
+        one resolves only with none above it. An activation is not held again under another kind
+        (X = 1, X = 2, X = 1): the count would not tell its two copies apart, so the net leaves that
+        line out. Nor is a spell kept (`kept_spells`) above one that waits. No step ends, and no
+        sorcery-speed move is made, while one waits (CR 117.4, 307.1). An ability that cannot hit its
+        own source stays atomic."""
         sources: dict[tuple[str, str], set[str]] = defaultdict(set)  # each card's kinds
         for (q, kind), info in self.net.kinds.items():
             sources[(q, str(info.get("card") or kind))].add(kind)
@@ -431,38 +473,142 @@ class StackBuilder(CombatBuilder):
                 known = pending if not group else f"{pending}#{len(group)}"
             group.append((t, known))
         lock = ""
+        waiting = sorted({pending for group in made.values() for _, pending in group})
+        above = {p: f"above:{p.split(':', 1)[1]}" for p in waiting} if len(waiting) > 1 else {}
+        for place in [*waiting, *above.values()]:
+            self.net.place(place, "rule", "me")
+
+        def last(pending: str) -> list[Guard]:
+            return [Guard(above[pending], "<=", const(0), ORDER)] if above else []
+
+        def others(pending: str) -> list[tuple[str, Expr]]:
+            # one arc per other kind that waits now
+            return [(above[p], Least(const(1), tokens(p))) for p in above if p != pending]
+
         for group in made.values():
             resolved: set[str] = set()
             for t, pending in group:
                 side = str(t.side)
                 lock = f"stack:{side}"
-                self.net.place(pending, "rule", side)
                 self.net.place(lock, "rule", side)
                 # on top of one that waits, it is held too (the same as its immediate move, and
                 # each step is one the Engine shows: an activation, then a pass that resolves it)
                 t.guards.append(Guard(lock, "<=", const(0), ORDER))
                 self.net.add(Transition(
                     f"{t.id}~hold", "activate", t.side, t.card, f"{t.label} (on the stack)",
-                    inputs=list(t.inputs), reads=list(t.reads), guards=t.guards[:-1],
-                    outputs=[(pending, const(1)), (lock, const(1))], generic=t.generic, max_fires=t.max_fires,
-                    priority=t.priority, provenance={**t.provenance, "pending": pending, "hold": True}))
+                    inputs=list(t.inputs), reads=list(t.reads), guards=[*t.guards[:-1], *last(pending)],
+                    outputs=[(pending, const(1)), (lock, const(1)), *others(pending)],
+                    generic=t.generic, max_fires=t.max_fires, priority=t.priority, provenance={**t.provenance, "pending": pending, "hold": True}))
                 if pending in resolved:
                     continue
                 resolved.add(pending)
                 self.net.add(Transition(
                     f"act:{pending.split(':', 1)[1]}~resolve", "resolve",
-                    t.side, t.card, f"{t.label} (resolves)", inputs=[(pending, const(1)), (lock, const(1))],
-                    outputs=list(t.outputs), transfers=list(t.transfers), resets=list(t.resets),
+                    t.side, t.card, f"{t.label} (resolves)",
+                    inputs=[(pending, const(1)), (lock, const(1)), *others(pending)],
+                    guards=last(pending), outputs=list(t.outputs), transfers=list(t.transfers), resets=list(t.resets),
                     provenance={**t.provenance, "pending": pending}))
         if not lock:
             return
         sorcery = sorcery_window(lock.split(":", 1)[1])
         for t in self.net.transitions.values():
-            # nothing ends the step and no sorcery-speed move is made while an activation waits
-            if t.side == lock.split(":", 1)[1] and (t.kind in {"pass", "attack", "land"} or any(
+            # nothing ends the step and no sorcery-speed move is made while an activation waits; nor
+            # is a spell kept above it, which would have to resolve first
+            if t.side == lock.split(":", 1)[1] and (t.kind in {"pass", "attack", "land"} or "kept" in t.provenance or any(
                     p == sorcery for p, _ in (*t.inputs, *t.reads))) and \
                     not any(g.place == lock and g.op == "<=" for g in t.guards):
                 t.guards.append(Guard(lock, "<=", const(0), ORDER))
+
+    def held_paid_activations(self) -> None:
+        """An activation of mine whose costs take permanents (tap this, sacrifice two others) may wait
+        on the stack while I answer it (CR 117.3c), `DEEPDECK_HOLD_PRIORITY`. `~hold` pays the costs
+        (the deaths they cause happen now) and adds a token to `pending:{side}:{card}:{index}:paid<n>`
+        and to the `stack:{side}` lock; `~resolve` gives the effects. The immediate move stays, and is
+        the answer: made while another waits, its triggers, its draw and what the opponent owes are done
+        before the first resolves. So one activation at most waits this way, and it resolves last.
+
+        Only where the effects can be told from the costs and depend on nothing that may change: no
+        target but the opponent, a constant amount of mana, draws, life or a sacrifice they owe
+        (`HELD_EFFECTS`), every other arc one of a cost. `holds_that_matter` then keeps the
+        activations an answer can change."""
+        if not holds_priority():
+            return
+        lock = self.net.place("stack:me", "rule", "me")
+        resolved: dict[tuple[str, int, str], str] = {}
+        for t in list(self.net.transitions.values()):
+            effects, taken = self.paid_effects.get(t.id.split("^", 1)[0], ([], 0))
+            index = t.provenance.get("ability")
+            if not effects or not taken or t.card is None or not isinstance(index, int) or t.transfers or t.resets or \
+                    t.provenance.get("target") is not None or "me" in (t.provenance.get("targetPlayers") or ()) or \
+                    [p for p, _ in t.reads] != [instant_window("me")]:
+                continue
+            paid = _arc_difference(t.outputs, effects)
+            if len(paid) != len(t.outputs) - len(effects) or \
+                    any(p.split(":", 1)[0] not in HELD_EFFECTS or w.constant() is None for p, w in effects) or \
+                    any(p.split(":", 1)[0] not in HELD_COSTS for p, _ in paid) or \
+                    any(p.split(":", 1)[0] not in PAID_WITH for p, _ in t.inputs) or \
+                    sum(1 for p, _ in t.inputs if p.split(":", 1)[0] in SACRIFICE_ZONES) > taken:
+                continue
+            key = (str(t.card), index, repr(sorted(effects, key=repr)))
+            pending = resolved.get(key)
+            if pending is None:
+                pending = resolved[key] = self.net.place(f"pending:me:{t.card}:{index}:paid{len(resolved)}", "rule", "me")
+                self.net.add(Transition(
+                    f"act:{pending.split(':', 1)[1]}~resolve", "resolve", t.side, t.card, f"{t.card} resolves",
+                    inputs=[(pending, const(1)), (lock, const(1))], outputs=list(effects),
+                    provenance={"card": t.card, "ability": index, "path": t.provenance.get("path"), "pending": pending}))
+            self.net.add(Transition(
+                f"{t.id}~hold", "activate", t.side, t.card, f"{t.label} (on the stack)", inputs=list(t.inputs),
+                reads=list(t.reads), guards=[*t.guards, Guard(lock, "<=", const(0), ORDER)],
+                outputs=[*paid, (pending, const(1)), (lock, const(1))], generic=t.generic, max_fires=t.max_fires,
+                priority=t.priority, provenance={**t.provenance, "pending": pending, "hold": True, "paid": True}))
+
+    def holds_that_matter(self) -> None:
+        """Keep a held activation (`held_paid_activations`) only when an answer can change what it
+        does: a move that spends what its effects give (a draw, a dredge in its place) needs a card in
+        a zone that another instant-speed move of mine can put there, itself or through what it sets
+        off (a death trigger that puts a card on top of my library). Those answers are kept by waiting
+        place (`net.hold_answers`): the search holds only while one can be made. Else holding is the
+        immediate move with more steps. Run once every move is made, before the locks (`stack_waits`)."""
+        moves = self.net.transitions
+        holds = [t for t in moves.values() if t.provenance.get("hold") and t.provenance.get("paid")]
+        if not holds:
+            return
+        answers = [t for t in moves.values() if t.side == "me" and t.kind in {"cast", "activate"} and
+                   not t.provenance.get("hold") and any(p == instant_window("me") for p, _ in t.reads)]
+        follow = [t for t in moves.values() if t.urgent or t.side == "me" and t.kind == "trigger"]
+        for pending in sorted({str(t.provenance["pending"]) for t in holds}):
+            resolve = next(t for t in moves.values() if t.kind == "resolve" and t.provenance.get("pending") == pending)
+            given = {p for p, _ in resolve.outputs if not p.startswith("mana:")}
+            wanted = {p for t in moves.values() if any(p in given for p, _ in t.inputs)
+                      for p, _ in (*t.inputs, *t.reads) if p.startswith(("gy:me:", "top:me:", "hand:me:"))}
+            while True:  # what sets off a move that puts such a card there
+                more = {p for t in follow if any(p in wanted for p, _ in t.outputs)
+                        for p, _ in t.inputs if p.startswith("trig:")} - wanted
+                if not more:
+                    break
+                wanted |= more
+            useful = frozenset(t.id for t in answers if any(p in wanted for p, _ in t.outputs))
+            if useful:
+                self.net.hold_answers[pending] = useful
+                continue
+            for t in [*(h for h in holds if h.provenance["pending"] == pending), resolve]:
+                del moves[t.id]
+        if not self.net.hold_answers:
+            return
+        first = [Guard(p, "<=", const(0), ORDER) for p in sorted(self.net.places)
+                 if p.startswith(("kept:me", "drawReq:me", "discardReq:me", "equipReq:me", "delveReq:me", "prolif:me"))
+                 or p.startswith("pending:me:") and p not in self.net.hold_answers]
+        for t in moves.values():
+            if t.kind == "resolve" and t.provenance.get("pending") in self.net.hold_answers:
+                # what came after it on the stack resolves before it (CR 405.5)
+                t.guards += [*first, Guard("stack:me", "<=", self._held_below(), ORDER)]
+            elif t.provenance.get("paid"):
+                t.guards += [g for g in first if not g.place.startswith("pending:")]
+            elif t.side == "me" and (t.kind in {"attack", "land"} or any(
+                    p == sorcery_window("me") for p, _ in (*t.inputs, *t.reads))) and \
+                    not any(g.place == "stack:me" and g.op == "<=" for g in t.guards):
+                t.guards.append(Guard("stack:me", "<=", const(0), ORDER))
 
     def copies_for_each_target(self) -> None:
         """"Whenever a player casts an instant or sorcery spell that targets only this creature,

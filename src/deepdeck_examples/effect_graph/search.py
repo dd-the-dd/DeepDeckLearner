@@ -30,6 +30,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from . import netkernel
+from .cast_steps import whole_net
 from .petri import PetriNet, Transition
 from .relaxed import CHOICES, INF, Relaxation
 
@@ -78,6 +79,9 @@ class NetSearch:
     """A* over one net for one player; reuse it across decisions (the relaxation compiles once)."""
 
     def __init__(self, net: PetriNet, player: str | None = None, *, relaxation: Relaxation | None = None) -> None:
+        whole = whole_net(net)  # it fires the transitions one by one: no cast held as steps
+        if whole is not net:
+            net, relaxation = whole, None
         self.net = net
         self.player = player or net.players[0]
         self.goal = f"Victory:{self.player}"

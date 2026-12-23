@@ -18,6 +18,7 @@ from collections import Counter, defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
 
+from .cast_steps import Classes, Plan
 from .petri_ir import (
     COLOR_LETTERS,
     EVENT_AMOUNTS,
@@ -248,6 +249,10 @@ class BuilderCore:
     etb: dict[str, list[Any]]
     etb_if: dict[str, list[Any]]
     untapped_lands: set[str]
+    whole_casts: frozenset[str] = frozenset()
+    """Casts not to hold as steps: a build found their variants are not the sum of steps (`cast_steps`)."""
+    cast_classes: Mapping[str, Classes] = {}
+    """What the build before this one found of the casts held as steps (`Plan.found`)."""
     evoked: list[str]
     """The places of evoked creatures' waiting sacrifices (`evoke_sacrifice`)."""
 
@@ -263,7 +268,12 @@ class BuilderCore:
         self._held_alike: dict[Any, str] = {}
         """The resolutions of a waiting move whose cost is paid -> its `held:` place (`_waits_as`)."""
         self.target_bases: dict[str, Transition] = {}
+        self.cast_plans: dict[str, Plan] = {}
+        """The casts of mine held as steps, by name: the variants made of each (`cast_steps.split`)."""
         self.holdable: set[tuple[str, str, int]] = set()
+        self.paid_effects: dict[str, tuple[list[tuple[str, Expr]], int]] = {}
+        """An activation of mine whose costs take permanents: what its effects give (its outputs but
+        those of its costs), and how many permanents its costs take (`held_paid_activations`)."""
         """Activated abilities paid with mana alone whose effects take nothing and pick nothing:
         the ones `held_activations` may leave waiting on the stack."""
         self.enter_targets: set[str] = set()
@@ -1059,6 +1069,10 @@ class BuilderCore:
                           card=card)
             self.net.kinds[(side, kind)].update(copyOf=card)
         return kind
+
+    def _cost_sets_off(self, t: Transition) -> bool:
+        """Whether paying the costs of `t` may set off a trigger (`StackBuilder` answers)."""
+        return False
 
     def _leaving(self, t: Transition) -> list[tuple[str, str, str]]:
         """(side, kind or card, destination zone) of each permanent `t` takes off the battlefield."""
