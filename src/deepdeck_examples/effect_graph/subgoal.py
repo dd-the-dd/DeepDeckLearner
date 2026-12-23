@@ -460,6 +460,51 @@ class Effort:
         return float(self.made * NEARER ** min(self.closest, UNPAID))
 
 
+class Turns:
+    """The positions `SubgoalSearch.after_combat` has still to look at. Every other turn goes to the best
+    estimate; the others go round the estimates there are, the one with the fewest turns first and its
+    shortest line first. The estimate is relaxed: where it is wrong it is wrong for a whole family of
+    positions (each move that changes nothing keeps it), and best first alone never leaves them."""
+
+    def __init__(self) -> None:
+        self._best: list[tuple[float, float, int, int]] = []
+        self._alike: dict[tuple[float, float], list[tuple[int, int]]] = defaultdict(list)
+        self._turns: Counter[tuple[float, float]] = Counter()
+        self._held: dict[int, tuple[float, dict[str, float], tuple[Move, ...]]] = {}
+        self._serial = itertools.count()
+        self._round = False
+
+    def __len__(self) -> int:
+        return len(self._held)
+
+    def push(self, left: float, life: float, at: dict[str, float], moves: tuple[Move, ...]) -> None:
+        n = next(self._serial)
+        self._held[n] = left, at, moves
+        heapq.heappush(self._best, (left, life, len(moves), n))
+        if left < UNPAID:  # (no finish at all: nothing to look at there, only to go through)
+            heapq.heappush(self._alike[left, life], (len(moves), n))
+
+    def pop(self) -> tuple[float, dict[str, float], tuple[Move, ...]]:
+        """The next position: (the moves left after combat, the position, the moves that lead there)."""
+        n = self._next_alike() if self._round else None
+        self._round = not self._round
+        while n is None:
+            taken = heapq.heappop(self._best)[-1]
+            n = taken if taken in self._held else None
+        return self._held.pop(n)
+
+    def _next_alike(self) -> int | None:
+        for estimate in sorted(self._alike, key=lambda e: (self._turns[e], e)):
+            alike = self._alike[estimate]
+            while alike:
+                n = heapq.heappop(alike)[-1]
+                if n in self._held:
+                    self._turns[estimate] += 1
+                    return n
+            del self._alike[estimate]
+        return None
+
+
 class SubgoalSearch:
     """Best-first search over one player's own moves before combat, the opponent passing."""
 
@@ -655,26 +700,26 @@ class SubgoalSearch:
                      effort: Effort) -> Iterator[Reached | None]:
         """The positions from which attacking and then playing what I kept may win this turn
         (`subgoal_sources.after_combat`), `marking` itself first, each as my position at the
-        beginning of combat; None after every expansion. Best first: the fewest moves left after
-        combat, then the least life left, then the fewest moves made. `effort.closest` is that
-        least number of moves (`UNPAID` while there is no such position)."""
-        serial = itertools.count()
+        beginning of combat; None after every expansion. Taken by turns (`Turns`): the best estimate
+        (the fewest moves left after combat, then the least life left, then the fewest moves made),
+        then each estimate there is. `effort.closest` is that least number of moves (`UNPAID` while
+        there is no such position)."""
         start = dict(marking)
-        heap: list[tuple[float, float, int, int, dict[str, float], tuple[Move, ...]]] = []
+        waiting = Turns()
 
         def push(at: dict[str, float], moves: tuple[Move, ...]) -> None:
             found = after_combat(judge, at)
             left, life = (UNPAID, 0.0) if found is None else (float(found[0]), found[1])
             effort.closest = min(effort.closest, left)
-            heapq.heappush(heap, (left, life, len(moves), next(serial), at, moves))
+            waiting.push(left, life, at, moves)
 
         push(start, ())
         yield None
         seen = {marking_key(start)}
-        while heap and time.perf_counter() < deadline:
+        while waiting and time.perf_counter() < deadline:
             if effort.closest >= UNPAID and len(seen) > BARREN:
                 return
-            left, _, _, _, here, moves = heapq.heappop(heap)
+            left, here, moves = waiting.pop()
             if left < UNPAID and (combat := self._to_combat(here)) is not None:
                 yield Reached(combat[1], (*moves, combat[0]), AFTER_COMBAT)
             self.expanded += 1
@@ -947,10 +992,12 @@ class SubgoalPlanner:
                 continue
             judged.add(key)
             self.counts["reached"] += 1
+            at_once = False
             if found.goal is AFTER_COMBAT:
                 # (the bound calls every one of them short: the attack is not what kills)
                 self.counts["reached.after_combat"] += 1
-                nodes = JUDGE_AT_ONCE if len(found.moves) == 1 else JUDGE_NODES
+                at_once = len(found.moves) == 1
+                nodes = JUDGE_AT_ONCE if at_once else JUDGE_NODES
             elif found.goal.primitive == EMPTY_LIBRARY:
                 nodes = JUDGE_NODES  # (the bound reads damage only: it says nothing of this win)
             else:
@@ -959,7 +1006,8 @@ class SubgoalPlanner:
                 nodes = JUDGE_SHORT if short else JUDGE_NODES
             before = self.counts["judgeNodes"]
             result = self._judge(root, found, deadline, nodes)
-            turn[0].made += self.counts["judgeNodes"] - before
+            if not at_once:  # that one says nothing of the positions my moves lead to
+                turn[0].made += self.counts["judgeNodes"] - before
             if result is not None:
                 self.counts["proven"] += 1
                 self.counts[f"proven.{found.goal.primitive}"] += 1
