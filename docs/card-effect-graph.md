@@ -1823,8 +1823,12 @@ expansions, and has a proof search of its own, so it changes nothing in the main
 The planner's nodes are never charged to the main search. `pns_nodes` is a limit for each worker, while
 a parallel result's `nodes` is their sum: a sum over the limit does not mean the limit was met.
 
-The planner does not run outside my first main phase, against a hidden hand, or when the
-opponent has a move to make at once (`subgoal.skipped.<reason>`). The other counters:
+Where the opponent has an answer to make at once (`subgoal.answers`), the moves toward a subgoal are searched
+as if they passed, and the line is kept only when the judge proves it against every reply. With one process
+the planner then takes at most `ANSWERS_SHARE` (half) of its share, and the main search has the rest.
+
+The planner does not run outside my first main phase, while a price is asked of me, or against a hidden hand
+(`subgoal.skipped.<reason>`). The other counters:
 `subgoal.proposed.<primitive>`, `subgoal.abstained.<primitive>`, `subgoal.estimated.<primitive>`
 (subgoals read where the bound abstains), `subgoal.reached.after_combat`, `subgoal.unreachable`,
 `subgoal.nodes`, `subgoal.generated`, `subgoal.lost` (moves left out because I lose by making them: a

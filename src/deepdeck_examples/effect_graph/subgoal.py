@@ -144,6 +144,9 @@ BARREN = 300
 it gives up (these cards do not win after combat)."""
 AFTER_COMBAT = Subgoal("after_combat", "attack, then finish", (Guard(NOTHING, ">=", const(1)),))
 """What `SubgoalSearch.after_combat` looks for: its condition never holds, the search reads positions."""
+ANSWERS_SHARE = 0.5
+"""The share of its time the planner takes from a search that waits for it, where the opponent can
+answer at once: its lines are found with the opponent passing, so more of them fail before the judge."""
 JUDGE_SHARE = 0.25
 """The share of the planner's time left that one position reached may take."""
 UNPAID = 100.0
@@ -832,7 +835,8 @@ class SubgoalPlanner:
         `estimated.<primitive>` (subgoals read where the bound abstains), `reached.after_combat`,
         `unreachable`, `unranked`, `nodes`, `generated`, `lost` (moves that cost me the game), `reached`,
         `rejected`, `hopeless` (rejected at once: not even the relaxed game wins there), `proven`, `judgeNodes`, `ms`,
-        `stopped` (`plan`'s `stop` said so) and why it did not start (`skipped.<reason>`)."""
+        `stopped` (`plan`'s `stop` said so), `answers` (the opponent could answer at once)
+        and why it did not start (`skipped.<reason>`)."""
 
     def ban(self, transitions: set[str]) -> None:
         """Leave out the moves the Engine refused."""
@@ -841,24 +845,32 @@ class SubgoalPlanner:
 
     def skips(self, marking: Mapping[str, float]) -> str | None:
         """Why the planner has nothing to do here: not my first main phase with an empty stack, a
-        hidden hand, or an answer the opponent can make now. (An answer that only a move of mine
-        opens is met by the verification of the line.)"""
+        price asked of me, or a hidden hand."""
         judge = self.judge
         if marking.get(phase_place(judge.player, "main1"), 0.0) < 1 or judge.net.waiting(marking):
             return "notMain"
+        if judge.asked(marking):
+            return "asked"
         if judge.holdings is not None and judge.holdings.hand > 0:
             return "hiddenHand"
-        mover = judge._reply_mover()
+        return None
+
+    def answered(self, marking: Mapping[str, float]) -> bool:
+        """Whether the opponent has an answer to make now. The moves toward a subgoal are searched as if
+        they passed; the judge then proves the line against every reply (`graft`, `_prove`), and calls no
+        win proven while they can make one the net does not read."""
+        mover = self.judge._reply_mover()
         choices = [t for t in mover.choices if t.kind not in {"block", "attack"}]
-        return "answers" if mover.moves(marking, choices=choices, forced=False) else None
+        return bool(mover.moves(marking, choices=choices, forced=False))
 
     def plan(self, marking: Mapping[str, float], *, max_nodes: int = 4000, max_seconds: float = 10.0,
              goals: Sequence[Subgoal] | None = None,
-             stop: Callable[[], bool] | None = None) -> AdversarialResult | None:
+             stop: Callable[[], bool] | None = None, answers_share: float = ANSWERS_SHARE) -> AdversarialResult | None:
         """A verified proof from `marking` through a subgoal, None when none was found within
         `max_nodes` expansions of the search toward the subgoals and `max_seconds` in all.
         `goals`: these subgoals instead of the combat bound's. `stop`: asked at each turn and by the
-        judge as it searches; the planner gives up once it says so."""
+        judge as it searches; the planner gives up once it says so. `answers_share`: the share of
+        `max_seconds` it may take where the opponent can answer at once (`answered`)."""
         started = time.perf_counter()
         self.counts = Counter()
         self.reacher.expanded = self.reacher.generated = self.reacher.lost = 0
@@ -870,6 +882,9 @@ class SubgoalPlanner:
             if reason is not None:
                 self.counts[f"skipped.{reason}"] += 1
                 return None
+            if self.answered(root):
+                self.counts["answers"] += 1
+                deadline = started + answers_share * max_seconds
             result = self._plan(root, goals, max_nodes, deadline)
         finally:
             self.judge.stop = None
