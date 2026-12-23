@@ -25,6 +25,7 @@ from .petri_kinds import (
     toughness_left,
 )
 from .petri_net import APPROX_PREFIX, PetriNet
+from .petri_spared import INDESTRUCTIBLE, SPARED, shown_unread
 from .petri_turn import _set_phase
 from .petri_ward import ward_marks
 from .petri_zones import (
@@ -139,6 +140,9 @@ def marking_from_decision(net: PetriNet, decision: Mapping[str, Any], *,
                     "Aura" in str(_definition(card).get("typeLine") or ""):
                 auras_on[str(card["attachedTo"])].append((side, faces.get(_card_name(card), _card_name(card))))
     derived_by = _aura_kinds(net) if auras_on else {}
+    # a static in play that keeps permanents from being destroyed: their deaths are flagged (`petri_spared`)
+    sparing = any((side, faces.get(_card_name(card), _card_name(card))) in net.sparing for side in net.players
+                  for card in sides.get(side, {}).get("battlefield") or [] if isinstance(card, Mapping))
     # the keywords an Equipment gives move with it (`equipment_moves`): the creature it is on is
     # in its kind with them, whether the Engine shows them or not
     worn: dict[str, list[str]] = defaultdict(list)
@@ -302,10 +306,15 @@ def marking_from_decision(net: PetriNet, decision: Mapping[str, Any], *,
                 marking[f"fresh:{side}:{name}"] += 1  # it entered this turn (`animated_variants`)
             keywords_on = [*((engine_stats.get("keywords") or ()) if isinstance(engine_stats, Mapping) else ()),
                            *worn.get(str(card.get("instanceId") or ""), ())]
+            if side == "me" and sparing:
+                keywords_on = [k for k in keywords_on if k != INDESTRUCTIBLE]  # it ends with its source (`petri_spared`)
             if creature and keywords_on and (side, kind) in net.kinds:
                 # a keyword the Engine shows on it (granted this turn), or its Equipment gives:
                 # the kind derived for it
                 kind = _keyword_kind(net, side, kind, keywords_on)
+            if creature and (side, kind) in net.kinds and SPARED in net.places and \
+                    shown_unread(net, side, kind, card, keywords_on, sparing):
+                marking[SPARED] = 1.0
             tapped = bool(card.get("tapped"))
             # summoning sickness holds back a creature only, and not one with haste (CR 302.6,
             # 702.10): a land or an artifact that entered this turn taps at once

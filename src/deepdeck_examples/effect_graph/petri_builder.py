@@ -31,6 +31,7 @@ from .petri_kinds import (
     register_kind,
 )
 from .petri_net import BIG_GUARD, Lin, PetriNet, merge_duplicates
+from .petri_spared import mark_spared
 from .petri_turn import add_control_net
 from .petri_unread import mark_unread_answers
 from .petri_ward import add_damage_wards
@@ -257,6 +258,7 @@ class NetBuilder(BatchBuilder):
         self.trigger_batches()
         add_damage_wards(self.net, self.definitions, self.mana_cost_arcs)
         mark_unread_answers(self.net, self.definitions)
+        mark_spared(self.net, self.definitions, self.kind_accepts)
         merge_duplicates(self.net)
         self.cost_asks()
         self.net.builder_base_kinds = self.base_kinds

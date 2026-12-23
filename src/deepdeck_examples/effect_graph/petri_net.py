@@ -250,6 +250,8 @@ class PetriNet:
         """(Aura's side, Aura, creature's side, kind) -> the derived kind that Aura puts a creature of
         that kind in (`attach_variants`), whatever put the Aura there (its cast, a return onto a
         creature no spell may target), for the reader."""
+        self.sparing: frozenset[tuple[str, str]] = frozenset()
+        """(side, card) whose static keeps other permanents from being destroyed (`petri_spared`)."""
         self.poison_keywords: dict[tuple[str, str], tuple[float, tuple[str, ...]]] = {}
         """Per side and creature card: the keywords it has while an opponent has at least n
         poison counters (`poison_grants`), for the reader to place it in their kind."""

@@ -369,6 +369,8 @@ class AbilitiesBuilder(CastsBuilder):
                         for k in kinds):
                 continue  # not from its own kind, or a move that already reaches a derived kind (its grant)
             for kind in kinds:
+                if t.provenance.get("source") and t.provenance.get("grant") in self.net.kinds[(side, kind)]["keywords"]:
+                    continue  # it gives its source what this kind has: a move of its own (`_sparing_source`)
                 to = {p: f"{p.rsplit(':', 1)[0]}:{kind}" for p in own}
 
                 self.net.add(Transition(

@@ -86,8 +86,8 @@ def test_an_imported_proof_keeps_its_approximation_flags() -> None:
     try:
         search = AndOrSearch(net, "me")
         search.verify_proofs = False  # the imported leaf stays one, with its flags
-        assert search.approx_places == ["approxCounters", "approxTargets"]
-        targets = 2 << 1  # bit 1 + i for the i-th approximation place
+        assert {"approxCounters", "approxTargets"} <= set(search.approx_places)
+        targets = 2 << search.approx_places.index("approxTargets")  # bit 1 + i for the i-th place
         # another worker proved my winning move's position, through an approximation
         table.publish(search.shared_key(move[1]), SHARED_PROVEN, targets | SOME_BLOCKS)
         search.shared = SharedTable(table.name, 1 << 16, worker=0)

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import replace
 from typing import Any
 
 from .petri_kinds import (
@@ -57,7 +58,7 @@ def _gains_life(keywords: Iterable[str]) -> bool:
 def _doom(net: PetriNet, q: str, kind: str, dealt: Expr, keywords: frozenset[str]) -> list[tuple[str, Expr]]:
     """The pending destruction a striker with `DESTROYS_DAMAGED` leaves the creature it deals
     damage to (none for no damage)."""
-    if DESTROYS_DAMAGED not in keywords:
+    if DESTROYS_DAMAGED not in keywords or "indestructible" in net.kinds[(q, kind)]["keywords"]:
         return []
     return [(net.place(f"doom:{q}:{kind}", "rule", q), Least(const(1), dealt))]
 
@@ -243,12 +244,31 @@ def add_combat(net: PetriNet) -> None:
                                                      (f"unblockedHits:{p}", const(1))],
             guards=[Guard(f"powerEot:{p}", ">=", const(1))], outputs=[(f"lifeLost:{q}", bonus)],
         ))
+    _indestructible_deaths(net)
     for t in net.transitions.values():
         # a creature dying of its damage takes the -1/-1 counters it was dealt with it
         if t.kind == "die":
             for place, _ in list(t.inputs):
                 if place.startswith("dmg:") and f"wilt:{place[4:]}" in net.places:
                     t.resets.append(f"wilt:{place[4:]}")
+
+
+def _indestructible_deaths(net: PetriNet) -> None:
+    """Lethal damage does not destroy an indestructible creature (CR 702.12b), deathtouch or not.
+    The damage dealt to it as -1/-1 counters (`wilt`) still leaves it no toughness (CR 704.5f): its
+    deaths in combat count that damage alone, and are not there when nothing deals any."""
+    for t in list(net.transitions.values()):
+        marked = next((p for p, _ in t.inputs if p.startswith("dmg:")), None)
+        if t.kind != "die" or marked is None or \
+                "indestructible" not in net.kinds[(marked.split(":", 2)[1], marked.split(":", 2)[2])]["keywords"]:
+            continue
+        del net.transitions[t.id]
+        wilt, each = f"wilt:{marked[4:]}", f"dmgEach:{marked[4:]}"
+        if wilt not in net.places:
+            continue
+        guards = [Guard(wilt, g.op, replace(g.rhs, terms=tuple(x for x in g.rhs.terms if x[1] != each)))
+                  if g.place == marked and isinstance(g.rhs, Lin) else g for g in t.guards]
+        net.add(replace(t, guards=guards, inputs=[(p, tokens(p) if p == marked else w) for p, w in t.inputs]))
 
 
 def _add_blocking_deaths(net: PetriNet, p: str, a: str, info: Mapping[str, Any]) -> None:

@@ -633,7 +633,8 @@ class CountersBuilder(ManaBuilder):
         own = next((arc for arc in t.inputs if arc[0] in {f"creatures:{side}", f"perms:{side}"}), None) \
             if counted else None
         base_inputs = [arc for arc in t.inputs if arc is not own]
-        stays = any(place == f"bf:{side}:{name}" for place, _ in t.reads)  # no {T}: its source is only read
+        copies = {f"bf:{side}:{kind}" for (q, kind), info in self.net.kinds.items() if q == side and info.get("card") == name}
+        stays = any(place in {f"bf:{side}:{name}", *copies} for place, _ in t.reads)  # no {T}: its source is only read
         twins = int(t.provenance.get("sacrificesTwin", 0))
         variants = []
         for (q, kind), info in sorted(self.net.kinds.items()):

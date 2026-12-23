@@ -229,8 +229,10 @@ class BlockAnswers(ProofTable):
         attacker = self.net.kinds.get((p, a), {})
         blockers = [self.net.kinds.get((q, b), {}) for b in names]
         power = sum(float(b.get("power", 0.0)) for b in blockers)
-        kills = power >= float(attacker.get("toughness", 1.0)) or any("deathtouch" in b.get("keywords", ()) for b in blockers)
-        survives = any(float(b.get("toughness", 1.0)) > float(attacker.get("power", 0.0)) for b in blockers) \
+        kills = "indestructible" not in attacker.get("keywords", ()) and (
+            power >= float(attacker.get("toughness", 1.0)) or any("deathtouch" in b.get("keywords", ()) for b in blockers))
+        survives = any("indestructible" in b.get("keywords", ()) for b in blockers) or \
+            any(float(b.get("toughness", 1.0)) > float(attacker.get("power", 0.0)) for b in blockers) \
             and "deathtouch" not in attacker.get("keywords", ())
         return int(kills) + int(survives)
 

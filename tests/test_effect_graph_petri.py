@@ -1015,7 +1015,7 @@ def test_an_attacking_creature_may_be_sacrificed_before_it_deals_damage() -> Non
     net = build_petri_net([OUTLET] * 10 + [BEAR] * 10, [BEAR] * 20)
     marking = initial_marking(net, active="me", step="main1")
     marking.update({"bf:me:Outlet": 1, "atk:me:Bear": 1, "creatures:me": 2, "perms:me": 2})
-    marking = net.fire(marking, "act:me:Outlet:0~Bear@atk")
+    marking = net.fire(marking, "act:me:Outlet:0+indestructible@Outlet~Bear@atk")
     assert marking.get("atk:me:Bear", 0) == 0 and marking["creatures:me"] == 1 and marking["gy:me:Bear"] == 1
 
 

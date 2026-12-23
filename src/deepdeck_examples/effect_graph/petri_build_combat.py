@@ -257,7 +257,8 @@ class CombatBuilder(AbilitiesBuilder):
             # the fight's damage is marked: lethal, the creature dies from the place it is in
             info = self.net.kinds[(q, kind)]
             mark, marked, toughness = f"fought:{q}:{kind}", f"dmg:{q}:{kind}", toughness_left(q, kind, info)
-            for zone in BATTLEFIELD_ZONES:
+            unhurt = "indestructible" in info["keywords"]  # the damage stays marked
+            for zone in () if unhurt else BATTLEFIELD_ZONES:
                 self.net.add(Transition(
                     f"fought:{q}:{kind}:dies{'' if zone == 'bf' else '@' + zone}", "die", q, info.get("card"),
                     f"{kind} dies of the fight", urgent=True,
@@ -266,8 +267,8 @@ class CombatBuilder(AbilitiesBuilder):
                     outputs=_to_graveyard(q, info)))
             self.net.add(Transition(
                 f"fought:{q}:{kind}:lives", "sweep", q, info.get("card"), f"{kind} survives the fight", urgent=True,
-                guards=[Guard(mark, ">=", const(1)), Guard(marked, "<=", Lin(toughness.const - 1, toughness.terms,
-                                                                              floor=-1e9))],
+                guards=[Guard(mark, ">=", const(1)), *([] if unhurt else [
+                    Guard(marked, "<=", Lin(toughness.const - 1, toughness.terms, floor=-1e9))])],
                 inputs=[(mark, tokens(mark))]))
 
     def _foreign_lifegain(self) -> dict[tuple[str, str], list[tuple[str, str, str]]]:
@@ -373,7 +374,7 @@ class CombatBuilder(AbilitiesBuilder):
                 definition = MADE_TOKEN if made else self.definitions.get(q, {}).get(str(info.get("card") or kind))
                 if k_side == q and kind not in UNKNOWN_KINDS and definition is not None and \
                         self.kind_accepts(definition, info, each.where) and \
-                        not (each.zone == "gy" and not made and not info.get("blank") and _indestructible(definition)):
+                        not (each.zone == "gy" and "indestructible" in info["keywords"]):
                     found.append((kind, info.get("card") == t.card and not info.get("token")))
             found += [(card, card == t.card) for card, definition in sorted(self.definitions.get(q, {}).items())
                       if not any(_is_type(definition, kind) for kind in ("Creature", "Instant", "Sorcery"))
@@ -396,6 +397,9 @@ class CombatBuilder(AbilitiesBuilder):
             if sources:
                 flag, room = approximation_arc(self.net, "EachOther")
                 t.outputs.append((flag, Least(room, Lin(-1.0, tuple(sources), floor=0.0))))
+        if each.zone == "gy" and t.side == "opponent" and self._no_regeneration(t) and \
+                any(p.startswith("shield:me:") for p in self.net.places):
+            t.outputs.append(approximation_arc(self.net, "Regeneration"))  # `taken_leave` lets it regenerate
         if each.returns:
             t.outputs.append(approximation_arc(self.net, "EachReturns"))
 
@@ -629,7 +633,8 @@ class CombatBuilder(AbilitiesBuilder):
             under = Lin(toughness.const - 1, toughness.terms, floor=-1e9)  # the amount, not lethal alone
             rest = Lin(toughness.const, (*toughness.terms, (-1.0, swept, False)), floor=-1e9)
             wheres = self._wheres(q, kind)
-            for place, suffix, leaves in wheres:
+            unhurt = "indestructible" in info["keywords"]  # the damage is marked, however much
+            for place, suffix, leaves in [] if unhurt else wheres:
                 # the amount stays for the others once the creature with the kind's damage died
                 for fate, guards in (
                         ("dies", [Guard(swept, ">=", toughness), Guard(swept, ">=", const(1e-9))]),
@@ -643,8 +648,9 @@ class CombatBuilder(AbilitiesBuilder):
             gone = Lin(0.0, tuple((-1.0, place, False) for place, suffix, _ in wheres if suffix), floor=-1e9)
             self.net.add(Transition(
                 f"swept:{q}:{kind}:marked", "sweep", q, info.get("card"), f"{kind} survives the damage", urgent=True,
-                guards=[Guard(swept, "<=", under), Guard(swept, ">=", const(1e-9)),
-                        Guard(marked, "<=", Lin(rest.const - 1, rest.terms, floor=-1e9)),
+                guards=[Guard(swept, ">=", const(1e-9)),
+                        *([] if unhurt else [Guard(swept, "<=", under),
+                                             Guard(marked, "<=", Lin(rest.const - 1, rest.terms, floor=-1e9))]),
                         Guard(f"bf:{q}:{kind}", ">=", Lin(1.0, gone.terms, floor=-1e9))],
                 inputs=[(swept, tokens(swept))], outputs=[(each, tokens(swept))]))
             self.net.add(Transition(
@@ -742,6 +748,8 @@ class CombatBuilder(AbilitiesBuilder):
             if q is None or (q, kind) not in shielded:
                 continue
             shield = f"shield:{q}:{kind}"
+            if self._no_regeneration(base):
+                continue  # "it can't be regenerated" (CR 701.15c)
             t.guards.append(Guard(shield, "<=", const(0)))
             if (base.id, q, kind) in done:
                 continue
@@ -768,6 +776,13 @@ class CombatBuilder(AbilitiesBuilder):
                     provenance={**t.provenance, "regenerated": True})
                 self.net.add(regenerated)
                 self.target_bases[regenerated.id] = base
+
+    def _no_regeneration(self, t: Transition) -> bool:
+        """Whether what the move `t` destroys can't be regenerated."""
+        from .cast_profile import _walk
+
+        rules = (self.definitions.get(str(t.side), {}).get(str(t.card)) or {}).get("rules")
+        return any(e.get("cannotRegenerate") is True for e in _walk(rules))
 
     def _regenerate(self, t: Transition, q: str, kind: str, where: str, suffix: str = "#regenerated") -> Transition:
         """`t` where a regeneration shield replaces the creature's destruction (CR 701.15b): the

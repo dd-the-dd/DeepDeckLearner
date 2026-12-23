@@ -244,10 +244,10 @@ def first_strikes(net: PetriNet, player: str, kind: str) -> list[FirstStrike]:
 
 def lethal_damage(net: PetriNet, player: str, kind: str) -> list[Guard]:
     """The guards under which a blocked attacker of `kind` dies of the damage marked on it."""
-    marked = f"dmg:{player}:{kind}"
+    marked = {f"dmg:{player}:{kind}", f"wilt:{player}:{kind}"}  # `wilt`: an indestructible one's
     return [g for t in net.transitions.values()
             if t.kind == "die" and any(net.pairs.get(place) == (player, kind) for place, _ in t.inputs)
-            for g in t.guards if g.place == marked and g.op == ">="]
+            for g in t.guards if g.place in marked and g.op == ">="]
 
 
 def _block_shape(t: Transition, effects: CombatEffects) -> str | None:
