@@ -155,7 +155,7 @@ class BlockOrder(BlockAnswers):
         it) for the declaration that left `marking`."""
         end, passes, quiet = self._combat_outcome(marking)
         over = self.terminal(end, horizon=False)
-        if over == "win":
+        if over == "win" and self.unsure_of(end) is None and (quiet or not self.unsure_answer(marking)):
             return (WON if quiet else WON_UNSURE), end, passes
         if quiet and over is None and passes and self.my_turn(end):
             return GROUPED, end, passes

@@ -41,7 +41,8 @@ DISPROOF_SOURCES = (CUT, CAPPED, EXTRAPOLATION, FILTERED, HORIZON, LOOP_CUT, REA
 `CAPPED` a relaxation out of layers, `EXTRAPOLATION` a relaxation's unsure extrapolation,
 `FILTERED` my moves filtered down to none, `HORIZON` the turn's end with a later win still possible
 in the relaxation; `REAL` a proof of the loss (a lost game, a sound inf h, no legal move, the
-turn's end with no win left in the relaxation). Every source but `REAL` sets `Node.cut`, except
+turn's end with no win left in the relaxation). A position cut for an approximation that may favour
+me counts under that approximation's place (`UNSURE`). Every source but `REAL` sets `Node.cut`, except
 `LOOP_CUT`: loop acceleration's limits (a pump learned after a disproof, a loop at its cap), counted
 once each time one taints the search, which sets `AndOrSearch._loop_cut` for the whole search."""
 APPROX = "approx"
@@ -53,6 +54,10 @@ Bit 1 + i: the proof holds the search's i-th approximation place (`AndOrSearch.a
 APPROX_BITS = 62
 """Approximation places with a bit of their own; the others share the last bit (`APPROX_OTHER`)."""
 APPROX_OTHER = "approxOther"
+UNSURE = "unsure"
+"""A node's end (`Node.terminal`): its position rests on an approximation that may favour me
+(`petri_net.unsure_places`), so it is cut. The search counts it in `AndOrSearch.disproofs` under
+the approximation's place."""
 COVERED_SHOWN = 32
 """Block declarations answered without a child that a node keeps to show (`Node.covered`)."""
 
@@ -75,7 +80,7 @@ class Node:
     children: list[tuple[tuple[Step, ...], Node]] | None = None
     h_me: float | None = None
     terminal: str | None = None
-    """"win", "loss" or "horizon" (the turn ended without a win)."""
+    """"win", "loss", "horizon" (the turn ended without a win) or `UNSURE`."""
     outcomes: list[tuple[tuple[Step, ...], Node]] | None = None
     """A chance node (a draw I do not choose): its children, one per card that may be drawn; an
     AND node over them (`mine` is False), set when it is made."""

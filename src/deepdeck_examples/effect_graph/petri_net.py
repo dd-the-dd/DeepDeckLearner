@@ -596,6 +596,15 @@ APPROX_PREFIX = "approx"
 """The places a move that approximates the rules fills (`approxCounters`, `approxTargets`,
 `mark_approximate`): a proof whose positions hold one rests on an approximation, and the
 agent counts it (`net_adversary.proof_approximations`)."""
+HARMLESS_APPROX = frozenset({"approxCounters", "approxNamedSearch"})
+"""The approximations that never favour me: an opponent's creatures kept stronger than they are, a
+search of mine that leaves them more cards than it may."""
+
+
+def unsure_places(net: PetriNet) -> list[str]:
+    """The approximation places that may favour me (all but `HARMLESS_APPROX`, so a new one counts
+    until shown harmless): no position holding one is won, so no proof rests on it."""
+    return sorted(p for p in net.places if p.startswith(APPROX_PREFIX) and p not in HARMLESS_APPROX)
 
 
 def mark_approximate(net: PetriNet, t: Transition, reason: str, note: str) -> Transition:

@@ -26,6 +26,7 @@ from .proof_tree import (
     REAL,
     SOME_BLOCKS,
     UNPROVEN,
+    UNSURE,
     Node,
 )
 from .relaxed import CAPPED_EXTRAPOLATION, INF
@@ -45,6 +46,12 @@ class ProofTable(SearchState):
     def _init(self, node: Node, horizon: bool) -> None:
         node.evaluated = True
         node.terminal = self.terminal(node.marking, horizon=horizon)
+        if node.terminal != "loss" and (unsure := self.unsure_of(node.marking)) is not None:
+            # reached through an approximation that may favour me: not a win, nor a proof of the loss
+            node.terminal = UNSURE
+            node.pn, node.dn, node.cut = INF, 0.0, True
+            self.disproofs[unsure] += 1
+            return
         if node.terminal == "win":
             node.pn, node.dn = 0.0, INF
             return

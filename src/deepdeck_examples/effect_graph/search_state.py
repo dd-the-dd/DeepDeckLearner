@@ -29,6 +29,7 @@ from .petri import (
     dead_places,
     instant_window,
     phase_place,
+    unsure_places,
 )
 from .proof_tree import APPROX, APPROX_BITS, BestWalk, BlockWalk, Node
 from .relaxed import CHOICES, HResult, Relaxation
@@ -274,6 +275,13 @@ class SearchState:
         self.approx_places = sorted(p for p in net.places if p.startswith(APPROX))
         """The net's approximation places, in a fixed order: place i is flag bit 1 + i."""
         self._approx_bits = [(p, 2 << min(i, APPROX_BITS - 1)) for i, p in enumerate(self.approx_places)]
+        self.unsure = unsure_places(net)
+        """Those that may favour me: a position holding one is never won (`ProofTable._init`)."""
+        unsure = set(self.unsure)
+        self._their_unsure = [i for i, t in enumerate(self.their_moves.choices)
+                              if any(p in unsure for p, _ in t.outputs)]
+        """The opponent's moves that fill one: answers at every AND node, whatever they touch."""
+        self._unsure_answers = [self.their_moves.choices[i] for i in self._their_unsure]
         self.memory_mb: float | None = None
         """The process's memory budget in MiB (None: `default_memory_mb()`): near it the search
         clears its caches, at it the search stops with the status "budget" (never a MemoryError)."""
@@ -466,6 +474,22 @@ class SearchState:
         if horizon and not self.my_turn(marking):
             return "horizon"
         return None
+
+    def unsure_of(self, marking: Mapping[str, float]) -> str | None:
+        """The first approximation that may favour me and that the way to `marking` rests on, or
+        None. Its token never leaves, so the end of a line shows it."""
+        return next((p for p in self.unsure if marking.get(p, 0.0) > 0), None)
+
+    def unsure_answer(self, marking: Mapping[str, float]) -> dict[str, float]:
+        """The approximation a move of the opponent's possible at `marking` rests on, as the token
+        it fills: for a win of mine the net reaches in one step (a spell with no answer it knows of
+        does not wait on the stack), while they had priority before it. Empty when they have none."""
+        if not self._unsure_answers:
+            return {}
+        for _, child in self.their_moves.moves(marking, choices=self._unsure_answers, forced=False):
+            if (place := self.unsure_of(child)) is not None:
+                return {place: 1.0}
+        return {}
 
     # -- my moves a search leaves out, and the opponent's it never does
 
