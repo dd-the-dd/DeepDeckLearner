@@ -11,7 +11,7 @@ import pytest
 
 from deepdeck_examples.effect_graph.mover import Mover
 from deepdeck_examples.effect_graph.petri import build_petri_net, initial_marking
-from deepdeck_examples.effect_graph.prune import prune
+from deepdeck_examples.effect_graph.prune import pruned
 
 GLYPH: dict[str, Any] = {"name": "Glyph", "typeLine": "Sorcery", "manaCost": "{1}{G}{W}",
                          "rules": [{"kind": "spellAbility", "source": {"kind": "self"}, "effects": []}]}
@@ -54,9 +54,8 @@ def test_a_pruned_net_pays_first_with_the_colours_its_pool_may_hold() -> None:
     grove = {"name": "Grove", "typeLine": "Basic Land — Forest", "manaCost": "", "rules": []}
     plain = {"name": "Plain", "typeLine": "Basic Land — Plains", "manaCost": "", "rules": []}
     net = build_petri_net([GLYPH] * 4 + [BEAR] * 4 + [grove] * 4 + [plain] * 4)
-    marking = initial_marking(net, active="me", step="main1", life=20)
-    marking.update({"hand:me": 1, "hand:me:Bear": 1, "bf:me:Grove": 2})  # no Plain can come
-    small = prune(net, [marking]).net
+    assert net.move("cast:me:Bear@gen:G") is not None and net.move("cast:me:Bear@gen:W") is not None
+    small = pruned(net, set(net.transitions), {"mana:me", "mana:me:G"})  # no W can come
     assert small.move("cast:me:Bear@gen:G") is not None and small.move("cast:me:Bear@gen:W") is None
     again = pickle.loads(pickle.dumps(small.transitions))
     assert again["cast:me:Bear@gen:G"].id == "cast:me:Bear@gen:G" and list(again) == list(small.transitions)
@@ -75,5 +74,5 @@ def test_a_limited_move_and_its_payments_share_one_limit() -> None:
 
 def test_the_mover_chooses_among_a_move_and_its_payments() -> None:
     net = build_petri_net([GLYPH] * 4 + [BEAR] * 4)
-    ids = {t.id for t in Mover(net, "me", relevant={"cast:me:Glyph"}, own_turn_moves=False).choices if t.kind == "cast"}
+    ids = {t.id for t in Mover(net, "me", relevant=None, own_turn_moves=False).choices if t.card == "Glyph"}
     assert ids == {t.id for t in net.moves() if t.id.startswith("cast:me:Glyph")} and len(ids) == 6

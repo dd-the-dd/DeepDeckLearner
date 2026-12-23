@@ -19,7 +19,7 @@ from typing import Any
 from .holdings import Holdings
 from .landmarks import arcs_of
 from .loop_steps import LOOP_K_MAX, LoopBudget
-from .mover import Mover, base_id, unlockers
+from .mover import Mover, unlockers
 from .petri import (
     STEPS,
     Lin,
@@ -170,8 +170,7 @@ class SearchState:
                 for c, place, _ in g.rhs.terms if c > 0}
         self.survival = {t.id for t in every
                          if t.kind in CHOICES and t.side == player and any(p in safe for p, _ in t.outputs)}
-        self.survival_only = {t.id for t in every if t.id in self.survival and t.id not in self.interaction
-                              and base_id(t) not in self.me.compiled}
+        self.survival_only = self.survival - set(self.me.compiled) - self.interaction
         """The survival moves no other reason keeps: held out while nothing threatens me."""
         self.unlockers = unlockers(net, player)
         """My moves that take one of my own permanents away to open something (`unlockers`): the
