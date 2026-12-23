@@ -1265,6 +1265,16 @@ as dying (`dying:`) until the check is over (`dying_together`). Flagged: which c
 has several copies of its source to choose from (`approxEachOther`), and the return of cards exiled together
 (`approxEachReturns`).
 
+| What takes several permanents | How it is read | Triggers |
+|---|---|---|
+| destroy, exile, return to hand each | counted, then one urgent move each | all, together |
+| damage to each, -X/-X or -1/-1 counters on each | marked, then one urgent death each | all, together |
+| deaths of one combat | one urgent death each | all, together |
+| each player (each opponent) sacrifices N creatures | owed (`edict:`), my weakest first, the opponent's choice | all; mine resolve before theirs is paid |
+| the same with another permanent, a number that varies or the rest of a choice | not read, flagged when I am one of the players (`approxSacrifice`) | none |
+| tap each | in the move | "becomes tapped" is not read |
+| another effect of the opponent's on each permanent | read on one, flagged (`approxEach`) | those of that one |
+
 #### The triggers of a cost resolve before the effect (`held_targets`, `_costs_first`)
 
 Paying for a spell or an ability (a creature sacrificed, a card discarded) may set off triggers. They go

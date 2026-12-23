@@ -35,6 +35,7 @@ from .petri_ir import (
 )
 from .petri_kinds import ANIMATED, GRANTED, _protection_choices, is_combat_keyword, register_kind
 from .petri_net import Expr, Least, Lin, Transition, const, tokens
+from .petri_unread import approximation_arc
 from .petri_zones import ENGINE_STEPS, IN_PLAY_ZONES
 
 
@@ -43,8 +44,9 @@ def _before(path: str, other: str) -> bool:
     return [int(n) for n in re.findall(r"\[(\d+)\]", path)] < [int(n) for n in re.findall(r"\[(\d+)\]", other)]
 
 
-EACH_ZONES = {"destroyPermanent": "gy", "exilePermanent": "exile", "returnToOwnersHand": "hand"}
-"""The effects that take permanents off the battlefield, and where their cards go."""
+EACH_ZONES = {"destroyPermanent": "gy", "exilePermanent": "exile", "returnToOwnersHand": "hand",
+              "tapPermanent": "tapped"}
+"""The effects the net plays on each permanent a filter accepts, and where those go (`take_each`)."""
 
 
 TARGET_EFFECTS = frozenset({"destroyPermanent", "exilePermanent", "returnToOwnersHand", "dealDamage",
@@ -481,6 +483,11 @@ class EffectsBuilder(StaticsBuilder):
                         outputs.append((place, const(1)))
                 elif resource in {"creatures", "permanents", "artifacts"} and owner != side and \
                         edge.get("effect") in TARGET_EFFECTS and not self.own_choice(side, name, index):
+                    aimed = _node_at(ability_card.get("rules"), str(edge.get("provenance", {}).get("path", "")))
+                    if side == "opponent" and isinstance(aimed, Mapping) and any(
+                            (aimed.get(key) or {}).get("kind") == "eachPermanent" for key in ("permanent", "object")):
+                        # an effect of theirs on each permanent, read on one: it does more to me
+                        outputs.append(approximation_arc(self.net, "Each"))
                     picks.append((edge, "target", resource))
                 elif resource in {"creatures", "permanents", "artifacts"} and edge.get("effect") in OWN_REMOVALS:
                     # a removal of its controller's own creature: the opponent's edge of the same
@@ -627,6 +634,7 @@ class EffectsBuilder(StaticsBuilder):
         outputs += self._library_seen(side, name, index)
         outputs += self._proliferate(side, name, index)
         outputs += self._installs(side, name, index)
+        outputs += self._each_sacrifices(side, name, index)
         return inputs, outputs, picks
 
     def _copied_spells(self, definition: Mapping[str, Any], edge: Mapping[str, Any]) -> tuple[Any, bool] | None:
@@ -829,7 +837,7 @@ class EffectsBuilder(StaticsBuilder):
             selection.get("decisionId") == self._only_mode[0] and str(condition.get("value")) not in self._only_mode[1]
 
     def _each_taken(self, side: str, name: str, path: str) -> EachTaken | None:
-        """An effect that destroys, exiles or returns to hand each permanent a filter accepts
+        """An effect that destroys, exiles, returns to hand or taps each permanent a filter accepts
         (`eachPermanent`): the sides it reaches (both, unless a player or controller is named), its
         filter, the mode of a one-mode spell it belongs to (its `selectionContains` condition), the
         zone the cards go to, whether its source is left out, and whether they come back; else None."""
@@ -852,6 +860,54 @@ class EffectsBuilder(StaticsBuilder):
         zone = EACH_ZONES[str(effect.get("kind"))]
         return EachTaken(sides, target.get("where"), mode, zone, bool(target.get("excludeSource")),
                          zone == "exile" and bool(effect.get("bind") or effect.get("until")))
+
+    def _each_sacrifices(self, side: str, name: str, index: int) -> list[tuple[str, Expr]]:
+        """"Each player (each opponent) sacrifices N creatures": what each of them owes, which they
+        pay as the move resolves (`edicts`). One the net does not read (another permanent, a number
+        that varies, the rest of a choice, a condition) is flagged when I am one of the players
+        (`approxSacrifice`); unread on the opponent alone, it does less for me than it should."""
+        from .graph import other
+        from .walker import _types_in
+
+        rules = (self.definitions.get(side, {}).get(name) or {}).get("rules") or []
+        rule = rules[index] if index < len(rules) and isinstance(rules[index], Mapping) else {}
+
+        def reached(player: Any) -> tuple[str, ...]:
+            kind = (player or {}).get("kind")
+            return ("me", "opponent") if kind == "eachPlayer" else (other(side),) if kind == "opponentsOf" else ()
+
+        found: list[tuple[Mapping[str, Any], tuple[str, ...], bool]] = []  # effect, players, read in full
+
+        def walk(effects: Any, players: Mapping[str, tuple[str, ...]], sure: bool) -> None:
+            for effect in effects if isinstance(effects, list) else [effects]:
+                if not isinstance(effect, Mapping):
+                    continue
+                kind, player = effect.get("kind"), effect.get("player") or {}
+                if kind == "sacrificePermanentsEachPlayer":
+                    found.append((effect, (other(side),) if effect.get("scope") == "opponents" else ("me", "opponent"), sure))
+                elif kind == "sacrificePermanents":
+                    whose = players.get(str(player.get("id")), ()) if player.get("kind") == "boundValue" else reached(player)
+                    if whose:
+                        found.append((effect, whose, sure))
+                elif kind == "forEachPlayer":
+                    walk(effect.get("effects"), {**players, str(effect.get("bind")): reached(effect.get("players"))}, sure)
+                else:
+                    for held in effect.values():
+                        if isinstance(held, (list, Mapping)) and kind != "installCreatedTrigger":
+                            walk(held, players, False)
+
+        walk(rule.get("effects") or [], {}, True)
+        arcs: list[tuple[str, Expr]] = []
+        for effect, players, sure in found:
+            where, count = effect.get("where"), effect.get("count") or {"kind": "integer", "value": 1}
+            read = sure and not effect.get("all") and not effect.get("objects") and count.get("kind") == "integer" and \
+                _types_in(where) == {"Creature"} and all(self.edict_filters.get(q, where) == where for q in players)
+            if read:
+                self.edict_filters.update(dict.fromkeys(players, where))
+                arcs += [(self.net.place(f"edict:{q}", "rule", q), const(_number(count.get("value")))) for q in players]
+            elif "me" in players:
+                arcs.append(approximation_arc(self.net, "Sacrifice"))
+        return arcs
 
     def _installs(self, side: str, name: str, index: int) -> list[tuple[str, Expr]]:
         """The triggers an ability creates until end of turn ("whenever a creature dies this turn,

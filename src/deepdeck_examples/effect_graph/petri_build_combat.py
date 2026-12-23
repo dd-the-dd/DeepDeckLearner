@@ -337,11 +337,11 @@ class CombatBuilder(AbilitiesBuilder):
 
     def take_each(self) -> None:
         """"Destroy each permanent a filter accepts" (CR 701.7), or exile it, or return it to its
-        owner's hand (`each_destroys`): every creature of each kind the filter accepts and every
+        owner's hand, or tap it (`each_destroys`): every creature of each kind the filter accepts and every
         copy of each other permanent card it accepts, on each side it reaches. The move counts
         those there (`taken:zone:side:kind`); each then leaves by an urgent move of its own
         (`taken_leave`), before anything else happens, so each sets off its triggers as any other
-        permanent that leaves does. A one-mode spell (at most one mode chosen) with such an effect
+        permanent that leaves does. Those tapped change place with the move. A one-mode spell (at most one mode chosen) with such an effect
         in more than one mode: one move per mode."""
         for t in list(self.net.transitions.values()):
             pending = [p for p, _ in t.outputs if p in self.each_destroys]
@@ -385,6 +385,11 @@ class CombatBuilder(AbilitiesBuilder):
                 there = tuple((1.0, f"{zone}:{q}:{name}", False) for zone in zones if f"{zone}:{q}:{name}" in self.net.places)
                 stays = each.other and source and q == t.side
                 sources += there if stays else ()
+                if each.zone == "tapped":
+                    tapped = self.net.place(f"tapped:{q}:{name}", "card", q)
+                    t.transfers += [(p, tapped) for z in ("bf", "new") if not stays
+                                    and (p := f"{z}:{q}:{name}") in self.net.places]
+                    continue
                 t.outputs.append((self.net.place(f"taken:{each.zone}:{q}:{name}", "rule", q),
                                   Lin(-1.0 if stays else 0.0, there, floor=0.0)))
                 self.each_taken.add((each.zone, q, name))
