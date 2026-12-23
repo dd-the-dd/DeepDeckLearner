@@ -140,6 +140,18 @@ def test_the_power_of_the_sacrificed_creature_is_the_one_it_had() -> None:
     assert done["lifeLost:opponent"] == 5 and not any(v and p.startswith("paid:") for p, v in done.items())
 
 
+def test_the_card_milled_as_a_cost_is_in_the_graveyard_before_the_effect() -> None:
+    altar = {**ALTAR, "rules": [{**ALTAR["rules"][0], "costs": [{"kind": "millCards", "count": ONE}, SACRIFICE]}]}
+    net = build_petri_net([DRAINER] * 5 + [altar] * 5 + [MOURNER] * 5, [BEAR] * 5)
+    marking = _marking(net, **{"bf:me:Altar": 1, "bf:me:Mourner": 1, "perms:me": 3, "lib:me": 4, "lib:me:Altar": 4, "top:me:1:Altar": 1, "known:me": 1})
+    act = next(t for t in net.enabled_transitions(marking) if t.kind == "activate" and t.card == "Altar")
+    assert act.id.endswith("~cast")
+    waiting = net.settle(net.fire(marking, act))
+    assert waiting["lib:me"] == 3 and waiting["gy:me:Altar"] == 1 and waiting["gy:me"] == 2  # with the creature
+    declined = net.settle(net.fire(waiting, "trigger:me:Mourner:0@Drainer:declined"))
+    assert net.resolve_held(declined)["gy:me"] == 2
+
+
 def test_a_cost_that_sets_off_nothing_makes_no_waiting_state() -> None:
     net = build_petri_net([RAZE] * 5 + [ALTAR] * 5 + [DRAINER] * 10, [BEAR] * 20)
     assert not net.resolvers and not net.cost_held and not net.cost_asks

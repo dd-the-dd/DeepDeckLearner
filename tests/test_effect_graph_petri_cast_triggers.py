@@ -86,6 +86,22 @@ def test_a_spell_that_sets_off_prowess_waits_for_an_answer() -> None:
     assert not waiting.get("toughEot:me:Monk") and after["toughEot:me:Monk"] == after["boostEot:me:Monk"] == 1
 
 
+FURY = sorcery("Fury", {"kind": "grantKeyword", "keyword": "doubleStrike", "duration": {"kind": "untilEndOfCurrentTurn"},
+                        "object": {"kind": "chosenTarget", "id": "target"}})
+FURY["rules"][0]["declaration"] = {"kind": "castingDeclaration", "decisions": [
+    {"kind": "chooseTargets", "id": "target", "minimum": 1, "maximum": 1, "candidates": {"kind": "permanents", "where": CREATURE}}]}
+
+
+def test_the_creature_a_spell_changes_gets_its_own_prowess() -> None:
+    net = build_petri_net([MONK] * 5 + [FURY] * 5, [GRUB] * 5)
+    marking = initial_marking(net, active="me", step="main1")
+    marking.update({"bf:me:Monk": 1, "creatures:me": 1, "perms:me": 1, "hand:me": 1, "hand:me:Fury": 1, "mana:me": 1, "mana:me:B": 1})
+    cast = next(t for t in net.enabled_transitions(marking) if t.kind == "cast" and t.provenance.get("grant") == "doubleStrike")
+    after = net.resolve_held(net.settle(net.fire(marking, cast)))
+    assert after["bf:me:Monk+doubleStrike"] == 1
+    assert after.get("boostEot:me:Monk", 0) + after.get("boostEot:me:Monk+doubleStrike", 0) == 1
+
+
 def test_a_cast_of_the_opponent_whose_trigger_reads_what_it_destroys_is_approximate() -> None:
     net = build_petri_net([GRUB] * 10, [TALLY] * 5 + [DOOM] * 5 + [STUDY] * 5)
     marked = {t.card for t in net.transitions.values() if t.kind == "cast" and t.side == "opponent"

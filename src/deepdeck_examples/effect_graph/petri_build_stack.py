@@ -378,7 +378,7 @@ class StackBuilder(CombatBuilder):
         for card in cards:
             want += [(f"gy:{side}", const(1)), (f"gy:{side}:{card}", const(1)), (f"discarded:{side}", const(1))]
         ready = {p.split(":", 1)[1] for p, _ in base.inputs if p.startswith("bf:")}
-        want += self._life_paid(base) + [(p, w) for p, w in base.outputs if p.startswith("tapped:") and p.split(":", 1)[1] in ready]
+        want += self._life_paid(base) + self._milled_paid(base) + [(p, w) for p, w in base.outputs if p.startswith("tapped:") and p.split(":", 1)[1] in ready]
         fed = self._cast_triggers(variants[0])
         if fed:
             want += [*fed, (f"storm:{side}", const(1))]
@@ -413,11 +413,23 @@ class StackBuilder(CombatBuilder):
         n = sum(isinstance(c, Mapping) and c.get("kind") == "payLife" for c in rules[index].get("costs") or [])
         return [arc for arc in t.outputs if arc[0] == f"lifeLost:{side}"][:n]
 
+    def _milled_paid(self, t: Transition) -> list[tuple[str, Expr]]:
+        """The cards an activation mills as a cost: they are in the graveyard as it is paid. The arcs
+        keep the very amount taken from the library, by which `known_library_order` knows a mill."""
+        side, index = str(t.side), t.provenance.get("ability")
+        rules = (self.definitions.get(side, {}).get(str(t.card)) or {}).get("rules") or []
+        if t.kind != "activate" or t.provenance.get("grantedTo") or not isinstance(index, int) or index >= len(rules):
+            return []
+        n = sum(isinstance(c, Mapping) and c.get("kind") == "millCards" for c in rules[index].get("costs") or [])
+        taken = [w for p, w in t.inputs if p == f"lib:{side}"][:n]
+        return [(place, w) for w in taken for place in (f"libOut:{side}", f"gy:{side}") if (place, w) in t.outputs]
+
     def _costs_first(self) -> None:
         """A move of mine with no creature target whose cost or cast may set off a trigger (`_cost_sets_off`)
         waits on the stack as a targeted one does (`held_targets`): `~cast` pays, the triggers of
         the cost resolve, then `~resolve` does the rest. Its other choices (a card in a graveyard)
-        are taken as it is cast."""
+        are taken as it is cast. So is a creature of mine it changes (a keyword it gains): it is still
+        there as the move resolves, so what the effect counts then counts it too (its prowess)."""
         lock = "stack:me"
         for t in list(self.net.transitions.values()):
             if self._held_mark(t) is None and self._cost_sets_off(t):
@@ -427,11 +439,15 @@ class StackBuilder(CombatBuilder):
                     continue
                 mark = f"held:me:{t.id}"
                 paid, [effect] = self._costs_paid(mark, t, [t])
-                takes = _effect_takes(t)
+                milled = [(f"lib:{t.side}", w) for _, w in self._milled_paid(t)]  # a cost: taken as it is paid
+                takes = [arc for arc in _effect_takes(t) if arc not in milled]
+                held = {p: Lin(w.constant() or 0.0, ((1.0, p, False),)) for p, w in t.inputs
+                        if (p, w) not in takes and "grant" in t.provenance and p.split(":", 1)[0] in IN_PLAY_ZONES
+                        and p.split(":", 2)[2:] == [str(t.provenance.get("kind"))]}
                 del self.net.transitions[t.id]
                 mark = self._waits_as(mark, [Transition(
                     f"{t.id}~resolve", "resolve", t.side, t.card, f"{t.label} (resolves)",
-                    inputs=[(mark, const(1)), (lock, const(1)), *takes], outputs=effect.outputs, transfers=effect.transfers,
+                    inputs=[(mark, const(1)), (lock, const(1)), *takes], outputs=_bind_arcs(effect.outputs, held), transfers=effect.transfers,
                     resets=effect.resets, provenance={**t.provenance, "held": mark})], t)
                 self.net.add(replace(
                     t, id=f"{t.id}~cast", label=f"{t.label} (on the stack)", outputs=[(mark, const(1)), (lock, const(1)), *paid],
