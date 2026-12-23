@@ -67,6 +67,11 @@ COMBAT_SCRATCH = ("owedA", "owedB", "owedH", "help", "helped", "helpTough", "fir
 """The combat bookkeeping places of an attacking player, dropped at the end of combat."""
 
 
+COMBAT_ZONES = frozenset({"atk", "struck", "done", "blocking", "pair"})
+"""Where a creature in combat is. The pass that ends the combat empties them (`combat_pass_arcs`), so
+in a main phase no creature is in one (CR 511.3)."""
+
+
 def _other(side: str) -> str:
     return "opponent" if side == "me" else "me"
 
