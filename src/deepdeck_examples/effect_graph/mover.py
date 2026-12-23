@@ -535,10 +535,12 @@ class Mover:
         resolving, so only: another attacker (declared before a trigger of the attack resolves), a
         move that takes the draw's place (a dredge of mine), and, with `DEEPDECK_HOLD_PRIORITY`,
         a move at instant speed (`instants`) while every draw that waits was asked by a trigger
-        still on the stack (`drawWaits:`, `NetBuilder._draws_on_the_stack`)."""
+        still on the stack (`drawWaits:`, `NetBuilder._draws_on_the_stack`). So may the sacrifice of
+        an evoked creature: it triggers with the creature's draw, and I order the two (CR 603.3b)."""
         if t.kind == "attack" or any(p.startswith("drawReq:") for p, _ in t.inputs):
             return True
-        return any(u.id == t.id for u in self.instants) and all(
+        evoked = t.kind == "trigger" and t.provenance.get("path") == "evoke"
+        return (evoked or any(u.id == t.id for u in self.instants)) and all(
             marking.get(f"drawWaits:{q}", 0.0) >= marking.get(f"drawReq:{q}", 0.0) for q in self.net.players)
 
     def draws_waiting(self, marking: Mapping[str, float]) -> list[Transition]:

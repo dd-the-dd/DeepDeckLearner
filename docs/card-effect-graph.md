@@ -1270,8 +1270,9 @@ With `DEEPDECK_HOLD_PRIORITY` on, I may first make a move at instant speed, but 
 that waits was asked by a trigger still on the stack. The net counts those draws in `drawWaits:<player>`: a
 trigger it resolves by itself whose whole effect is the draw, an enter trigger included, although its
 arcs are part of the move that brings the permanent in (`_stack_draws`). A draw asked by a spell, an
-ability, a trigger with another effect or the draw step lets nothing in between. The rule is written once
-(`Mover.legal`, `Mover.beside_a_draw`), for the proof search, its loop steps and the subgoal planner.
+ability, a trigger with another effect or the draw step lets nothing in between. The sacrifice of
+an evoked creature may come before such a draw too: they trigger together, and I order them. The rule
+is written once (`Mover.legal`, `Mover.beside_a_draw`), for the proof search, its loop steps and the subgoal planner.
 
 A request that waits (cards to draw, to discard, a choice owed) with nothing in the net able to serve
 it is a gap of the net: the rules always go on. The search never takes it for a proof of the loss. It
