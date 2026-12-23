@@ -1092,14 +1092,20 @@ class ZonesBuilder(TargetsBuilder):
         sacrificed, exiled or bounced) leaves its controller's artifact count too, as it entered
         it (`enter_arcs`); a land that is a creature (`_animation`) its land count. Run once every
         move that takes a creature away is built."""
+        counts: dict[tuple[str, str], list[str]] = {}
+        for (side, kind), info in self.net.kinds.items():
+            definition = self.definitions.get(side, {}).get(str(info.get("card") or kind)) or {}
+            also = [count for card_type, count in (("Artifact", f"artifacts:{side}"), ("Land", f"lands:{side}"))
+                    if _is_type(definition, card_type)]
+            if also:
+                counts[(side, kind)] = also
+        if not counts:
+            return  # no creature is an artifact or a land
         for t in self.net.transitions.values():
             for side, kind, _ in self._leaving(t):
-                info = self.net.kinds.get((side, kind))
-                definition = self.definitions.get(side, {}).get(str((info or {}).get("card") or kind)) or {}
-                for card_type, count in (("Artifact", f"artifacts:{side}"), ("Land", f"lands:{side}")):
-                    if info is None or not _is_type(definition, card_type) or any(p == count for p, _ in t.inputs):
-                        continue
-                    t.inputs.append((count, Least(const(1), tokens(count))))
+                for count in counts.get((side, kind), ()):
+                    if not any(p == count for p, _ in t.inputs):
+                        t.inputs.append((count, Least(const(1), tokens(count))))
 
     def owners_zones(self, *, deaths: bool = False) -> None:
         """A creature its controller does not own (a `stolen` kind) leaves the battlefield for its
@@ -1132,13 +1138,14 @@ class ZonesBuilder(TargetsBuilder):
         player's `leftThisTurn` (read by "if a permanent you controlled left the battlefield this
         turn", reset at the turn's start). Run once every move that takes a permanent away is built."""
         for t in self.net.transitions.values():
-            for side, kind, zone in self._leaving(t):
+            leaving = self._leaving(t)
+            for side, kind, zone in leaving:
                 info = self.net.kinds.get((side, kind))
                 card = str((info or {}).get("card") or kind)
                 if zone == "gy" and (info is not None or _is_type(self.definitions.get(side, {}).get(card, {}), "Creature")):
                     # a creature of the player's died: "if a creature died this turn" (morbid)
                     t.outputs.append((f"creaturesDied:{side}", const(1)))
-            for side in {side for side, _, _ in self._leaving(t)}:
+            for side in {side for side, _, _ in leaving}:
                 taken = [w for p, w in t.inputs if p == f"perms:{side}"]
                 given = sum(w.constant() or 1.0 for p, w in t.outputs if p == f"perms:{side}")
                 # one input of the count and none back: as many as it takes (a sweep's included)

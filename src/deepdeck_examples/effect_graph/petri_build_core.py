@@ -243,6 +243,10 @@ def _paid_x(definition: Mapping[str, Any]) -> bool:
                for rule in definition.get("rules") or [])
 
 
+_FROM_PLAY = ("perms:", *(f"{zone}:" for zone in BATTLEFIELD_ZONES))
+"""A move that takes a permanent off the battlefield takes from one of these places (`_leaving`)."""
+
+
 class BuilderCore:
     """What the builder reads from the decks, and the helpers every rule family uses."""
 
@@ -1105,7 +1109,9 @@ class BuilderCore:
 
     def _leaving(self, t: Transition) -> list[tuple[str, str, str]]:
         """(side, kind or card, destination zone) of each permanent `t` takes off the battlefield."""
-        out = []
+        out: list[tuple[str, str, str]] = []
+        if not any(p.startswith(_FROM_PLAY) for p, _ in t.inputs):
+            return out  # it takes nothing off the battlefield (most moves)
         for side in self.net.players:
             taken = sum(w.constant() or 1.0 for p, w in t.inputs if p == f"perms:{side}")
             given = sum(w.constant() or 1.0 for p, w in t.outputs if p == f"perms:{side}")
