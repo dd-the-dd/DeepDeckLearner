@@ -19,6 +19,7 @@ from .petri_kinds import (
     UNKNOWN_TOKEN,
     _keyword_kind,
     _land_aura_kind,
+    counters_in,
     lineage,
     same_kind,
     toughness_left,
@@ -72,7 +73,8 @@ def _stolen_aura_kind(net: PetriNet, sides: Mapping[str, Mapping[str, Any]], sid
         return None
     info = net.kinds[(owner_side, kind)]
     return same_kind(net, side, info.get("card"), token=bool(info.get("token")), stolen=True,
-                     keywords=info["keywords"], power=info["power"], toughness=info["toughness"])
+                     keywords=info["keywords"], power=info["power"], toughness=info["toughness"],
+                     counted=counters_in(net, owner_side, kind))
 
 
 def marking_from_decision(net: PetriNet, decision: Mapping[str, Any], *,

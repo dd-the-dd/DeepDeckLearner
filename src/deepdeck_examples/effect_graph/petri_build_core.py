@@ -40,6 +40,7 @@ from .petri_ir import (
 from .petri_kinds import (
     MADE_TOKEN,
     UNKNOWN_KINDS,
+    counters_in,
     derive_kind,
     in_play_places,
     lineage,
@@ -862,7 +863,8 @@ class BuilderCore:
         equal stolen kind already made (the same card, keywords and body), else `stolen:{kind}`."""
         info = self.net.kinds[(owner, kind)]
         equal = same_kind(self.net, side, info.get("card"), token=bool(info.get("token")), stolen=True,
-                          keywords=info["keywords"], power=info["power"], toughness=info["toughness"])
+                          keywords=info["keywords"], power=info["power"], toughness=info["toughness"],
+                          counted=counters_in(self.net, owner, kind))
         if equal is not None:
             return equal
         # its lineage is its kind's, stolen: a stolen derived creature is read as derived from the
@@ -873,6 +875,9 @@ class BuilderCore:
         self.net.kinds[(side, name)].update(token=bool(info.get("token")), cardCopy=info.get("cardCopy", False))
         if parents:
             self.net.kinds[(side, name)]["parents"] = parents
+        if info.get("counted"):  # it keeps its counters: they decide whether it returns (undying)
+            self.net.kinds[(side, name)].update(
+                counted=info["counted"], uncounted=self.stolen_kind(side, owner, str(info["uncounted"])))
         if info.get("blank"):
             # a creature that lost its abilities until end of turn stays so under my control: a
             # blank kind, its base the stolen base (`_blank_kind` names a blanked stolen one alike)
@@ -1101,8 +1106,9 @@ class BuilderCore:
                     if zone not in BATTLEFIELD_ZONES or owner != side or not held or (w.constant() or 0) <= 0:
                         continue
                     card = (self.net.kinds.get((side, held)) or {}).get("card") or held
-                    gone = next((z for z in ("hand", "gy", "lib") if any(o == f"{z}:{side}:{card}" for o, _ in t.outputs)),
-                                None)
+                    whose = _other(side) if held.startswith("stolen:") else side  # its owner's (`owners_zones`)
+                    gone = next((z for z in ("hand", "gy", "lib") if any(
+                        o in {f"{z}:{side}:{card}", f"{z}:{whose}:{card}"} for o, _ in t.outputs)), None)
                     if gone is not None:
                         out.append((side, held, gone))
                 continue

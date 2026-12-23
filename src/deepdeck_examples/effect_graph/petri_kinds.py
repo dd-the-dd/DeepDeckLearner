@@ -149,18 +149,27 @@ def in_play_places(net: PetriNet, side: str, kind: str) -> list[str]:
 
 
 def same_kind(net: PetriNet, side: str, card: Any, *, token: bool, stolen: bool, keywords: Iterable[str],
-              power: float, toughness: float, pumped: bool = False) -> str | None:
+              power: float, toughness: float, pumped: bool = False, counted: int = 0) -> str | None:
     """A kind of `side` that is this node of the kind lattice: the same card, token or not,
-    stolen or not, the same keywords, power and toughness (reached another way), pumped until end
-    of turn or not (`pumped_kind`: a body that is its base kind's again in cleanup is no lasting
+    stolen or not, the same keywords, power and toughness (reached another way), the same counters
+    in its body (`counters_in`: they decide whether it returns), pumped until end of turn or not (`pumped_kind`: a body that is its base kind's again in cleanup is no lasting
     one's, an Aura's)."""
     key = (card, token, stolen, frozenset(keywords), float(power), float(max(1.0, toughness)), pumped)
     for (q, other), info in net.kinds.items():
         if q == side and not info.get("blank") and \
                 (info.get("card"), bool(info.get("token")), other.startswith("stolen:"),
-                 info["keywords"], info["power"], info["toughness"], bool(info.get("pumped"))) == key:
+                 info["keywords"], info["power"], info["toughness"], bool(info.get("pumped"))) == key and \
+                counters_in(net, side, other) == counted:
             return other
     return None
+
+
+def counters_in(net: PetriNet, side: str, kind: str) -> int:
+    """The counters in a kind's body (`counted_kind`: +1/+1, below 0 the -1/-1 ones), its own or
+    those of the kind it was derived from: a creature that returned by undying, then gained a
+    keyword, still has its counter."""
+    info = net.kinds.get((side, kind)) or {}
+    return next((int(n) for k in lineage(kind, info) if (n := (net.kinds.get((side, k)) or {}).get("counted"))), 0)
 
 
 def derive_kind(net: PetriNet, side: str, kind: str, added: Iterable[str], *, power: float, toughness: float) -> str:
@@ -174,7 +183,8 @@ def derive_kind(net: PetriNet, side: str, kind: str, added: Iterable[str], *, po
     parents = lineage(kind, info)
     root = parents[-1]
     other = same_kind(net, side, info.get("card"), token=bool(info.get("token")), stolen=kind.startswith("stolen:"),
-                      keywords=keywords, power=power, toughness=toughness, pumped=bool(info.get("pumped")))
+                      keywords=keywords, power=power, toughness=toughness, pumped=bool(info.get("pumped")),
+                      counted=counters_in(net, side, kind))
     if other is not None and other != kind:
         other_info = net.kinds[(side, other)]
         if other_info.get("parents"):

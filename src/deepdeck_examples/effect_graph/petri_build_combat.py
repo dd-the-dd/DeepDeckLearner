@@ -13,13 +13,14 @@ from typing import Any
 
 from .petri_build_abilities import AbilitiesBuilder
 from .petri_combat import _dies, _gains_life, _strike_steps, _to_graveyard
-from .petri_ir import _is_type, _kind_matches, _number, _x_entering
+from .petri_ir import _is_type, _keyword_abilities, _kind_matches, _number, _x_entering
 from .petri_kinds import (
     LIFE_ON_DAMAGE,
     MADE_TOKEN,
     UNKNOWN_KINDS,
     _lasting,
     _present,
+    counters_in,
     in_play_places,
     lineage,
     power_of,
@@ -27,7 +28,15 @@ from .petri_kinds import (
     toughness_of,
 )
 from .petri_net import BIG_GUARD, Expr, Guard, Least, Lin, Transition, carried_const, const, tokens
-from .petri_zones import BATTLEFIELD_ZONES, COMBAT_SCRATCH, IDLE_ZONES, phase_place, sorcery_window
+from .petri_unread import approximation_arc
+from .petri_zones import (
+    BATTLEFIELD_ZONES,
+    COMBAT_SCRATCH,
+    IDLE_ZONES,
+    _other,
+    phase_place,
+    sorcery_window,
+)
 
 
 def _fight(definition: Mapping[str, Any]) -> dict[str, Any] | None:
@@ -320,7 +329,9 @@ class CombatBuilder(AbilitiesBuilder):
         """"Destroy each permanent a filter accepts" (CR 701.7): every creature of each kind the
         filter accepts (keywords as granted) and every copy of each other permanent card it accepts,
         on each side it reaches, goes to its owner's graveyard at once (a token ceases to exist),
-        the counts falling with them; a destroyed Aura keeps its links (`auras_leave`). A one-mode spell (at most
+        the counts falling with them. The triggers they set off are not built: when one of the
+        opponent's would come back (undying, persist), the move is flagged
+        (`approxReturnsAfterDestroyEach`). A destroyed Aura keeps its links (`auras_leave`). A one-mode spell (at most
         one mode chosen) with such a destroy in more than one mode: one move per mode."""
         for t in list(self.net.transitions.values()):
             pending = [p for p, _ in t.outputs if p in self.each_destroys]
@@ -343,6 +354,7 @@ class CombatBuilder(AbilitiesBuilder):
         for q in sides:
             gone: dict[str, list[str]] = defaultdict(list)  # count place -> the places that leave
             cards: set[str] = set()
+            back: list[str] = []  # where the opponent's creatures that would come back are
             for (k_side, kind), info in sorted(self.net.kinds.items()):
                 # a token a card makes with no kind of its own (`token:card:i`) is a creature token,
                 # not its maker
@@ -351,6 +363,11 @@ class CombatBuilder(AbilitiesBuilder):
                 if k_side != q or kind in UNKNOWN_KINDS or definition is None or \
                         not self.kind_accepts(definition, info, where):
                     continue
+                owner = _other(q) if kind.startswith("stolen:") else q
+                held = counters_in(self.net, q, kind)
+                returns = owner == "opponent" and any(
+                    a.get("kind") == "undying" and held <= 0 or a.get("kind") == "persist" and held >= 0
+                    for a in _keyword_abilities(definition))
                 for zone in BATTLEFIELD_ZONES:
                     place = f"{zone}:{q}:{kind}"
                     if place not in self.net.places:
@@ -359,8 +376,9 @@ class CombatBuilder(AbilitiesBuilder):
                     if made or info.get("token") or not info.get("cardCopy"):
                         t.resets.append(place)
                     else:
-                        gone["gy"].append(place)
-                        t.transfers.append((place, f"gy:{q}:{info['card']}"))
+                        gone["gy" if owner == q else "gyOwner"].append(place)
+                        t.transfers.append((place, self.net.place(f"gy:{owner}:{info['card']}", "card", owner)))
+                        back += [place] if returns else []
                 t.resets.append(f"dmg:{q}:{kind}")
                 if not made:
                     cards.add(str(info.get("card")))
@@ -385,6 +403,11 @@ class CombatBuilder(AbilitiesBuilder):
                                                    if key in {"creatures", "lands", "artifacts"}]
             if "gy" in counts:
                 t.outputs.append((f"gy:{q}", counts["gy"]))
+            if "gyOwner" in counts:  # borrowed ones, to their owner's (CR 400.3)
+                t.outputs.append((f"gy:{_other(q)}", counts["gyOwner"]))
+            if back:
+                flag, room = approximation_arc(self.net, "ReturnsAfterDestroyEach")
+                t.outputs.append((flag, Least(room, Lin(0.0, tuple((1.0, p, False) for p in back)))))
 
     def _same_object_moved(self, a: tuple[str, str], b: tuple[str, str]) -> bool:
         """Whether a creature leaving kind `a` for kind `b` is the same object changing kind: a
