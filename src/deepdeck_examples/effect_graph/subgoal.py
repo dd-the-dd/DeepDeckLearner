@@ -832,7 +832,14 @@ class SubgoalPlanner:
         `estimated.<primitive>` (subgoals read where the bound abstains), `reached.after_combat`,
         `unreachable`, `unranked`, `nodes`, `generated`, `lost` (moves that cost me the game), `reached`,
         `rejected`, `hopeless` (rejected at once: not even the relaxed game wins there), `proven`, `judgeNodes`, `ms`,
-        `stopped` (`plan`'s `stop` said so) and why it did not start (`skipped.<reason>`)."""
+        `stopped` (`plan`'s `stop` said so) and why it did not start (`skipped.<reason>`).
+        Why a position was rejected: `judged.<status>` (the judge's searches that proved nothing;
+        `unverified`: a proof its verification refused) and, one per attack taken by cases, the block that held:
+        `heldBlock.<refuted | unproven | budget>`, `heldBlock.again` (it had held before in this
+        `plan`), `heldBlock.after` (the blocks looked at before it)."""
+        self._held: dict[tuple[str, ...], None] = {}
+        """The blocks that held against an attack of this `plan`, looked at first on the next ones:
+        an order only, each is judged again."""
 
     def ban(self, transitions: set[str]) -> None:
         """Leave out the moves the Engine refused."""
@@ -861,6 +868,7 @@ class SubgoalPlanner:
         judge as it searches; the planner gives up once it says so."""
         started = time.perf_counter()
         self.counts = Counter()
+        self._held = {}
         self.reacher.expanded = self.reacher.generated = self.reacher.lost = 0
         deadline = started + max_seconds
         root = self.judge.net.settle(marking)
@@ -967,6 +975,8 @@ class SubgoalPlanner:
         self.counts["judgeNodes"] += result.nodes
         self.counts["hopeless"] += nodes > 0 and not resume and result.nodes == 0 and result.root is not None and result.root.disproven
         if result.status != PROVEN or result.verified is not True or result.root is None:
+            if nodes > 0:
+                self.counts[f"judged.{'unverified' if result.status == PROVEN else result.status}"] += 1
             return None
         return result if self.judge.sound(result.root) else None
 
@@ -1023,11 +1033,10 @@ class SubgoalPlanner:
             return False
         their_plan = frozenset(judge.h(root.marking, theirs=True).plan)
         memory = {"budget": judge.memory_mb or default_memory_mb(), "cleared": False, "next": MEMORY_EVERY}
-        held: list[tuple[str, ...]] = []  # the blocks that held against an attack before: looked at first
         for attack in self._attacks(root, their_plan):
             named = [(tuple(s.transition for s in steps), child) for steps, child in attack.children or []]
-            named.sort(key=lambda item: item[0] not in held)
-            for name, child in named:
+            named.sort(key=lambda item: item[0] not in self._held)
+            for looked, (name, child) in enumerate(named):
                 if not child.proven:
                     self.counts["judgeNodes"] += judge._run(child, their_plan, True, 0, JUDGE_NODES, deadline, memory)
                 if judge.memory_stopped or time.perf_counter() >= deadline:
@@ -1035,7 +1044,11 @@ class SubgoalPlanner:
                 if not child.proven:
                     self._after_blocks(child, their_plan, deadline, memory)
                 if not child.proven:
-                    held.append(name)
+                    why = "budget" if not child.disproven else "unproven" if child.cut else "refuted"
+                    self.counts[f"heldBlock.{why}"] += 1
+                    self.counts["heldBlock.again"] += name in self._held
+                    self.counts["heldBlock.after"] += looked
+                    self._held[name] = None
                     break
             if root.proven:
                 self.counts["byCases"] += 1

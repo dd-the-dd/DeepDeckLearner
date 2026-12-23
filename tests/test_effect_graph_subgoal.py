@@ -809,6 +809,25 @@ def test_an_attack_with_a_block_that_holds_is_no_proof_by_cases() -> None:
         assert planner._by_cases(combat, float("inf")) is wins
 
 
+def test_a_block_that_held_is_looked_at_first_against_the_next_plan() -> None:
+    net, marking = siege()
+    planner = SubgoalPlanner(AndOrSearch(net, "me"))
+    lost = net.settle(net.fire({**marking, "startLife:opponent": 6.0}, "pass:me:main1"))
+    counts = planner.counts
+    assert not planner._by_cases(lost, float("inf"))
+    attacks = sum(counts[f"heldBlock.{why}"] for why in ("refuted", "unproven", "budget"))
+    assert planner._held and attacks >= 1
+    again = counts["heldBlock.again"]
+    # the same position again, as another plan would reach it: every attack meets a block that held
+    assert not planner._by_cases(lost, float("inf"))
+    assert counts["heldBlock.again"] - again == attacks
+    # an order only: a position that wins is still proven, and the next `plan` starts with none
+    won = net.settle(net.fire(marking, "pass:me:main1"))
+    assert planner._by_cases(won, float("inf"))
+    planner._held[("an older block",)] = None
+    assert planner.plan(marking, max_seconds=60) is not None and ("an older block",) not in planner._held
+
+
 def test_a_move_before_combat_that_makes_the_finish_possible_is_found() -> None:
     # the ability needs a token that only a move of the first main phase makes
     net, marking = smite()
