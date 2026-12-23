@@ -23,8 +23,9 @@ from .petri_kinds import (
     same_kind,
     toughness_left,
 )
-from .petri_net import PetriNet
+from .petri_net import APPROX_PREFIX, PetriNet
 from .petri_turn import _set_phase
+from .petri_ward import ward_marks
 from .petri_zones import (
     BATTLEFIELD_ZONES,
     COLORS,
@@ -425,6 +426,11 @@ def marking_from_decision(net: PetriNet, decision: Mapping[str, Any], *,
         step = "firstStrikeDamage"
     _set_phase(marking, net.players, active, step)
     _combat_progress(net, marking, combat, placed, step)
+    # a shield that prevents damage of mine (CR 615), on the source it was made against
+    for modifier in observation.get("ruleModifiers") or []:
+        if isinstance(modifier, Mapping) and modifier.get("kind") == "damagePreventionShield" and \
+                (mark := ward_marks(net, modifier, placed, me_id)) is not None:
+            marking[mark] = 1.0 if mark.startswith(APPROX_PREFIX) else marking.get(mark, 0.0) + 1
     # a regeneration shield on a creature (CR 701.15a): on its kind, when the net reads shields
     for modifier in observation.get("ruleModifiers") or []:
         if isinstance(modifier, Mapping) and modifier.get("kind") == "regenerationShield" and \

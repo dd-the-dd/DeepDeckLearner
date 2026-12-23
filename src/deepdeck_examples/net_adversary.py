@@ -959,6 +959,9 @@ class AdversarialPlannerAgent(NetPlannerAgent):
                         divergences = early
             if _step(candidate.marking) != step:
                 divergences = [Divergence("step", 0.0, 1.0), *divergences]
+            if andor.asked(candidate.marking) or _wards(candidate.marking) != _wards(marking):
+                # a price they ask me, or the source whose damage they prevent: the view shows neither
+                divergences = [Divergence("ward", 0.0, 1.0), *divergences]
             if divergences and all(favourable(d) for d in divergences) and \
                     not _unexplained(net, _unseen_changes(net, _after(chain, current)), line.get("played", ())) and \
                     not _unplayed(net, _after(chain, current), line.get("played", ())):
@@ -1858,6 +1861,7 @@ class AdversarialPlannerAgent(NetPlannerAgent):
             super()._planned_sacrifice(decision) or self._planned_copy(decision) or \
             self._planned_colour(decision) or self._planned_trigger_target(decision) or \
             self._planned_trigger_player(decision) or self._planned_dredge(decision) or \
+            self._planned_offer(decision) or \
             self._planned_riot(decision) or \
             self._planned_return(decision) or self._planned_payment(decision) or \
             self._planned_discards(decision) or \
@@ -1985,6 +1989,30 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         return self._aimed_choice(decision, options[0], "planned.payment",
                                   f"{options[0].label or options[0].id}: the plan's trigger "
                                   f"{('declines' if declined else 'accepts') if optional else 'does not pay' if declined else 'pays'}.")
+
+    def _planned_offer(self, decision: Decision) -> DecisionResponse | None:
+        """Whether I pay the price an effect of theirs asks as it resolves (`petri_ward`): what the
+        proven line answers at the node, below the one it is at, closest to the Engine's position."""
+        if decision.kind != "resolutionChoice" or "performofferedaction" not in _asked(decision) or self._line is None:
+            return None
+        source = ((decision.raw.get("sourceCard") or {}).get("definition") or {}).get("name")
+        net, andor = self._line["net"], self._line["andor"]
+        observed = self._observed(net, decision, self._marking(net, decision))
+        best: tuple[int, bool] | None = None
+        for node, _, _ in _proof_paths(andor, self._line.get("node") or self._line["root"]):
+            pick = andor.proven_move(node) if node.mine and andor.asked(node.marking) else None
+            answer = net.transitions[pick[0][-1].transition] if pick is not None and pick[0] else None
+            if answer is None or not _same_card(str(answer.card), str(source)):
+                continue
+            far = len(compare(view(net, node.marking), observed, baseline=self._line["baseline"]))
+            if best is None or far < best[0]:
+                best = (far, bool(answer.provenance.get("pays")))
+        options = [a for a in decision.actions
+                   if best is not None and (a.raw.get("decisions") or {}).get("performOfferedAction") is best[1]]
+        if best is None or not options:
+            return None
+        return self._aimed_choice(decision, options[0], "planned.offer",
+                                  f"{options[0].label or options[0].id}: the line {'pays' if best[1] else 'does not pay'}.")
 
     def _planned_dredge(self, decision: Decision) -> DecisionResponse | None:
         """The card the plan dredges instead of a draw (`_dredge_after`): the option of the draw's
@@ -2949,6 +2977,11 @@ def _spends(decision: Decision, action: Action) -> bool:
     costs = granted.get("costs") if isinstance(granted, Mapping) else None
     return any(isinstance(c, Mapping) and (c.get("kind") != "payMana" or c.get("manaCost"))
                and c.get("kind") not in {"tapSource", "tap"} for c in costs or [])
+
+
+def _wards(marking: Mapping[str, float]) -> dict[str, float]:
+    """The shields against my damage that wait (`petri_ward`), by place."""
+    return {p: v for p, v in marking.items() if p.startswith("ward:") and v > 0}
 
 
 def _asked(decision: Decision) -> str:

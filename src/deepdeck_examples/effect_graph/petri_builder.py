@@ -32,6 +32,7 @@ from .petri_kinds import (
 from .petri_net import BIG_GUARD, Lin, PetriNet, merge_duplicates
 from .petri_turn import add_control_net
 from .petri_unread import mark_unread_answers
+from .petri_ward import add_damage_wards
 
 
 class NetBuilder(BatchBuilder):
@@ -246,6 +247,7 @@ class NetBuilder(BatchBuilder):
         self.draws_atomic()
         self.event_objects_kept()
         self.trigger_batches()
+        add_damage_wards(self.net, self.definitions, self.mana_cost_arcs)
         mark_unread_answers(self.net, self.definitions)
         merge_duplicates(self.net)
         self.cost_asks()

@@ -15,7 +15,8 @@ from .petri_zones import IN_PLAY_ZONES
 
 UNREAD = f"{APPROX_PREFIX}Unread"
 NEVER_READ = frozenset({"preventDamage"})
-"""Effects no builder reads: a move holding one is flagged even when its other effects are read."""
+"""Effects no builder reads: a move holding one is flagged even when its other effects are read
+(all but the wards of `petri_ward`)."""
 HARMLESS = frozenset({
     "bind", "chooseCardName", "chooseCards", "chooseOrder", "emitAbilitySignal", "lookAtHand", "lookAtTopCards",
     "payCost", "recordLibrarySearch", "revealCards", "revealHand", "scry", "shuffleZone", "surveil"})
@@ -43,7 +44,7 @@ def _effects(node: Any) -> Iterator[Mapping[str, Any]]:
                 yield from _effects(value)
 
 
-def _rules(definition: Mapping[str, Any], t: Transition) -> list[Mapping[str, Any]]:
+def move_rules(definition: Mapping[str, Any], t: Transition) -> list[Mapping[str, Any]]:
     """The rules a move carries out: the ability activated, or what the spell says."""
     rules = [r for r in definition.get("rules") or [] if isinstance(r, Mapping)]
     if t.kind == "cast":
@@ -70,6 +71,15 @@ def _only_costs(t: Transition) -> bool:
         all(own(p, _COST_MAKES) or p in life or p.startswith("trig:") for p, _ in t.outputs)
 
 
+def unread_arc(net: PetriNet, effect: str, *, add: bool = True) -> tuple[str, Lin]:
+    """The output arc that flags a move for `effect` left unread. One token at most: an ability
+    that costs nothing makes no new position each time."""
+    place = f"{UNREAD}{effect[:1].upper()}{effect[1:]}"
+    if add:
+        net.place(place, "rule", None, conserved=False)
+    return place, Lin(1.0, ((-1.0, place, False),), floor=0.0)
+
+
 def mark_unread_answers(net: PetriNet, definitions: Mapping[str, Mapping[str, Mapping[str, Any]]],
                         side: str = "opponent") -> None:
     """Flag each ability and spell of `side` the net leaves unread. A move with several variants
@@ -82,16 +92,17 @@ def mark_unread_answers(net: PetriNet, definitions: Mapping[str, Mapping[str, Ma
             moves[(t.kind, t.card, t.provenance.get("ability"), t.provenance.get("mode"))].append(t)
     for variants in moves.values():
         first = variants[0]
+        if any(t.provenance.get("ward") for t in variants):
+            continue  # read, and flagged where it is not (`petri_ward`)
         definition = definitions.get(side, {}).get(str(first.card)) or {}
-        kinds = [str(e["kind"]) for rule in _rules(definition, first) for e in _effects(rule.get("effects") or [])
+        kinds = [str(e["kind"]) for rule in move_rules(definition, first) for e in _effects(rule.get("effects") or [])
                  if e["kind"] not in HARMLESS]
         never = [k for k in kinds if k in NEVER_READ]
         if not kinds or not (never or all(_only_costs(t) for t in variants)):
             continue
         name = (never or kinds)[0]
-        place = net.place(f"{UNREAD}{name[:1].upper()}{name[1:]}", "rule", None, conserved=False)
+        arc = unread_arc(net, name)
         net.unclassified[f"unreadAnswer:{name}"] += 1
         for t in variants:
-            # one token at most: an ability that costs nothing makes no new position each time
-            t.outputs = [*t.outputs, (place, Lin(1.0, ((-1.0, place, False),), floor=0.0))]
+            t.outputs = [*t.outputs, arc]
             t.provenance = {**t.provenance, "approximate": f"the net does not read {name}"}

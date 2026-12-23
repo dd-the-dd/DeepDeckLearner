@@ -281,6 +281,11 @@ class SearchState:
         self._their_unsure = [i for i, t in enumerate(self.their_moves.choices)
                               if any(p in unsure for p, _ in t.outputs)]
         """The opponent's moves that fill one: answers at every AND node, whatever they touch."""
+        self._their_wards = [i for i, t in enumerate(self.their_moves.choices) if t.provenance.get("ward")]
+        """The opponent's moves that prevent my damage (`petri_ward`): always answers too."""
+        self._asks = sorted(p for p in net.places if p.startswith("ask:me:"))
+        self._offers = [t for t in net.transitions.values() if t.provenance.get("offer")]
+        """The places where a price is asked of me as an effect of theirs resolves, and my answers."""
         self._unsure_answers = [self.their_moves.choices[i] for i in self._their_unsure]
         self.memory_mb: float | None = None
         """The process's memory budget in MiB (None: `default_memory_mb()`): near it the search
@@ -479,6 +484,10 @@ class SearchState:
         """The first approximation that may favour me and that the way to `marking` rests on, or
         None. Its token never leaves, so the end of a line shows it."""
         return next((p for p in self.unsure if marking.get(p, 0.0) > 0), None)
+
+    def asked(self, marking: Mapping[str, float]) -> bool:
+        """Is a price asked of me (`petri_ward`)? I answer before anything else happens."""
+        return any(marking.get(p, 0.0) > 0 for p in self._asks)
 
     def unsure_answer(self, marking: Mapping[str, float]) -> dict[str, float]:
         """The approximation a move of the opponent's possible at `marking` rests on, as the token
