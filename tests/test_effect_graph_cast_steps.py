@@ -181,13 +181,13 @@ def test_a_banned_cast_does_not_hide_the_one_that_does_the_same(monkeypatch: pyt
     assert split_casts(net)
     mover = Mover(net, "me", relevant=None, own_turn_moves=False)
 
-    def casts() -> dict[str, Any]:
-        return {steps[-1].transition: marking_key(child) for steps, child in mover.moves(net.settle(marking))
-                if ":Toll" in steps[-1].transition}
+    def casts() -> dict[str, Any]:  # by id, whichever mana pays the generic part
+        return {steps[-1].transition.split("@gen:")[0]: marking_key(child)
+                for steps, child in mover.moves(net.settle(marking)) if ":Toll" in steps[-1].transition}
 
     # destroy the Bear and sacrifice the Ogre, or the other way round: one move
     (first, after), = casts().items()
-    mover.banned = {first}
+    mover.banned = {first, f"{first}@gen:R"}
     (other, same), = casts().items()
     assert other != first and same == after
 
