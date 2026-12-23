@@ -12,6 +12,7 @@ from typing import Any
 
 import pytest
 from test_effect_graph_petri_combat import creature, setup, to_step
+from test_net_adversary import Stub
 from test_search_golden import CASES
 
 from deepdeck_examples.effect_graph.adversarial import (
@@ -22,6 +23,8 @@ from deepdeck_examples.effect_graph.adversarial import (
     marking_key,
 )
 from deepdeck_examples.effect_graph.components import BLOCK_ORDERS, SEARCHES
+from deepdeck_examples.effect_graph.petri import Transition, const
+from deepdeck_examples.net_adversary import AdversarialPlannerAgent
 
 Board = dict[str, tuple[dict[str, Any], int]]
 
@@ -262,3 +265,48 @@ def test_attacking_with_everything_reads_the_same_damage() -> None:
                                              "pass:me:declareAttackers"]
     assert search.guaranteed_damage(at_their_blocks) == damage
     assert search.all_out_attack(at_their_blocks) is None  # no attack left to declare
+
+
+def _with_salve(mine: Board, theirs: Board, life: int, read: str) -> tuple[Any, dict[str, float]]:
+    """My attack, with one life for them to gain at any moment `read` holds a token."""
+    net, marking = setup(mine, theirs)
+    net.place("salt:opponent", "resource", "opponent", conserved=False)
+    net.add(Transition("salve", "activate", "opponent", inputs=[("salt:opponent", const(1))],
+                       reads=[(read, const(1))], outputs=[("lifeGained:opponent", const(1))]))
+    return net, {**marking, "startLife:opponent": life, "salt:opponent": 1.0}
+
+
+THREE = {"Wurm": (WURM, 1), "Ox": (OX, 1), "Elk": (creature("Elk", 5, 5), 1)}
+"""Three 5/5s: against two blockers, five damage always gets through."""
+
+
+@pytest.mark.parametrize("order", ["declared", "best-first"])
+@pytest.mark.parametrize("cap", [4096, 2])
+@pytest.mark.parametrize("read", ["phase:me:declareBlockers", "pair:me:Wurm:opponent:Bear"])
+def test_a_block_they_may_follow_with_an_ability_is_searched(order: str, cap: int, read: str) -> None:
+    # the search takes no block by itself: the verification meets them all, and on each one passing
+    # wins while they still have the ability
+    for life, wins in ((4, True), (5, False)):  # the life they gain saves them at 5
+        net, marking = _with_salve(THREE, {"Bear": (BEAR, 1), "Pup": (PUP, 1)}, life, read)
+        search = BLOCK_ORDERS[order](AndOrSearch(net, "me"))
+        search.max_block_sets, search.verify_block_sets = 1, cap
+        search._natural_block_sets = lambda *_: []  # type: ignore[method-assign]
+        result = search.prove(marking, max_nodes=4000, max_seconds=30)
+        assert (result.status == "proven") is wins and (result.verified is True) is wins
+        assert not wins or "refused" not in result.verify
+
+
+def test_a_refused_proof_says_why() -> None:
+    net, marking = _with_salve(THREE, {"Bear": (BEAR, 1), "Pup": (PUP, 1)}, 4, "phase:me:declareBlockers")
+    for name, value, reason in (("verify_walk_share", 0.0, "walkCap"), ("verify_passes", 0, "passes")):
+        search = AndOrSearch(net, "me")
+        search.max_block_sets, search.verify_block_sets = 1, 2
+        search._natural_block_sets = lambda *_: []  # type: ignore[method-assign]
+        search._gang_blocks = lambda *_: []  # type: ignore[method-assign]
+        search._stopping_blocks = lambda *_: None  # type: ignore[method-assign]
+        setattr(search, name, value)
+        result = search.prove(marking, max_nodes=4000, max_seconds=30)
+        assert result.status == "proven" and result.verified is False and result.verify["refused"] == reason
+        agent = AdversarialPlannerAgent(Stub())
+        agent._count_verify(result.verify)
+        assert agent.counters[f"verify.refused.{reason}"] == 1

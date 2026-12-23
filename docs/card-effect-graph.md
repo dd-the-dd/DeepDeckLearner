@@ -1679,6 +1679,14 @@ The gate's counts are in `AdversarialResult.verify` (`gateChecked`, `gateRejecte
 the rank of the reply that beat each rejected proof, 1 being the strongest) and in the agent's
 counters (`gate.checked`, `gate.rejected`, `gate.rank.<n>`, `gate.noMove`).
 
+**Why a proof is refused.** The verification walks every block declaration at a node that searched only
+some. A declaration that loses for them only if they pass, while they have another reply on the way (an
+ability to use after the blocks), is not answered by that walk: it becomes a reply of the tree
+(`verify.unsure`), after the others, 8 at a time and then twice as many. A proof that is still not
+verified says why in `verify.refused.<reason>`: `walkCap` (the walk's time budget), `workerLeaf` (another
+worker's proof left closed), `someBlocks`, `memory`, `passes`, `replies` or `time`. An approximation never
+shows there: a node that holds one is not proven (`disproof.source.<place>`).
+
 #### The subgoal planner (`subgoal.py`, `subgoal_sources.py`)
 
 Off by default. When the opponent has no answer before combat, the search for a win is cut in

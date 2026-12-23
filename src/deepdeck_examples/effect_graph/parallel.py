@@ -473,6 +473,7 @@ class ParallelProver:
                 # another worker's proof below a leaf left closed (grafted or not), or a node
                 # that answered some blocks only: never reported as checked against every reply
                 result.verified = False
+                result.verify = {**result.verify, "refused": "workerLeaf" if proving.get("imports") else "someBlocks"}
             result.line, result.responses = search.proof_line(tree)
             result.landmarks = sorted(search.landmarks_at(settled).places)
         return result

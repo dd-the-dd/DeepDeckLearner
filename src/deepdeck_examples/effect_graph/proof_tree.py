@@ -55,6 +55,9 @@ SOME_BLOCKS = 1
 Bit 1 + i: the proof holds the search's i-th approximation place (`AndOrSearch.approx_places`)."""
 APPROX_BITS = 62
 """Approximation places with a bit of their own; the others share the last bit (`APPROX_OTHER`)."""
+UNSURE_BATCH = 8
+"""Declarations the opponent only loses by passing given to the search at once, the first time
+(`BlockAnswers._unsure_replies`); twice as many each time after."""
 APPROX_OTHER = "approxOther"
 UNSURE = "unsure"
 """A node's end (`Node.terminal`): its position rests on an approximation that may favour me
@@ -159,6 +162,10 @@ class BlockWalk:
         self.seen: set[Any] = set()
         self.walked = 0
         self.finished = False
+        self.unsure: deque[tuple[Step, ...]] = deque()
+        """The declarations I win if they only pass, while they have another reply on the way: given to the
+        search once the others are answered (`BlockAnswers._unsure_replies`), `batch` at a time."""
+        self.batch = UNSURE_BATCH
 
 
 class BestWalk:
@@ -171,8 +178,7 @@ class BestWalk:
     that extends one: its priority is a bound on their scores), each as the blocks fired from
     the node's marking, never a marking. Under the cap `ready` holds them all, sorted by the
     defender's value of the position after combat. `classes` are the outcomes (the marking as
-    combat ends) already answered here; `unsure` once a declaration was answered by passes that
-    are not the opponent's only replies."""
+    combat ends) already answered here; `unsure` and `batch` are `BlockWalk`'s."""
 
     def __init__(self, node: Node, order: list[Transition], gains: list[float],
                  takes: list[tuple[tuple[str, float], ...]], blockers: tuple[str, ...] | None) -> None:
@@ -195,7 +201,8 @@ class BestWalk:
         self.classes: set[Any] = set()
         self.walked = 0
         self.finished = False
-        self.unsure = False
+        self.unsure: deque[tuple[Step, ...]] = deque()
+        self.batch = UNSURE_BATCH
 
 
 @dataclass

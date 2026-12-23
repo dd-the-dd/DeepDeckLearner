@@ -2,7 +2,7 @@
 
 Owns `BlockOrder`, the layer of `AndOrSearch` between the block declarations (`block_answers.py`)
 and the children of a position (`children.py`). It is used only when `SearchState.block_order`
-is `BEST_FIRST`; under `DECLARED` (the default) nothing here runs but `_only_pass`.
+is `BEST_FIRST`; under `DECLARED` (the default) nothing here runs but `_only_pass` and `_combat_outcome`.
 
 **What a block is worth.** Nothing here knows a combat rule. A declaration is played out on the
 net: from the position it leaves, I pass until combat ends (`_combat_outcome`: the net deals the
@@ -277,7 +277,7 @@ class BlockOrder(BlockAnswers):
 
     # -- the verification's walk, best defence first
 
-    def _best_answers(self, node: Node, here: Any,
+    def _best_answers(self, node: Node, here: Any, have: set[Any],
                       offer: Callable[[tuple[Step, ...], Node], None]) -> str:
         """`missing_replies` at a node whose blocks the search took only some of, under
         `BEST_FIRST`: the declarations best defence first (`_next_best_block_set`), each played
@@ -285,15 +285,18 @@ class BlockOrder(BlockAnswers):
         position to solve per outcome (`_block_reply`). At most `verify_block_sets` of them all
         at once; past that, one chunk of that many per pass, a chunk ending at the first new
         position to solve ("partial": the search proves it first) or with more left ("walking").
-        Once every declaration was given: "all", unless one was won by passing while the opponent
-        had another reply on the way (`WON_UNSURE`: "capped", the proof stays unverified). Past
+        Once every declaration was given, those won by passing while the opponent had another reply on
+        the way (`WON_UNSURE`) become replies too (`_unsure_replies`), then "all". Past
         the walk's time budget: "capped" (`walk_capped`), the walk kept for a later `prove`."""
         walk = self._best_walks.get(id(node))
         if walk is None or walk.node is not node:
             walk = self._best_walks[id(node)] = self._best_walk(node)
+        if walk.finished:
+            return self._unsure_replies(walk, have, offer)
         lazy = walk.ready is None
         known = {marking_key(child.marking) for _, child in node.children or [] if child.after is None}
         limit = max(1, self.verify_block_sets) if walk.ready is None else len(walk.ready) + 1
+        grouped = False  # replies given on this pass: the search answers them before the unsure ones
         for i in range(limit):
             if lazy and i % WALK_CHECK == 0 and self._walk_over():
                 self.walk_capped = True
@@ -315,15 +318,16 @@ class BlockOrder(BlockAnswers):
                 self._credit(node, steps, passes)
                 continue
             if kind == WON_UNSURE:
-                walk.unsure = True
+                walk.unsure.append(steps)
                 continue
             reply, new = self._block_reply(child, kind, end, passes, walk.classes)
             offer(steps, reply)
+            grouped = True
             if new and lazy:
                 return "partial"
         if not walk.finished:
             return "walking"
-        return "capped" if walk.unsure else "all"
+        return "partial" if grouped else self._unsure_replies(walk, have, offer)
 
     def _best_walk(self, node: Node) -> BestWalk:
         """A best-first walk through the block declarations at `node`: all of them sorted by
