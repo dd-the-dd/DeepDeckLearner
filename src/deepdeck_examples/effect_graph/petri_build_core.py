@@ -535,6 +535,8 @@ class BuilderCore:
         self._entering: tuple[str, str] | None = None
         """(side, card) whose enter trigger's arcs are being built (`trigger`)."""
         self._dying: tuple[str, str] | None = None
+        self._copies: dict[tuple[str, str, int], list[str]] = {}
+        """(side, card, number of kinds then): the kinds with the card's abilities (`_copies_of`)."""
         self.leaving_triggers: list[tuple[str, str, str]] = []
         """(place, side, card) of the cards' own dies / leaves triggers (`leaving_kinds`)."""
         """(side, card) whose own dies / leaves trigger is being built (`trigger`): its power or
@@ -689,7 +691,7 @@ class BuilderCore:
                 continue
             kinds = {kind for (q, kind), info in self.net.kinds.items() if q == side and (info.get("card") or kind) == card}
             for kind in sorted(kinds | {card}):
-                terms += [(float(pips), f"{zone}:{side}:{kind}", False) for zone in BATTLEFIELD_ZONES]
+                terms += [(float(pips), f"{zone}:{side}:{kind}", False) for zone in IN_PLAY_ZONES]
         entering = self._entering
         own = _pips(str((self.definitions.get(side, {}).get(entering[1]) or {}).get("manaCost") or ""), colors) \
             if entering is not None and entering[0] == side else 0
@@ -710,7 +712,7 @@ class BuilderCore:
         for place in sorted(self.net.places):
             zone, _, rest = place.partition(":")
             owner, _, name = rest.partition(":")
-            if zone not in BATTLEFIELD_ZONES or owner != q or not name:
+            if zone not in IN_PLAY_ZONES or owner != q or not name:
                 continue
             card = str((self.net.kinds.get((q, name)) or {}).get("card") or name)
             definition = self.definitions.get(q, {}).get(card)
@@ -1013,11 +1015,31 @@ class BuilderCore:
         return (Guard(quiet[0], "<=", Lin(0.0, rest, floor=-BIG_GUARD), "prohibition"),
                 Guard(quiet[0], ">=", Lin(1.0, rest, floor=-BIG_GUARD), "prohibition"))
 
+    def _copies_of(self, side: str, card: str) -> list[str]:
+        """The kinds of `side`'s creatures that have the abilities of `card`: its own kind, those
+        derived from it (a keyword it gained, counters it entered with) and its token copies (CR
+        707.2), not one that lost its abilities. A noncreature card is its own only one, and the
+        creature it becomes until end of turn (`animated`)."""
+        out = [card]
+        for (q, kind), info in sorted(self.net.kinds.items()):
+            if q != side or kind == card or info.get("blank"):
+                continue
+            root = lineage(kind, info)[-1]
+            while (made := self.net.kinds.get((q, root), {}).get("uncounted")) is not None:
+                root = lineage(made, self.net.kinds[(q, made)])[-1]
+            made_from = self.net.kinds.get((q, root), {})
+            if root == card or made_from.get("copyOf") == card or made_from.get("animated") and made_from.get("base") == card:
+                out.append(kind)
+        return out
+
     def on_battlefield(self, side: str, card: str) -> Lin:
         """The copies of `card` its side has on the battlefield, ready, tapped, just arrived or
-        in combat: a permanent's triggers fire whatever its state (CR 603.2)."""
-        zones = [z for z in IN_PLAY_ZONES if z == "bf" or f"{z}:{side}:{card}" in self.net.places]
-        return Lin(0.0, tuple((1.0, f"{z}:{side}:{card}", False) for z in zones))
+        in combat, in any of the kinds that have its abilities (`_copies_of`): a permanent's
+        triggers fire whatever its state (CR 603.2). A blocked attacker: `blocked_still_there`."""
+        key = (side, card, len(self.net.kinds))
+        kinds = self._copies.get(key) or self._copies.setdefault(key, self._copies_of(side, card))
+        return Lin(0.0, tuple((1.0, f"{z}:{side}:{kind}", False) for kind in kinds for z in IN_PLAY_ZONES
+                              if z == "bf" and kind == card or f"{z}:{side}:{kind}" in self.net.places))
 
     def _matches(self, definition: Mapping[str, Any], where: Any) -> bool:
         from .cast_profile import matches

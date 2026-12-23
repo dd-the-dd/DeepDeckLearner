@@ -204,13 +204,6 @@ def _step_pass(net: PetriNet, player: str, step: str, nxt_player: str, nxt_step:
     if step == "declareBlockers":
         t.guards += block_requirements(net, player)
     combat_pass_arcs(net, t, player, step, nxt_step)
-    for q in players:
-        for event_place in list(net.places):
-            if event_place.startswith(f"trig:{q}:") and net.places[event_place].label == f"step:{nxt_step}":
-                owner = event_place.split(":")[1]
-                if owner == nxt_player:
-                    card = event_place.split(":")[2]
-                    t.outputs.append((event_place, tokens(f"bf:{owner}:{card}")))
     return t
 
 

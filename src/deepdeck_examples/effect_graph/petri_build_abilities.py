@@ -29,7 +29,7 @@ from .petri_ir import (
     _pool_arcs,
     _walk_effects,
 )
-from .petri_kinds import UNKNOWN_KINDS, in_play_places, lineage, power_of, toughness_of
+from .petri_kinds import UNKNOWN_KINDS, in_play_places, power_of, toughness_of
 from .petri_net import (
     AFTER_CHECKS,
     BIG_GUARD,
@@ -49,8 +49,10 @@ from .petri_net import (
 from .petri_zones import (
     BATTLEFIELD_ZONES,
     ENGINE_STEPS,
+    IN_PLAY_ZONES,
     SACRIFICE_ZONES,
     instant_window,
+    phase_place,
     sorcery_window,
 )
 
@@ -449,7 +451,7 @@ class AbilitiesBuilder(CastsBuilder):
                 grown = {p: Lin(1.0, ((1.0, p, False),)) for p in (f"boostEot:{side}:{kind}" for kind in kinds[side])}
                 t.outputs = _bind_arcs(t.outputs, grown)
             for kind in kinds.get(side, []):
-                there = Lin(0.0, tuple((1.0, f"{zone}:{side}:{kind}", False) for zone in BATTLEFIELD_ZONES))
+                there = Lin(0.0, tuple((1.0, f"{zone}:{side}:{kind}", False) for zone in IN_PLAY_ZONES))
                 t.outputs += [(f"boostEot:{side}:{kind}", Least(const(1.0), there)),
                               (f"toughEot:{side}:{kind}", Least(const(1.0), there))]
 
@@ -1053,20 +1055,42 @@ class AbilitiesBuilder(CastsBuilder):
         definition = self.definitions.get(side, {}).get(str(info.get("card") or kind))
         return definition is not None and self.kind_accepts(definition, info, where)
 
-    def _copies_of(self, side: str, card: str) -> list[str]:
-        """The kinds of `side`'s creatures that have the abilities of `card`: its own kind, those
-        derived from it (a keyword it gained, counters it entered with) and its token copies (CR
-        707.2), not one that lost its abilities. A noncreature card is its own only one."""
-        out = [card]
-        for (q, kind), info in sorted(self.net.kinds.items()):
-            if q != side or kind == card or info.get("blank"):
+    def step_signals(self) -> None:
+        """"At the beginning of <step>" (CR 603.6b): the pass into the step gives each trigger of
+        the player whose step it is one token per copy of its card on the battlefield, whatever
+        the copy's state or kind (`on_battlefield`). Run once the control net is built."""
+        waiting = [(place, *place.split(":")[1:3], held.label) for place, held in self.net.places.items()
+                   if place.startswith("trig:") and held.label.startswith("step:")]
+        for t in self.net.transitions.values() if waiting else ():
+            if t.kind != "pass":
                 continue
-            root = lineage(kind, info)[-1]
-            while (made := self.net.kinds.get((q, root), {}).get("uncounted")) is not None:
-                root = lineage(made, self.net.kinds[(q, made)])[-1]
-            if root == card or self.net.kinds.get((q, root), {}).get("copyOf") == card:
-                out.append(kind)
-        return out
+            entered = {p for p, _ in t.outputs if p.startswith("phase:")}
+            t.outputs += [(place, self.on_battlefield(side, card)) for place, side, card, label in waiting
+                          if phase_place(side, label.removeprefix("step:")) in entered]
+
+    def blocked_still_there(self) -> None:
+        """A blocked attacker waits in its pair places (`net.pairs`), made with combat, after most
+        moves: a weight that counts a kind on the battlefield (one that reads both its `atk` and
+        its `struck` place) counts it there too. Run once every signal is built."""
+        pairs: dict[str, list[str]] = defaultdict(list)
+        for pair, (side, kind) in sorted(self.net.pairs.items()):
+            pairs[f"{side}:{kind}"].append(pair)
+
+        def counted(expr: Expr) -> Expr:
+            if isinstance(expr, Least):
+                return Least(counted(expr.a), counted(expr.b))
+            if isinstance(expr, Unless):
+                return Unless(expr.place, counted(expr.inner))
+            if not isinstance(expr, Lin):
+                return expr
+            read = {place for _, place, _ in expr.terms}
+            more = [(coef, pair, harmful) for coef, place, harmful in expr.terms if place.startswith("atk:")
+                    and f"struck:{place[4:]}" in read for pair in pairs.get(place[4:], ()) if pair not in read]
+            return Lin(expr.const, (*expr.terms, *more), expr.floor) if more else expr
+
+        for t in self.net.transitions.values() if pairs else ():
+            t.inputs = [(place, counted(weight)) for place, weight in t.inputs]
+            t.outputs = [(place, counted(weight)) for place, weight in t.outputs]
 
     def zone_change_signals(self) -> None:
         """A permanent leaving the battlefield fires the dies / leaves triggers that watch it.
@@ -1107,7 +1131,7 @@ class AbilitiesBuilder(CastsBuilder):
                     copies = watching.get(key) or watching.setdefault(key, self._copies_of(*key[:2]))
                     presence: Expr = Lin(-1.0 if (w["another"] and side == w["side"] and kind in copies) else 0.0,
                                          tuple((1.0, f"{z}:{w['side']}:{k}", False)
-                                               for k in copies for z in (*BATTLEFIELD_ZONES, "dying")
+                                               for k in copies for z in (*IN_PLAY_ZONES, "dying")
                                                if k == w["card"] and z != "dying" or f"{z}:{w['side']}:{k}" in self.net.places),
                                          floor=0.0)
                     if counter is not None:

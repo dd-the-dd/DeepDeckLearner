@@ -34,7 +34,7 @@ from .petri_ir import (
 )
 from .petri_kinds import ANIMATED, GRANTED, _protection_choices, is_combat_keyword, register_kind
 from .petri_net import Expr, Least, Lin, Transition, const, tokens
-from .petri_zones import BATTLEFIELD_ZONES, ENGINE_STEPS
+from .petri_zones import ENGINE_STEPS, IN_PLAY_ZONES
 
 
 def _before(path: str, other: str) -> bool:
@@ -226,7 +226,7 @@ class EffectsBuilder(StaticsBuilder):
             definition = self.definitions.get(q, {}).get(str(info.get("base") or kind)) or \
                 self.definitions.get(q, {}).get(str(info.get("card") or kind))
             if q == owner and definition is not None and (not left.get("where") or self._matches(definition, left["where"])):
-                terms += [(-value, f"{zone}:{q}:{kind}", False) for zone in BATTLEFIELD_ZONES]
+                terms += [(-value, f"{zone}:{q}:{kind}", False) for zone in IN_PLAY_ZONES]
         return Lin(value, tuple(terms), 0.0) if terms else amount
 
     def _team_pump(self, side: str, name: str, path: str) -> list[tuple[str, Expr]]:
@@ -263,7 +263,7 @@ class EffectsBuilder(StaticsBuilder):
                 if amount:
                     # the amount once, if any creature of the kind is there (at most it, at least it
                     # when it is negative)
-                    there = Lin(0.0, tuple((amount, f"{zone}:{q}:{kind}", False) for zone in BATTLEFIELD_ZONES),
+                    there = Lin(0.0, tuple((amount, f"{zone}:{q}:{kind}", False) for zone in IN_PLAY_ZONES),
                                 floor=min(amount, 0.0))
                     arcs.append((place, Least(const(amount), there) if amount > 0 else there))
             if toughness < 0:

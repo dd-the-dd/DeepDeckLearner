@@ -154,6 +154,7 @@ class NetBuilder(BatchBuilder):
         self.kind_colors()
         self.graveyard_types()
         add_control_net(self.net)
+        self.step_signals()
         self.blocked_targets()
         self.sweep_fates()
         self.convoke_taps()
@@ -239,6 +240,7 @@ class NetBuilder(BatchBuilder):
             others = [p for p in in_play_places(self.net, side, kind) if p != guard.place]
             guard.rhs = Lin(n, tuple((-1.0, p, False) for p in others), floor=-BIG_GUARD)
         self.draw_signals()
+        self.blocked_still_there()
         self.stack_waits()
         self.draws_atomic()
         self.event_objects_kept()
