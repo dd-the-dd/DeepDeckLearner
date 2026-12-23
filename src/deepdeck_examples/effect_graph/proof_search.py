@@ -19,6 +19,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from .loop_acceleration import LoopAcceleration
+from .loop_steps import LOOP
 from .proof_tree import BUDGET, CUT, FILTERED, REAL, UNSERVED, AdversarialResult, Node
 from .relaxed import INF
 from .search import Step, marking_key
@@ -137,6 +138,32 @@ class AndOrSearch(LoopAcceleration):
             result.line, result.responses = self.proof_line(root)
             result.landmarks = sorted(self.landmarks_at(root_marking).places)
         return result
+
+    def take_tree(self, root: Node, horizon: bool = True) -> bool:
+        """Hold the proof below `root`, made in another process (`parallel.py`), as this search's own tree:
+        `prove` with `resume` goes on from it. A node of mine holds its proven move alone, so it is
+        marked `held`: should that move fall, it is expanded again with every move. False, and nothing
+        taken, for a proof through a loop step (what the loop went through is not in the copy)."""
+        nodes, seen = [root], {id(root)}
+        for node in nodes:
+            for steps, child in node.children or []:
+                if any(s.transition.startswith(LOOP) for s in steps):
+                    return False
+                if id(child) not in seen:
+                    seen.add(id(child))
+                    nodes.append(child)
+        self.my_moves.held_out = set() if self.threatened(root.marking) else set(self.survival_only)
+        self._dead()
+        self._table, self._walks, self._best_walks, self._strongest_given = {}, {}, {}, {}
+        self._escalated, self._loop_cut = set(), False
+        for node in nodes:
+            self._table.setdefault(self._key(node), node)
+            node.held = node.mine and node.children is not None
+            for _, child in node.children or []:
+                child.parents.append(node)
+        self._tree = (frozenset(self.my_moves.banned | self.my_moves.held_out), horizon, self.holdings)
+        self._root, self._horizon = root, horizon
+        return True
 
     def _run(self, root: Node, their_plan: frozenset[str], horizon: bool, nodes: int, max_nodes: int,
              deadline: float, memory: dict[str, Any]) -> int:

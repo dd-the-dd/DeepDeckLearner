@@ -624,7 +624,11 @@ class AdversarialPlannerAgent(NetPlannerAgent):
             # a proof over some of their blocks only, not checked against the others: their
             # natural blocks may still beat it, so it is not played (as when the budget runs out)
             self.counters["proof.unsoundRefused"] += 1
-            return net, SearchResult("budget", nodes=result.nodes, seconds=result.seconds)
+            if andor.proof_gate <= 0:
+                return net, SearchResult("budget", nodes=result.nodes, seconds=result.seconds)
+            # with the gate, its move is still one to consider: closest to a proof, asked the strongest
+            # blocks first, as after a search with no proof
+            result.status = BUDGET
         if result.status == PROVEN and result.root is not None and not andor.loops_fit(result.root):
             # its loops need more of the Engine than it allows (`LoopBudget`): not playable
             self.counters["loop.overCap"] += 1
@@ -856,7 +860,8 @@ class AdversarialPlannerAgent(NetPlannerAgent):
                    deadline: float) -> AdversarialResult:
         """A proven root that may not be played yet (`_adoptable`): while the budget lasts, the
         search goes on from its tree (`AndOrSearch.prove` resumed: the verification goes on, and
-        the search where a reply breaks the proof; after a parallel search, a search here). Each
+        the search where a reply breaks the proof; after a parallel search, from the tree of the worker's
+        proof, `AndOrSearch.take_tree`). Each
         round must make progress (an expansion, a reply added, a leaf opened); the last result is
         returned, proven, disproven or out of budget. A round whose verification only walked
         block declarations (a chunk settled, none beating the proof, `AndOrSearch.missing_replies`)

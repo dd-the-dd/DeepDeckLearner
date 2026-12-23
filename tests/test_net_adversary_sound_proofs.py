@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 from typing import Any
 
+import pytest
 from deepdeck_agent import Decision, Game
 from test_net_adversary import BEAR, FINISH, ME, THEM, WURM, Stub, attack, card
 
@@ -90,3 +91,20 @@ def test_an_unsound_proof_is_verified_on_while_the_budget_lasts() -> None:
     assert explanation["netPlan"]["proof"] == "proven"  # type: ignore[index]
     assert explanation["proofVerified"] is True
 
+
+
+@pytest.mark.parametrize(("wurms", "bears", "played"), [(3, 2, True), (2, 3, False)])
+def test_with_the_gate_a_refused_proof_still_offers_its_move(wurms: int, bears: int, played: bool) -> None:
+    # refused for want of a check: with the gate on, its first move is played as the one closest to a
+    # proof, never as a proof, and only if the strongest blocks do not beat it
+    agent, _, _ = _agent([0])
+    agent.proof_gate, agent.carry_tree, agent.play_most_proving = 3, True, True
+    response = asyncio.run(agent.make_decision(_attackers(wurms=wurms, bears=bears, life=5)))
+    assert agent.counters["pns.verified"] == 0 and agent._line is None
+    explanation = agent.last_decision_explanation or {}
+    assert explanation["proofVerified"] is None
+    if played:
+        assert agent.counters["proof.unsoundRefused"] == 1 and response.action_id.startswith("attack:")
+        assert explanation["netPlan"]["proof"] == "mostProving"  # type: ignore[index]
+    else:
+        assert not agent.counters["pns.proven"] or agent.counters["gate.rejected"] >= 1
