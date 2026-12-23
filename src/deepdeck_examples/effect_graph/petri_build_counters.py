@@ -212,7 +212,7 @@ class CountersBuilder(ManaBuilder):
         most = len(kinds) if len(kinds) <= SHRINK_SETS else 1
         sets = [c for n in range(most + 1) for c in combinations(kinds, n)]
         grown = [f"ctr:me:{k}" for (q, k) in sorted(self.net.kinds) if q == "me" and f"ctr:me:{k}" in self.net.places]
-        spare = self.net.place(f"{request}:spare", "event", "me") if grown else None
+        spare = self.net.place(f"{request}:spare", "event", "me") if grown else ""
         for t in list(self.net.transitions.values()):
             if t.side != "me" or not any(p == request for p, _ in t.outputs):
                 continue
