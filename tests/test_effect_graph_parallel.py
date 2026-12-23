@@ -2,13 +2,17 @@
 
 from __future__ import annotations
 
+import pickle
+import threading
 import time
 from typing import Any
 
+import pytest
+from test_effect_graph_block_order import BEAR, PUP, THREE, _with_salve
 from test_net_adversary import position
 
-from deepdeck_examples.effect_graph import parallel
-from deepdeck_examples.effect_graph.adversarial import AndOrSearch
+from deepdeck_examples.effect_graph import netkernel, parallel, search_state
+from deepdeck_examples.effect_graph.adversarial import AndOrSearch, Node
 from deepdeck_examples.effect_graph.parallel import ParallelProver, proof_tree
 
 
@@ -109,3 +113,93 @@ def test_a_slow_net_load_is_on_the_workers_clock_and_a_late_reply_keeps_the_pool
             assert reply["setupMs"] >= 1500 and reply["budgetMs"] <= 2500
     finally:
         prover.close()
+
+
+def _salve(life: int) -> tuple[Any, dict[str, float]]:
+    """Three 5/5s against two blockers, who may gain one life after blocks: I win at 4 life, not at 5."""
+    return _with_salve(THREE, {"Bear": (BEAR, 1), "Pup": (PUP, 1)}, life, "phase:me:declareBlockers")
+
+
+class _Pipe:
+    """A worker's end of the pipe, in this process: the messages it is given, the answers it sends."""
+
+    def __init__(self, *messages: Any) -> None:
+        self.messages, self.sent = [*messages, None], []  # type: ignore[var-annotated]
+
+    def recv(self) -> Any:
+        return self.messages.pop(0)
+
+    def send(self, message: Any) -> None:
+        self.sent.append(message)
+
+    def poll(self, timeout: float = 0.0) -> bool:
+        return True
+
+
+def _work(net: Any, marking: dict[str, float]) -> tuple[dict[str, Any], bool]:
+    """One worker's answer to a search, and whether it stopped the others."""
+    job = {"banned": [], "holdings": None, "card_value": 0.05, "marking": marking, "max_nodes": 4000, "max_seconds": 30,
+           "horizon": True, "part": None, "shuffle": None, "block_order": "best-first"}
+    net.kernel = None
+    pipe, stop = _Pipe(("net", pickle.dumps(net), "me"), ("prove", job)), threading.Event()
+    parallel._worker(pipe, stop, netkernel.ENABLED)  # type: ignore[arg-type]
+    return pipe.sent[-1][1], stop.is_set()
+
+
+@pytest.fixture
+def few_blocks(monkeypatch: pytest.MonkeyPatch) -> pytest.MonkeyPatch:
+    """The search takes no block by itself: the verification meets them all."""
+    monkeypatch.setattr(search_state, "MAX_BLOCK_SETS", 1)
+    monkeypatch.setattr(AndOrSearch, "_natural_block_sets", lambda *_: [])
+    return monkeypatch
+
+
+def test_the_worker_that_holds_the_tree_goes_on_checking_it(few_blocks: pytest.MonkeyPatch) -> None:
+    few_blocks.setattr(search_state, "VERIFY_PASSES", 2)  # each round's check stops after two passes
+    net, marking = _salve(4)
+    reply, stopped = _work(net, marking)
+    assert reply["status"] == "proven" and reply["verified"] is True and stopped
+    assert reply["verify"]["passes"] > 2 and reply["verify"]["unsure"] == 18
+
+
+def test_a_refused_proof_does_not_stop_the_other_workers(few_blocks: pytest.MonkeyPatch) -> None:
+    few_blocks.setattr(search_state, "VERIFY_BLOCK_SETS", 2)
+    few_blocks.setattr(search_state, "VERIFY_WALK_SHARE", 0.0)  # no time to walk: refused for good
+    net, marking = _salve(4)
+    reply, stopped = _work(net, marking)
+    assert reply["status"] == "proven" and reply["verified"] is False and reply["tree"] is not None
+    assert reply["verify"]["refused"] == "walkCap" and not stopped
+
+
+@pytest.mark.parametrize(("life", "wins"), [(4, True), (5, False)])
+def test_the_parent_goes_on_from_the_tree_of_a_refused_proof(few_blocks: pytest.MonkeyPatch, life: int, wins: bool) -> None:
+    net, marking = _salve(life)
+    worker = AndOrSearch(net, "me")
+    worker.verify_passes = 0
+    found = worker.prove(marking, max_nodes=4000, max_seconds=30)
+    assert found.status == "proven" and found.verified is False and found.root is not None
+    search = AndOrSearch(net, "me")
+    prover = ParallelProver(2)
+    prover._running = parallel._Running(search, net.settle(marking), time.perf_counter(), time.perf_counter() + 5)
+    prover._running.replies = {
+        0: {"status": "budget", "nodes": 5, "tree": None},
+        1: {"status": "proven", "nodes": found.nodes, "tree": parallel._encoded(found.root), "imports": [],
+            "verified": False, "verify": found.verify}}
+    result = prover.finish()
+    assert result.status == "proven" and result.verified is False and result.root is search._root
+    again = search.prove(marking, max_nodes=4000, max_seconds=30, resume=True)
+    fresh = AndOrSearch(net, "me").prove(marking, max_nodes=4000, max_seconds=30)
+    assert search.resumed and again.status == fresh.status and again.verified is fresh.verified
+    assert (again.status == "proven") is wins
+    if wins:
+        assert again.root is result.root and again.nodes < fresh.nodes  # what the worker found is not redone
+    # my other moves were not in the copy: with the kept one beaten, they were made again
+    assert wins or len(result.root.children or []) > 1
+
+
+def test_a_proof_through_a_loop_step_is_not_taken() -> None:
+    net, marking = position(["Wurm"])
+    search = AndOrSearch(net, "me")
+    leaf = Node(dict(marking), mine=False, pn=0.0)
+    root = Node(net.settle(marking), mine=True, pn=0.0, children=[((parallel.Step("loop:a"),), leaf)])
+    assert not search.take_tree(root) and search._tree is None and not leaf.parents

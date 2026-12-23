@@ -1687,6 +1687,12 @@ verified says why in `verify.refused.<reason>`: `walkCap` (the walk's time budge
 worker's proof left closed), `someBlocks`, `memory`, `passes`, `replies` or `time`. An approximation never
 shows there: a node that holds one is not proven (`disproof.source.<place>`).
 
+With worker processes, only a verified proof stops the other workers. The worker whose proof was refused
+goes on checking it from its own tree while that makes progress (`parallel._go_on`). When no worker
+verified its proof, the parent goes on from the first one's tree with the time left (`take_tree`), not from
+an empty one. A proof refused at the end is never played as a proof. With the gate on, `carry_tree` and
+`play_most_proving`, its move may be played as the one closest to a proof.
+
 #### The subgoal planner (`subgoal.py`, `subgoal_sources.py`)
 
 Off by default. When the opponent has no answer before combat, the search for a win is cut in

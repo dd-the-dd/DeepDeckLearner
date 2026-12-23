@@ -12,7 +12,10 @@ with the search's settings (banned moves, holdings, the value of a card):
   each node's children shuffled by their own seed (`AndOrSearch.shuffle`). Any proof or disproof
   is the root's.
 
-The first proof stops the others (a shared event, asked every `STOP_EVERY` nodes). The result
+The first verified proof stops the others (a shared event, asked every `STOP_EVERY` nodes). One the
+verification refused does not: the worker that holds its tree goes on checking it while it makes
+progress (`_go_on`), and the others go on searching. When no worker verified its proof, the parent's
+search takes the first one's tree (`AndOrSearch.take_tree`) and can go on from it. The result
 holds the winner's proof tree (my proven move at each of my nodes, every answer at the
 opponent's), copied out of the worker, so a line can be followed in the parent.
 
@@ -89,6 +92,10 @@ DROP_WAIT = 5.0
 """Seconds `ParallelProver.drop` waits for the workers to end a search nobody wants any more."""
 LATE_RESTART = 3
 """Searches in a row a worker may answer late before the pool is started over."""
+GOES_ON = ("passes", "replies", "workerLeaf")
+"""Why a proof was refused (`AndOrSearch._refine`) when another round of its check may go further."""
+GO_ON_MIN = 0.2
+"""Seconds of budget another round needs."""
 GRAFT_CAP = 200000
 """Rows a proof tree may reach by grafting other workers' subtrees."""
 HASH_SEED = "0"
@@ -166,6 +173,31 @@ def _remapped(row: tuple[Any, ...], at: Any) -> tuple[Any, ...]:
     return (*row[:10], [(steps, at(i)) for steps, i in children], *row[11:])
 
 
+def _go_on(search: AndOrSearch, job: Mapping[str, Any], result: AdversarialResult, until: float) -> AdversarialResult:
+    """While the verification refused the proof for a limit a new round lifts (`GOES_ON`) and each round
+    makes progress, check it on from its own tree up to `until` (`time.perf_counter`). The last round's
+    result, with the counts of all of them."""
+    while result.status == PROVEN and result.verified is False and result.verify.get("refused") in GOES_ON:
+        left = until - time.perf_counter()
+        if left <= GO_ON_MIN or (search.stop is not None and search.stop()):
+            break
+        again = search.prove(job["marking"], max_nodes=job["max_nodes"], max_seconds=left, horizon=job["horizon"],
+                             resume=True)
+        progress = again.nodes > 0 or any(int(again.verify.get(k, 0)) for k in ("added", "opened", "moved", "walked"))
+        again.nodes += result.nodes
+        again.evaluations += result.evaluations
+        again.seconds += result.seconds
+        for key, n in result.verify.items():
+            if key != "walkCapped" and isinstance(n, int | float):
+                again.verify[key] = again.verify.get(key, 0) + n
+        for source, n in result.disproofs.items():
+            again.disproofs[source] = again.disproofs.get(source, 0) + n
+        result = again
+        if not progress:
+            break
+    return result
+
+
 def _worker(conn: Connection, stop: Any, kernel: bool, table: tuple[str, int, int] | None = None) -> None:
     """A worker's loop: ("net", blob, player, delay) loads a net (after `delay` seconds: a test's
     slow load); ("prove", job) searches until the job's wall-clock deadline; ("subtree", key)
@@ -229,9 +261,13 @@ def _worker(conn: Connection, stop: Any, kernel: bool, table: tuple[str, int, in
         budget = max(0.0, job["deadline"] - now) if job.get("deadline") is not None else job["max_seconds"]
         timing["budgetMs"] = round(1000 * budget, 1)
         loaded_ms = 0.0
+        until = time.perf_counter() + budget
+        # one share of the job's budget for the walk through block declarations, over every round
+        search.walk_budget, search.walk_spent = search.verify_walk_share * budget, 0.0
         try:
             result = search.prove(job["marking"], max_nodes=job["max_nodes"], max_seconds=budget,
                                   horizon=job["horizon"])
+            result = _go_on(search, job, result, until)
             root = result.root
             tree, imports = _encode(root) if root is not None and root.proven else (None, [])
         except MemoryError:  # outside the search's own guard (the copy of a proof): this worker gives up
@@ -240,7 +276,7 @@ def _worker(conn: Connection, stop: Any, kernel: bool, table: tuple[str, int, in
             conn.send(("done", {"status": "budget", "nodes": search.expanded, "evaluations": 0, "seconds": 0.0,
                                 "tree": None, "imports": [], "memory": True, "shared": None, **timing}))
             continue
-        if tree is not None:
+        if tree is not None and result.verified is not False:
             stop.set()
         conn.send(("done", {"status": result.status, "nodes": result.nodes, "evaluations": result.evaluations,
                             "seconds": result.seconds, "tree": tree, "imports": imports,
@@ -259,6 +295,7 @@ class _Running:
     started: float
     deadline: float
     """When the parent stops waiting (`time.perf_counter`)."""
+    horizon: bool = True
     replies: dict[int, dict[str, Any]] = field(default_factory=dict)
     gone: set[int] = field(default_factory=set)
 
@@ -380,7 +417,7 @@ class ParallelProver:
                    "block_order": search.block_order, "attack_order": search.attack_order,
                    "reply_order": search.reply_order, "proof_gate": search.proof_gate}
             conn.send(("prove", job))
-        self._running = _Running(search, settled, started, started + max_seconds + GRACE)
+        self._running = _Running(search, settled, started, started + max_seconds + GRACE, horizon)
 
     def _receive(self, timeout: float) -> bool:
         """Take the answers that came, waiting up to `timeout` for one; False when none did."""
@@ -474,6 +511,8 @@ class ParallelProver:
                 # that answered some blocks only: never reported as checked against every reply
                 result.verified = False
                 result.verify = {**result.verify, "refused": "workerLeaf" if proving.get("imports") else "someBlocks"}
+            if result.verified is False:
+                search.take_tree(tree, run.horizon)  # the check can go on here, not from an empty tree
             result.line, result.responses = search.proof_line(tree)
             result.landmarks = sorted(search.landmarks_at(settled).places)
         return result
