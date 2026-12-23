@@ -9,13 +9,13 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import replace
-from itertools import product
+from itertools import combinations, product
 from typing import Any
 
 from .petri_build_mana import ManaBuilder
 from .petri_combat import _dies, _to_graveyard
 from .petri_ir import _creatures_may_match, _events_this_turn, _is_type, _keyword_abilities, _number
-from .petri_kinds import UNKNOWN_KINDS, counted_kind, power_of, toughness_of
+from .petri_kinds import UNKNOWN_KINDS, counted_kind, in_play_places, power_of, toughness_of
 from .petri_net import (
     BIG_GUARD,
     Expr,
@@ -30,6 +30,9 @@ from .petri_net import (
     tokens,
 )
 from .petri_zones import BATTLEFIELD_ZONES, IDLE_ZONES, SACRIFICE_ZONES
+
+SHRINK_SETS = 3
+"""Kinds of mine a proliferate may shrink in every combination (`proliferate_choices`); past it, one at a time."""
 
 
 def _target_player_edict(rule: Mapping[str, Any]) -> tuple[Any, int, bool] | None:
@@ -137,11 +140,15 @@ class CountersBuilder(ManaBuilder):
         has one, one more +1/+1 counter on each of its controller's creature kinds that have one,
         one more -1/-1 counter on each of the opponent's that have one, and one more counter of
         each kind a cost of its controller's removes (`spent_counters`) on each of their
-        permanents' counter places that have one. A deliberate under-approximation: the player
-        chooses any subset (CR 701.27a); this is the subset that helps them, never a counter that
-        hurts them, so a proof that uses it holds."""
+        permanents' counter places that have one. A creature of the opponent's that came back with a
+        -1/-1 counter (`counted_kind` below 0: every copy has one) gets one more too. A deliberate
+        under-approximation: the player chooses any subset (CR 701.27a); this is the subset that
+        helps them, never a counter that hurts them, so a proof that uses it holds. For me, one more
+        -1/-1 counter on a creature of mine that came back with one is a choice, and so is one more
+        +1/+1 counter on mine (`proliferate_choices`)."""
         from .graph import other
 
+        self.proliferate_choices()
         for side in self.net.players:
             request = f"prolif:{side}"
             if request not in self.net.places:
@@ -159,11 +166,101 @@ class CountersBuilder(ManaBuilder):
                 if q == foe and minus in self.net.places:
                     down = Lin(0.0, ((-1.0, minus, False),), floor=-1.0)  # -1 while it has one
                     outputs += [(minus, one(minus)), (f"boost:{q}:{kind}", down), (f"tough:{q}:{kind}", down)]
+            for kind in self._returned_shrunk(foe):
+                there = Lin(0.0, tuple((-1.0, f"{z}:{foe}:{kind}", False) for z in BATTLEFIELD_ZONES), floor=-1.0)
+                more = Least(const(1), Lin(0.0, tuple((1.0, f"{z}:{foe}:{kind}", False) for z in BATTLEFIELD_ZONES)))
+                outputs += self._one_more_minus(foe, kind, more, there)
             outputs += [(place, one(place)) for place in sorted(self.spent_counters)
                         if place.startswith(f"pctr:{side}:")]
             self.net.add(Transition(f"proliferate:{side}", "trigger", side, None, f"{side} proliferates",
                                     inputs=[(request, const(1))], outputs=outputs, urgent=True,
                                     provenance={"path": "proliferate"}))
+            if f"{request}:spare" in self.net.places:
+                own = {f"{zone}:{side}:{kind}" for (q, kind) in self.net.kinds if q == side for zone in ("ctr", "boost", "tough")}
+                self.net.add(Transition(
+                    f"proliferate:{side}:spare", "trigger", side, None, f"{side} proliferates, not on their grown creatures",
+                    inputs=[(f"{request}:spare", const(1))], outputs=[arc for arc in outputs if arc[0] not in own], urgent=True,
+                    provenance={"path": "proliferate"}))
+
+    def _returned_shrunk(self, side: str) -> list[str]:
+        """The kinds of `side`'s creatures with a -1/-1 counter in their body: every copy has one. A
+        kind of an effect's own -1/-1 counters (`mctr:`) is not one: which copies have them is not kept."""
+        return sorted(k for (q, k), info in self.net.kinds.items() if q == side and k not in UNKNOWN_KINDS
+                      and (info.get("counted") or 0) < 0)
+
+    def _one_more_minus(self, side: str, kind: str, count: Expr, down: Expr) -> list[tuple[str, Expr]]:
+        """The arcs of one more -1/-1 counter on a kind that has one in its body: it may leave it no
+        toughness (`shrunk`), and leaves with it (`minus_leaves`)."""
+        self.shrunk.add((side, kind))
+        self.net.place(f"mctr:{side}:{kind}", "rule", side)
+        return [(f"mctr:{side}:{kind}", count), (f"boost:{side}:{kind}", down), (f"tough:{side}:{kind}", down)]
+
+    def proliferate_choices(self) -> None:
+        """What a plan of mine may want of a proliferate beyond what helps me at once (CR 701.27a: I
+        choose any permanents), as twins of each move of mine that proliferates:
+
+        - one more -1/-1 counter on my creatures that came back with one (persist), a twin per set of
+          such kinds there (each alone past `SHRINK_SETS` kinds), named in `proliferatesOn`: it can kill
+          them, and their death set something off or let them return anew. The counters come with the
+          move, as a proliferate resolves at once;
+        - no more +1/+1 counters on my creatures (`proliferateSpares`, the request `prolif:me:spare`),
+          so that they still die to what follows: all of them or none."""
+        request = "prolif:me"
+        if request not in self.net.places:
+            return
+        kinds = self._returned_shrunk("me")
+        most = len(kinds) if len(kinds) <= SHRINK_SETS else 1
+        sets = [c for n in range(most + 1) for c in combinations(kinds, n)]
+        grown = [f"ctr:me:{k}" for (q, k) in sorted(self.net.kinds) if q == "me" and f"ctr:me:{k}" in self.net.places]
+        spare = self.net.place(f"{request}:spare", "event", "me") if grown else None
+        for t in list(self.net.transitions.values()):
+            if t.side != "me" or not any(p == request for p, _ in t.outputs):
+                continue
+            for chosen, spared in product(sets, (False, True) if spare else (False,)):
+                if not chosen and not spared:
+                    continue  # the move itself
+                present = [self._some([f"{z}:me:{kind}" for z in BATTLEFIELD_ZONES]) for kind in chosen]
+                told = [f"on {' and '.join(chosen)}"] if chosen else []
+                provenance = {**t.provenance, **({"proliferatesOn": list(chosen)} if chosen else {})}
+                outputs = list(t.outputs)
+                if spared:
+                    present.append(self._some(grown))
+                    told.append("not on my grown creatures")
+                    provenance["proliferateSpares"] = True
+                    outputs = [(spare if p == request else p, w) for p, w in outputs]
+                twin = replace(
+                    t, id=f"{t.id}{'~shrink:' + '+'.join(chosen) if chosen else ''}{'~spare' if spared else ''}",
+                    label=f"{t.label}, proliferating {', '.join(told)}", inputs=list(t.inputs), reads=list(t.reads),
+                    guards=[*t.guards, *present], resets=list(t.resets), transfers=list(t.transfers),
+                    outputs=[*outputs, *(arc for kind in chosen
+                                         for arc in self._one_more_minus("me", kind, const(1), carried_const(-1.0)))],
+                    provenance=provenance)
+                self.net.add(twin)
+                if t.id in self.target_bases:
+                    self.target_bases[twin.id] = self.target_bases[t.id]
+
+    @staticmethod
+    def _some(places: Sequence[str]) -> Guard:
+        """At least one token over `places`."""
+        first, *others = places
+        return Guard(first, ">=", Lin(1.0, tuple((-1.0, p, False) for p in others), floor=-BIG_GUARD))
+
+    def minus_leaves(self) -> None:
+        """The -1/-1 counters put on a kind that has one in its body leave with its last creature: one
+        that comes back later is a new object (CR 400.7) without them. Run once every kind and block
+        pair exists, before a trigger can return one."""
+        for side in self.net.players:
+            for kind in self._returned_shrunk(side):
+                minus = f"mctr:{side}:{kind}"
+                if minus not in self.net.places:
+                    continue
+                first, *others = in_play_places(self.net, side, kind)
+                gone = Guard(first, "<=", Lin(0.0, tuple((-1.0, p, False) for p in others), floor=-BIG_GUARD))
+                self.net.add(Transition(
+                    f"{minus}:leaves", "clear", side, self.net.kinds[(side, kind)].get("card"),
+                    f"the -1/-1 counters on {kind} leave with it", urgent=True, priority=2,
+                    guards=[Guard(minus, ">=", const(1e-9)), gone], inputs=[(minus, tokens(minus))],
+                    outputs=[(f"{zone}:{side}:{kind}", tokens(minus)) for zone in ("boost", "tough")]))
 
     def counter_variants(self, base: Transition, side: str, rule: Mapping[str, Any]) -> list[Transition]:
         """Counters put by the effects (`_counter_variants_of`); counters put in the branches of a

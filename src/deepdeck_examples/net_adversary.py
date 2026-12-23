@@ -294,6 +294,9 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         self._resolved_before: int | None = None  # `_note_resolved`: the last event it has seen
         """The plan's steps after its last move played (`_first_action`), in its net: what the
         choices made as the move resolves follow (the order of its triggers, a copy's target)."""
+        self._spread: tuple[frozenset[str], bool] = (frozenset(), False)
+        """What the plan's proliferate does to my creatures (`_plan_spread`): (my cards one more -1/-1
+        counter is put on, whether it leaves those with +1/+1 counters as they are)."""
         self._delves: tuple[Counter[str], int, frozenset[str]] | None = None
         """The plan's delve exiles after its last move (`_plan_delves`): (the cards it exiles by
         name, how many with no use there, the graveyard cards its later steps use)."""
@@ -476,6 +479,7 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         self._later = []
         self._rest = (net, rest) if rest else None
         self._delves = _plan_delves(net, rest)
+        self._spread = _plan_spread(net, step, rest)
         self._copy_aims = _copy_aims(net, rest)
         if step is not None and self._line is not None:
             # the moves the follower played: what they change, the Engine has done
@@ -2231,10 +2235,10 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         """A proliferate choice (of permanents, of players) as the net proliferates
         (`PetriNet.proliferates`): each opponent with poison counters, my permanents with counters
         I want (none with -1/-1), the opponent's with -1/-1 counters; never my own with -1/-1, nor
-        a counter that hurts me."""
+        a counter that hurts me, unless the plan's move shrinks that card of mine (`_spread`)."""
         if decision.kind != "resolutionChoice" or "proliferat" not in _asked(decision):
             return None
-        wanted, unwanted = _proliferated(decision)
+        wanted, unwanted = _proliferated(decision, *self._spread)
         choice = decision.choice or {}
         if choice.get("kind") == "cardSelection":
             candidates = [str(c) for c in choice.get("candidateCardInstanceIds") or []]
@@ -3049,10 +3053,28 @@ def _named_ids(value: Any, *, players: bool = False) -> set[str]:
     return out
 
 
-def _proliferated(decision: Decision) -> tuple[set[str], set[str]]:
+def _plan_spread(net: PetriNet, step: Step | None, rest: Sequence[Step]) -> tuple[frozenset[str], bool]:
+    """What a proliferate of the plan does to my creatures: (my cards it puts one more -1/-1 counter
+    on, `proliferatesOn`; whether it leaves those with +1/+1 counters, `proliferateSpares`): that of
+    `step`, the move played, or of the triggers and resolutions after it, up to my next move."""
+    for i, s in enumerate(([step] if step is not None else []) + list(rest)):
+        t = net.transitions.get(s.transition)
+        if t is None:
+            continue
+        if i and t.kind in {"cast", "activate", "land", "attack"}:
+            break
+        kinds, spares = t.provenance.get("proliferatesOn") or (), bool(t.provenance.get("proliferateSpares"))
+        if kinds or spares:
+            return frozenset(str((net.kinds.get(("me", k)) or {}).get("card") or k) for k in kinds), spares
+    return frozenset(), False
+
+
+def _proliferated(decision: Decision, spread: frozenset[str] = frozenset(),
+                  spares: bool = False) -> tuple[set[str], set[str]]:
     """(what to proliferate, what never to): the opponents with poison counters (never me with
     poison); my permanents with counters other than -1/-1, the opponent's with -1/-1 counters
-    (never my permanents with -1/-1, nor theirs with +1/+1 and no -1/-1)."""
+    (never my permanents with -1/-1, nor theirs with +1/+1 and no -1/-1). `spread`: my cards the
+    plan wants one more -1/-1 counter on; `spares`: it wants no more +1/+1 counters on mine."""
     wanted: set[str] = set()
     unwanted: set[str] = set()
     for player in decision.game.raw.get("players") or []:
@@ -3075,7 +3097,9 @@ def _proliferated(decision: Decision) -> tuple[set[str], set[str]]:
             if not ctrs:
                 continue
             if controller == decision.player_id:
-                (unwanted if "-1/-1" in ctrs or set(ctrs) & HARMFUL_COUNTERS else wanted).add(card["instanceId"])
+                shrinks = "-1/-1" in ctrs and _mapping(card.get("definition")).get("name") in spread
+                left = "-1/-1" in ctrs or set(ctrs) & HARMFUL_COUNTERS or spares and set(ctrs) == {"+1/+1"}
+                (unwanted if left and not shrinks else wanted).add(card["instanceId"])
             else:
                 (wanted if "-1/-1" in ctrs else unwanted).add(card["instanceId"])
     return wanted, unwanted
