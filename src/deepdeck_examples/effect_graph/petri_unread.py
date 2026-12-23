@@ -98,8 +98,8 @@ def mark_unread_answers(net: PetriNet, definitions: Mapping[str, Mapping[str, Ma
             moves[(t.kind, t.card, t.provenance.get("ability"), t.provenance.get("mode"))].append(t)
     for variants in moves.values():
         first = variants[0]
-        if any(t.provenance.get("ward") for t in variants):
-            continue  # read, and flagged where it is not (`petri_ward`)
+        if any(t.provenance.get("ward") or t.provenance.get("stays") for t in variants):
+            continue  # read, and flagged where it is not (`petri_ward`); or on an indestructible permanent
         definition = definitions.get(side, {}).get(str(first.card)) or {}
         kinds = [str(e["kind"]) for rule in move_rules(definition, first) for e in _effects(rule.get("effects") or [])
                  if e["kind"] not in HARMLESS]

@@ -26,6 +26,7 @@ from .petri_ir import (
 from .petri_kinds import UNKNOWN_KINDS, counted_kind
 from .petri_net import ORDER, Expr, Guard, Lin, Transition, const
 from .petri_turn import life_payable
+from .petri_unread import approximation_arc
 from .petri_zones import COLORS, IDLE_ZONES, PRIORITY_MOVES, SACRIFICE_ZONES
 
 
@@ -316,7 +317,11 @@ class ManaBuilder(EffectsBuilder):
         block, one variant per place it may be in. An attacker blocked is held by its block pair:
         the variant reads that its kind has one (`blockedKind`); a pump on it then reaches the
         power its strike deals (`power_of` reads the kind's bonuses as it strikes). An attacker
-        between the two hits of double strike is `struck`."""
+        between the two hits of double strike is `struck`. A source that gives itself indestructible
+        is `_sparing_source`'s."""
+        if t.provenance.get("grant") == "indestructible" and (
+                t.provenance.get("granted") or t.provenance.get("again")):
+            return self._sparing_source(t, side)
         ready = next((arc for arc in t.reads if arc[0] == f"bf:{side}:{name}"), None)
         if ready is None:
             return [t]
@@ -329,6 +334,33 @@ class ManaBuilder(EffectsBuilder):
             inputs=list(t.inputs), reads=[(f"{zone}:{side}:{name}", const(1)) if arc is ready else arc for arc in t.reads],
             guards=list(t.guards), outputs=list(t.outputs), resets=list(t.resets), generic=t.generic,
             max_fires=t.max_fires, provenance={**t.provenance, "source": zone}) for zone in zones)]
+
+    def _sparing_source(self, t: Transition, side: str) -> list[Transition]:
+        """An ability by which its source gains indestructible until end of turn (`_grant_self`, a
+        move per idle place it is in): the source is read where the move takes it. In combat it
+        keeps its kind (blocks are kept by kind), so the gain is not read there: the opponent's
+        is flagged. One that has the keyword already (`again`) gains nothing, wherever it is."""
+        kind, again = str(t.provenance.get("kind")), bool(t.provenance.get("again"))
+        zone = "bf" if again else str(t.provenance["granted"]).split(":", 1)[0]
+        ready = next((arc for arc in t.reads if arc[0] == f"bf:{side}:{kind}"), None)
+        if ready is None:
+            return [t]
+        if zone != "bf":
+            return [replace(t, reads=[(f"{zone}:{side}:{kind}", w) if (p, w) == ready else (p, w) for p, w in t.reads])]
+        ending = t.provenance.get("granted")
+        out = [t]
+        for where in (*(("tapped", "new") if again else ()), "atk", "done", "struck", "blocking", "blockedKind"):
+            place = self.net.place(f"{where}:{side}:{kind}", "combat" if where not in IDLE_ZONES else "card", side)
+            moved = next((arc for arc in t.inputs if arc[0] == ready[0]), None) if not again else None
+            out.append(replace(
+                t, id=f"{t.id}@source:{where}", label=f"{t.label} ({where})",
+                inputs=[arc for arc in t.inputs if arc is not moved],
+                reads=[(place, const(1)) if arc is ready else arc for arc in t.reads], guards=list(t.guards),
+                outputs=[*(arc for arc in t.outputs if again or arc[0] != ending), *(
+                    [approximation_arc(self.net, "Indestructible")] if side == "opponent" and not again else [])],
+                resets=list(t.resets), transfers=list(t.transfers),
+                provenance={**{k: v for k, v in t.provenance.items() if k != "granted"}, "source": where}))
+        return out
 
     def sacrificed_itself(self, t: Transition, side: str, name: str, rule: Mapping[str, Any]) -> list[Transition]:
         """A cost that sacrifices the source itself without tapping it: the source may be tapped

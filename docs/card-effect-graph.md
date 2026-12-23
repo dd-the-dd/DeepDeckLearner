@@ -1275,6 +1275,24 @@ has several copies of its source to choose from (`approxEachOther`), and the ret
 | tap each | in the move | "becomes tapped" is not read |
 | another effect of the opponent's on each permanent | read on one, flagged (`approxEach`) | those of that one |
 
+#### What cannot be destroyed (`petri_spared`)
+
+Indestructible is a keyword of a creature's kind: printed, gained until end of turn, given by an Aura or an
+Equipment. An effect that destroys such a creature, or the damage marked on it (deathtouch included), leaves it
+where it is (CR 702.12b). No toughness, a sacrifice and exile still take it, and so do -1/-1
+counters dealt in combat (infect, wither). The order of blocks counts no kill of one. A creature that lost all
+its abilities is of a kind without the keyword. A regeneration shield does not save from "can't be regenerated".
+
+What else keeps a permanent from being destroyed is not read, and is flagged (`approxIndestructible`):
+
+| Not read | What is flagged |
+|---|---|
+| a static that gives indestructible to other permanents, umbra armor | each destruction it could prevent, while its source is in play |
+| the opponent gives it to its own creature in combat (a blocker keeps its kind) | that move |
+| another grant, a shield counter, another regeneration of the opponent's | that move |
+| the opponent takes the keyword off my creature | that move |
+| indestructible or a shield counter the Engine shows on a creature whose kind has not got it | the position |
+
 #### The triggers of a cost resolve before the effect (`held_targets`, `_costs_first`)
 
 Paying for a spell or an ability (a creature sacrificed, a card discarded) may set off triggers. They go

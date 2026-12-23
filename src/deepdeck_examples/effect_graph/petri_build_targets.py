@@ -21,6 +21,7 @@ from .petri_ir import (
     GainedExtras,
     _gained_extras,
     _is_type,
+    _keyword_abilities,
     _keywords,
     _mentions_x,
     _node_at,
@@ -890,6 +891,33 @@ class TargetsBuilder(CountersBuilder):
                     continue
                 finish = [Guard(bonus[0][1], "<=", Lin(damage - info["toughness"], tuple((-c, p, h) for c, p, h in bonus[1:]),
                                                        floor=-BIG_GUARD))]
+            spared = "indestructible" in info["keywords"]
+            if spared and effect == "destroyPermanent":
+                # nothing happens to it (CR 702.12b); the move's other effects are done
+                rest = [arc for arc in base.outputs if face is None or arc is not face]
+                out += [Transition(
+                    f"{base.id}@{kind}{'' if zone == 'bf' else '@' + zone}:stays{':mine' if q == side else ''}",
+                    base.kind, base.side, base.card, f"{base.label} -> {kind} (indestructible)",
+                    inputs=list(base.inputs), reads=[*base.reads, (f"{zone}:{q}:{kind}", const(1))],
+                    guards=list(base.guards), outputs=list(rest), generic=base.generic, max_fires=base.max_fires,
+                    provenance={**base.provenance, "target": kind, "effect": effect, "stays": True})
+                        for zone in BATTLEFIELD_ZONES]
+                continue
+            if spared and apart and damage is not None:
+                # its toughness alone decides, not the damage marked on it: one that lives is read
+                # as bigger than it is (as in `_shrink_another`)
+                first, *others = toughness_of(q, kind, info).terms
+                small = Lin((damage - float(info["toughness"])) / first[0],
+                            tuple((-c / first[0], p, h) for c, p, h in others), floor=-BIG_GUARD)
+                rest = [arc for arc in base.outputs if face is None or arc is not face]
+                out += [Transition(
+                    f"{base.id}@{kind}{'' if zone == 'bf' else '@' + zone}:survives", base.kind, base.side, base.card,
+                    f"{base.label} -> {kind}", inputs=list(base.inputs),
+                    reads=[*base.reads, (f"{zone}:{q}:{kind}", const(1))],
+                    guards=[*base.guards, Guard(first[1], ">=", Lin(small.const + 1.0, small.terms, floor=-BIG_GUARD))],
+                    outputs=list(rest), generic=base.generic, max_fires=base.max_fires,
+                    provenance={**base.provenance, "target": kind, "effect": effect}) for zone in BATTLEFIELD_ZONES]
+                finish, apart = [Guard(first[1], "<=", small)], False
             hit = variable if variable is not None else \
                 const(damage) if damage is not None and (effect == "dealDamage" or apart) else None
             if variable is not None and effect != "dealDamage":
@@ -910,10 +938,13 @@ class TargetsBuilder(CountersBuilder):
                         f"{base.id}@{kind}{'' if zone == 'bf' else '@' + zone}:marked{':mine' if q == side else ''}",
                         base.kind, base.side, base.card, f"{base.label} -> {kind} (damage marked)",
                         inputs=list(base.inputs), reads=[*base.reads, *marked_read(zone, q, kind)],
-                        guards=[*base.guards, Guard(f"dmg:{q}:{kind}", "<=", below), *marked_guard(q, kind)],
+                        guards=[*base.guards, *([] if spared and not apart else [Guard(f"dmg:{q}:{kind}", "<=", below)]),
+                                *marked_guard(q, kind)],
                         generic=base.generic,
                         max_fires=base.max_fires, outputs=[*kept, (f"dmg:{q}:{kind}", hit)],
                         provenance={**base.provenance, "target": kind, "effect": effect}))
+                if spared:
+                    continue  # damage, however much, does not destroy it
                 finish = [Guard(f"dmg:{q}:{kind}", ">=", left)]
                 if apart:
                     out += self._shrink_another(base, kept, q, kind, info, hit, effect)
@@ -1238,7 +1269,9 @@ class TargetsBuilder(CountersBuilder):
                 counts = [(f"{place}:{q}", const(1)) for card_type, place in (("Land", "lands"), ("Artifact", "artifacts"))
                           if _is_type(definition, card_type)]
                 zone = {"exilePermanent": "exile", "returnToOwnersHand": "hand"}.get(effect, "gy")
-                gone = [(f"{zone}:{q}", const(1)), *([] if zone == "exile" else [(f"{zone}:{q}:{name}", const(1))]),
+                stays = effect == "destroyPermanent" and any(
+                    a.get("kind") == "indestructible" for a in _keyword_abilities(definition))
+                gone = [] if stays else [(f"{zone}:{q}", const(1)), *([] if zone == "exile" else [(f"{zone}:{q}:{name}", const(1))]),
                         *self._exile_link(base, edge, effect, q, name)]
                 for where in ("bf", "tapped"):
                     if f"{where}:{q}:{name}" not in self.net.places:
@@ -1246,10 +1279,12 @@ class TargetsBuilder(CountersBuilder):
                     out.append(Transition(
                         f"{base.id}@{name}{'' if where == 'bf' else '@' + where}{':mine' if q == side else ''}",
                         base.kind, base.side, base.card, f"{base.label} -> {name}",
-                        inputs=[*base.inputs, (f"{where}:{q}:{name}", const(1)), (f"perms:{q}", const(1)), *counts],
-                        reads=list(base.reads), guards=list(base.guards), generic=base.generic,
+                        inputs=[*base.inputs, *([] if stays else [
+                            (f"{where}:{q}:{name}", const(1)), (f"perms:{q}", const(1)), *counts])],
+                        reads=[*base.reads, *([(f"{where}:{q}:{name}", const(1))] if stays else [])], guards=list(base.guards), generic=base.generic,
                         max_fires=base.max_fires, outputs=[*base.outputs, *gone],
-                        provenance={**base.provenance, "target": name, "effect": effect}))
+                        provenance={**base.provenance, "target": name, "effect": effect,
+                                    **({"stays": True} if stays else {})}))
         return out
 
     def _expand_picked(self, base: Transition, picks: list[tuple[Mapping[str, Any], str, str]]) -> list[Transition]:

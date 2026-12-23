@@ -141,9 +141,9 @@ def test_a_sacrifice_another_cost_takes_a_creature_even_one_that_just_arrived() 
         choose("fodder", {"kind": "permanents", "where": CREATURE, "controller": CONTROLLER, "excludeSource": True})))
     net = build_petri_net([altar, BEAR], [BEAR])
     names = [t for t in net.transitions if t.startswith("act:me:Altar:0")]
-    assert "act:me:Altar:0~Bear@new" in names and not any("~Altar" in t for t in names)
+    assert "act:me:Altar:0+indestructible@Altar~Bear@new" in names and not any("~Altar" in t for t in names)
     marking = main_phase(net, **{"bf:me:Altar": 1, "new:me:Bear": 1, "creatures:me": 2, "perms:me": 2})
-    after = net.fire(marking, "act:me:Altar:0~Bear@new")
+    after = net.fire(marking, "act:me:Altar:0+indestructible@Altar~Bear@new")
     assert after["creatures:me"] == 1 and after["perms:me"] == 1 and after["gy:me"] == 1
     assert after.get("new:me:Bear", 0) == 0
 
