@@ -926,10 +926,18 @@ class StaticsBuilder(BuilderCore):
                     guards.append(guard)
             if not guards:
                 continue
-            for t in self.net.transitions.values():
+            for t in self._moves_and_bases():
                 if t.kind == "activate" and t.side == side and t.provenance.get("card") == name and \
                         t.provenance.get("ability") == index:
                     t.guards.extend(guards)
+
+    def _moves_and_bases(self) -> list[Transition]:
+        """Every move, and the untargeted moves the targeted ones were made from that the net no longer
+        has (`target_bases`): an activation that waits on the stack is read from its base
+        (`held_targets`), so what the activation needs has to be on the base too."""
+        moves = list(self.net.transitions.values())
+        known = {id(t) for t in moves}
+        return moves + list({id(b): b for b in self.target_bases.values() if id(b) not in known}.values())
 
     def _activation_gate(self, side: str, name: str, index: int, condition: Mapping[str, Any]) -> Guard | None:
         """The guard of one conjunct of an `activationCondition`, or None when the net cannot read it."""
@@ -1029,7 +1037,7 @@ class StaticsBuilder(BuilderCore):
         `enchants:` place is built."""
         if not self.attached_prohibitions:
             return
-        for t in self.net.transitions.values():
+        for t in self._moves_and_bases():
             if t.kind not in {"activate", "mana"} or t.side is None or t.card is None or t.id.startswith("equip:"):
                 continue
             q = str(t.side)

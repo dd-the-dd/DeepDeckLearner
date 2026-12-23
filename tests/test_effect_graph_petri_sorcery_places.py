@@ -78,6 +78,27 @@ def test_the_end_of_combat_takes_every_creature_out_of_it() -> None:
                 assert (place in moved) == (attacks != (zone == "blocking")), place
 
 
+def test_an_activation_that_waits_on_the_stack_keeps_its_timing() -> None:
+    # the opponent's Bolt may take the target first, so the activation waits on the stack
+    net = build_petri_net(MINE, THEIRS)
+
+    def activations(step: str, sorcery: bool) -> dict[str, list[Any]]:
+        marking = initial_marking(net, active="me", step=step, life=20)
+        marking.update({"window:sorcery:me": 1 if sorcery else 0, "bf:me:Sage": 1, "bf:me:Monk": 1, "bf:me:Imp": 1,
+                        "creatures:me": 3, "perms:me": 3, "bf:opponent:Bear": 1, "creatures:opponent": 1,
+                        "perms:opponent": 1})
+        ready = [t for t in net.enabled_transitions(net.settle(marking)) if t.kind == "activate"]
+        return {card: [t for t in ready if t.card == card] for card in ("Sage", "Monk", "Imp")}
+
+    main, fight = activations("main1", True), activations("declareBlockers", False)
+    assert all(main.values()) and any("held" in t.provenance for t in main["Sage"])
+    assert fight["Imp"] and not fight["Sage"] and not fight["Monk"]
+    # and once activated, it resolves without asking for its timing again
+    windows = ("phase:", "window:sorcery:")
+    for t in (t for card in ("Sage", "Monk") for t in main[card] if "held" in t.provenance):
+        assert not [g.place for r in net.resolvers[t.provenance["held"]] for g in r.guards if g.place.startswith(windows)]
+
+
 @pytest.mark.parametrize("seed", range(6))
 def test_no_move_left_out_could_be_made_in_a_position_reached(seed: int, monkeypatch: pytest.MonkeyPatch) -> None:
     kept = set(build_petri_net(MINE, THEIRS).transitions)
@@ -100,10 +121,10 @@ def test_no_move_left_out_could_be_made_in_a_position_reached(seed: int, monkeyp
     marking = initial_marking(net, active="me", step="main1", life=20)
     for side in net.players:
         for card in ("Bear", "Guard", "Lancer", *(("Sage", "Monk") if side == "me" else ())):
-            marking[f"bf:{side}:{card}"] = 1
+            marking[f"bf:{side}:{card}"] = 3
         for card in ("Axe", "Bolt"):
             marking[f"hand:{side}:{card}"] = 1
-        marking[f"hand:{side}"], marking[f"creatures:{side}"], marking[f"perms:{side}"] = 2, *[5 if side == "me" else 3] * 2
+        marking[f"hand:{side}"], marking[f"creatures:{side}"], marking[f"perms:{side}"] = 2, *[15 if side == "me" else 9] * 2
         marking[f"lib:{side}"] = 30
     marking = net.settle(marking)
     fought = mains = 0
@@ -117,9 +138,10 @@ def test_no_move_left_out_could_be_made_in_a_position_reached(seed: int, monkeyp
         moves = [t for t in net.enabled_transitions(marking)]
         if not moves:
             break
-        # attacks and blocks come first, so that the walks fight
+        # attacks and blocks come first, and most other moves are passes, so that the walks fight
         combat = [t for t in moves if t.kind in {"attack", "block"}]
-        waiting = net.settle(net.fire(marking, pick.choice(combat or moves)))
+        passes = [t for t in moves if t.kind == "pass"] if pick.random() < 0.6 else []
+        waiting = net.settle(net.fire(marking, pick.choice(combat or passes or moves)))
         assert not [t.id for t in left_out if net.enabled(waiting, t)]  # nor while it waits on the stack
         marking = net.settle(net.resolve_held(waiting))
     assert fought and mains
