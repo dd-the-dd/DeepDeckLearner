@@ -228,7 +228,7 @@ def test_reanimator_search_finds_entomb_then_reanimate_first(reanimator_lines: t
     top = lines[0]
     roles = {g.role: set(g.cards()) for g in top.groups}
     assert roles["binner"] == {"Entomb"}
-    assert roles["reanimation"] == {"Reanimate", "Goryo's Vengeance"}  # the OR over reanimation spells
+    assert roles["reanimation"] == {"Reanimate", "Animate Dead", "Goryo's Vengeance"}  # the OR over reanimation spells
     assert {"Griselbrand", "Atraxa, Grand Unifier"} <= set(top.goal)
     assert top.method == "exact" and 0.15 < top.curve[1] < 0.3 and top.curve[3] > top.curve[1]
     reanimate_only = LineModel([g if g.role != "reanimation" else

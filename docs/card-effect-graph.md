@@ -330,7 +330,6 @@ Chains get `achievableTurn`.
 The weight is the mean delay, in turns, of the opponent's key threats.
 
 **Limits:**
-- Animate Dead's IR has no reanimation, so it is not a route.
 - Random mill (Stitcher's Supplier, surveil) does not count as binning.
 - The clock is deterministic and optimistic: one threat a turn, with no blockers or removal.
 

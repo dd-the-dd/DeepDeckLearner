@@ -311,7 +311,9 @@ class CardWalker:
         self.event = (rule.get("event") or {}) if kind == "triggeredAbility" else {}
         # "When it enters untapped" (Mystic Sanctuary): the trigger needs the card to enter untapped.
         entry = ((rule.get("event") or {}).get("entryState") or {}) if kind == "triggeredAbility" else {}
-        self.ability_node(i, kind, kind, **({"entersUntapped": True} if entry.get("tapped") is False else {}))
+        own_entry = self.event.get("kind") == "enterBattlefield" and (self.event.get("object") or {}).get("kind") == "self"
+        self.ability_node(i, kind, kind, **({"entersUntapped": True} if entry.get("tapped") is False else {}),
+                          **({"ownEntry": True} if own_entry else {}))
         if kind == "triggeredAbility":
             self.trigger(rule.get("event") or {}, f"{path}.event")
         condition = rule.get("condition")
@@ -1196,6 +1198,8 @@ class CardWalker:
             # The card itself, from wherever it is (a spell going back to the library, a dredger).
             return {"zone": {"kind": "graveyard" if "Instant" in self.type_line or "Sorcery" in self.type_line
                              else "battlefield"}, "where": None, "count": {"kind": "integer", "value": 1}}
+        if kind == "attachedObject" and (cards.get("attachment") or {}).get("kind") == "self":
+            return self.enchanted_card()
         if kind == "setDifference":
             left = self.bound(cards.get("left") or {})
             return None if left is None else {k: v for k, v in left.items() if k != "count"}
@@ -1207,6 +1211,18 @@ class CardWalker:
         if kind in {"filterObjects", "cards"}:
             inner = self.bound(cards.get("objects") or {}) if kind == "filterObjects" else {"zone": cards.get("zone")}
             return None if inner is None else {**inner, "where": cards.get("where") or inner.get("where")}
+        return None
+
+    def enchanted_card(self) -> dict[str, Any] | None:
+        """The card this Aura is attached to when it enchants a card in a graveyard (Animate Dead): the
+        zone and the filter are its enchant ability's (CR 303.4a), and it is chosen as the Aura is cast.
+        None for an Aura on a permanent."""
+        for rule in self.definition.get("rules") or []:
+            ability = (rule.get("ability") or {}) if isinstance(rule, Mapping) else {}
+            zone = ability.get("zone") if ability.get("kind") == "enchant" else None
+            if isinstance(zone, Mapping) and zone.get("kind") in {"graveyard", "anyGraveyard"}:
+                return {"zone": zone, "where": ability.get("where"), "count": {"kind": "integer", "value": 1},
+                        "chosen": True}
         return None
 
     def event_card(self) -> dict[str, Any] | None:
