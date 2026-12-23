@@ -316,7 +316,9 @@ class ZonesBuilder(TargetsBuilder):
         copies are counted by name (`exile:foe:name`) and their library is shuffled (its known top
         and seen cards are forgotten, `known_library_order`). A copy drawn from a library I have
         not seen is no known copy: I do not know which card it was (`drawnUnseen:foe:name`, filled
-        by `unseen_draws`), so naming it exiles only the others. Approximation, flagged on the moves
+        by `unseen_draws`), so naming it exiles only the others. Nor does a mill of cards I do not
+        know change the copies by name: of the library's, only those surely left count (its cards
+        less the copies of the other names). Approximation, flagged on the moves
         (`approximate`): copies in the part of their hand or library the net does not know are
         not searched (no card is assumed there)."""
         from .graph import other
@@ -341,19 +343,25 @@ class ZonesBuilder(TargetsBuilder):
                 # the copies of the hand I know of: not those drawn unseen
                 drawn = self.net.place(f"drawnUnseen:{foe}:{name}", "rule", foe, conserved=False) \
                     if foe != "me" and "hand" in searched else None
+                # the copies of the other names, which may be the cards left in the library
+                others = tuple(f"lib:{foe}:{n}" for n in sorted(self.counts.get(foe, {}))
+                               if n != name and f"lib:{foe}:{n}" in self.net.places)
                 for first in range(len(zones)):
                     arcs: list[tuple[str, Expr]] = []
                     out: list[tuple[str, Expr]] = []
                     before: list[str] = []  # the zones emptied first, greedily: N less theirs is left
                     for zone, place in zones[first:]:
                         rest: Expr = Lin(float(most), tuple((-1.0, p, False) for p in before), floor=0.0)
-                        there = tokens(place)
+                        there: Expr = tokens(place)
                         if drawn is not None and f"hand:{foe}:{name}" in before:
                             # (`drawn` may count one that has left the hand since: never more than N)
                             rest = Least(const(float(most)), Lin(
                                 float(most), (*((-1.0, p, False) for p in before), (1.0, drawn, False)), floor=0.0))
                         elif drawn is not None and zone == "hand":
                             there = Lin(0.0, ((1.0, place, False), (-1.0, drawn, False)), floor=0.0)
+                        if zone == "lib":
+                            there = Least(there, Lin(0.0, ((1.0, f"lib:{foe}", False),
+                                                           *((-1.0, p, False) for p in others)), floor=0.0))
                         taken: Expr = Least(rest, there)
                         arcs += [(place, taken), (f"{zone}:{foe}", taken)]
                         out += [(f"exile:{foe}", taken), (exiled, taken)]
@@ -367,10 +375,12 @@ class ZonesBuilder(TargetsBuilder):
                     zone, place = zones[first]
                     suffix = "" if zone == "gy" else f"@{zone}"
                     least = Lin(1.0, ((1.0, drawn, False),)) if drawn is not None and zone == "hand" else const(1)
+                    sure = [Guard(f"lib:{foe}", ">=", Lin(1.0, tuple((1.0, p, False) for p in others)))] \
+                        if zone == "lib" else []
                     self.net.add(mark_approximate(self.net, replace(
                         t, id=f"{t.id}#named:{name}{suffix}",
                         label=f"{t.label}, naming {name}{'' if zone == 'gy' else ' (' + zone + ')'}",
-                        inputs=[*t.inputs, *arcs], guards=[*t.guards, Guard(place, ">=", least)],
+                        inputs=[*t.inputs, *arcs], guards=[*t.guards, Guard(place, ">=", least), *sure],
                         outputs=[*t.outputs, *out], provenance={**t.provenance, "named": name}),
                         "NamedSearch", "copies in the unknown hand and library are not searched"))
 

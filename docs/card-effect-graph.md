@@ -1247,7 +1247,8 @@ outcome, a card the list does not hold (`draw:opponent@unseen`, a card in hand w
 the list may only be the cards seen so far. The draw is never mine to choose, even when I know my own
 library whole, and a dredge the opponent may make instead is one of the outcomes. What was drawn stays
 hidden from me: a move that names a card does not count the copies drawn this way
-(`drawnUnseen:opponent:<card>`).
+(`drawnUnseen:opponent:<card>`). Nor does it count, in a library shown to me, a copy that a mill of
+cards I do not know may have taken: only the copies surely left there.
 
 When the opponent's library is shown to me, its cards are in the net like the cards seen in the other
 zones, so each is drawn by name, in order. A shown card the net has no place for (a net built from a
