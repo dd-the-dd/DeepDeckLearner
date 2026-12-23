@@ -359,7 +359,7 @@ class ZonesBuilder(TargetsBuilder):
                         label=f"{t.label}, naming {name}{'' if zone == 'gy' else ' (' + zone + ')'}",
                         inputs=[*t.inputs, *arcs], guards=[*t.guards, Guard(place, ">=", const(1))],
                         outputs=[*t.outputs, *out], provenance={**t.provenance, "named": name}),
-                        "NamedSearch", "copies in the unknown hand and library are not searched"))
+                        "NamedSearch" if t.side == "me" else "TheirNamedSearch", "copies in the unknown hand and library are not searched"))
 
     def owed_pick_moves(self) -> None:
         """A card the other player picks among their own as a move of mine resolves ("each player

@@ -294,6 +294,7 @@ from .petri_net import mark_approximate as mark_approximate
 from .petri_net import merge_duplicates as merge_duplicates
 from .petri_net import net_summary as net_summary
 from .petri_net import tokens as tokens
+from .petri_net import unsure_places as unsure_places
 from .petri_turn import POISON as POISON
 from .petri_turn import _set_phase as _set_phase
 from .petri_turn import _step_pass as _step_pass

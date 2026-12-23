@@ -61,6 +61,8 @@ class ChildGenerator(DamageThrough):
                 out.append((steps, Node(child, mine=True)))
                 continue
             steps, child = self._follow(steps, child)
+            if self._unsure_answers and self.terminal(child, horizon=False) == "win":
+                child = {**child, **self.unsure_answer(node.marking)}  # they had priority before it
             last_kind = self.net.transitions[steps[-1].transition].kind
             into_blocks = last_kind == "pass" and child.get(phase_place(self.player, "declareBlockers"), 0.0) >= 1
             out.append((steps, Node(child, mine=False, blocks_ok=into_blocks)))
@@ -137,6 +139,7 @@ class ChildGenerator(DamageThrough):
             touched.update(self._growing.get(place, ()))
         touched.update(self._their_order[tid] for tid in their_plan if tid in self._their_order)
         touched.update(self._their_instant)
+        touched.update(self._their_unsure)
         if self._against_held and self.net.waiting(node.marking):
             touched.update(self._against_held)
         choices = self.their_moves.choices

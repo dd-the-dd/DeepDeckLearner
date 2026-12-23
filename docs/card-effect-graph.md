@@ -1270,6 +1270,18 @@ mana spent on it. The opponent's cast is one step: what it reads of a prowess cr
 the bonus, and a proof through a cast whose trigger reads what its effect changes says so
 (`approxCastOrder`).
 
+#### An approximation is no proof (`unsure_places`, `petri_unread.py`)
+
+A position reached through an approximation that may favour me is cut: the search never wins it, and
+looks for a line that does without. A disproof resting on such a cut is `UNPROVEN`, and the agent
+counts each one by name (`disproof.source.approx...`). Only the approximations known never to favour
+me are left out (`HARMLESS_APPROX`). One of them is an answer of the opponent's the net leaves unread
+(`approxUnread<Effect>`): an ability or a spell of theirs that would change nothing but what its costs
+do, or that prevents damage. It counts only while they can use it: with the mana spent, the permanent
+tapped or the timing wrong, a proof stands. Effects that only look at cards, order or choose them flag
+nothing. Not covered: a triggered or static ability of theirs left unread, and a move of theirs of
+which only a part is unread (other than the prevention of damage).
+
 #### An Aura put onto the battlefield without being cast (`returned_auras`)
 
 An Aura a move returns from a graveyard (or puts from a hand or a library) enters attached to a
