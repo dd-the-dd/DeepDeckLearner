@@ -23,7 +23,7 @@ else is added. It is an estimate: it never proves a move, nor rules one out (doc
 
 from __future__ import annotations
 
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from math import exp, factorial
@@ -71,11 +71,9 @@ class DeckAnswers:
     def of_deck(cls, deck: Sequence[Mapping[str, Any]], lines: DeckLines) -> DeckAnswers:
         from .graph import _main_deck
 
-        cards = {str(c["name"]): c for c in _main_deck(deck)}
-        count: dict[str, float] = defaultdict(float)
-        for card in deck:
-            if str(card.get("name")) in cards and not count[str(card["name"])]:
-                count[str(card["name"])] = float(card.get("quantity") or 1)
+        main = _main_deck(deck)
+        cards = {str(c["name"]): c for c in main}
+        count = Counter(str(c["name"]) for c in main)  # an entry a copy, as the marking's library counts them
         size = sum(count.values())
         any_creature = Target("", "", frozenset({"Creature"}), 1.0, frozenset(), spell=True)
         found: dict[str, tuple[Answer, ...]] = {}
@@ -355,6 +353,8 @@ class FirstToWinPotential(Potential):
         made = _mana(seen.mana, held + seen.unknown * rates.land, rates.land)
         curves: dict[tuple[str, ...], tuple[list[float], float, Any]] = {}
         for line in self.lines.lines:
+            if line.family == "landDrop":
+                continue  # a land's body counts once in play: in hand it would make playing the land a loss
             if self.tick is not None:
                 self.tick()
             curve = _extended(self.lines.assembled(line, seen))

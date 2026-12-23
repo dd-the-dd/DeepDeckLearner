@@ -26,7 +26,9 @@ tests in `tests/test_effect_graph_first_to_win.py`):
 - both sides' threats, answers and mana go through the same count; the opponent's hidden cards are read as
   a deck like mine with an unknown hand, so an even position is worth about 0;
 - a card in either hand, a land or a creature is worth what it changes in the race. v3.2's flat price for a
-  card spent for nothing (`Potential.card_lost`) is gone, since the hand is already counted.
+  card spent for nothing (`Potential.card_lost`) is gone, since the hand is already counted;
+- a land that is or makes a creature is a threat once in play, not before: counted in hand, playing it
+  would look like losing a threat.
 
 Estimates it rests on: threats are independent, a creature still to come is never blocked, a side stops
 attackers only with creatures that survive or kill, and the opponent's deck is not really mine. As in

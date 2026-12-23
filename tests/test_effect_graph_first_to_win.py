@@ -114,6 +114,30 @@ def test_the_part_of_a_filter_nobody_reads_does_not_refuse_everything() -> None:
     assert _known({"kind": "or", "operands": [creature_only, color]}) is None
 
 
+def test_every_copy_of_a_card_is_counted_a_game_giving_the_deck_card_by_card() -> None:
+    answers = DeckAnswers.of_deck(DECK, DeckLines.of_deck(DECK))
+    assert answers.copies == {"Bear": 16, "Kill": 8, MOUNTAIN["name"]: 16}
+    assert (answers.rates.answer, answers.rates.land) == (8 / 40, 16 / 40)
+
+
+def test_a_land_that_is_a_creature_is_a_threat_once_in_play_and_not_before() -> None:
+    grove = {**MOUNTAIN, **creature("Grove", 1, 1), "typeLine": "Land Creature — Mountain Dryad", "manaCost": "",
+             "rules": MOUNTAIN.get("rules") or []}
+    deck = [*DECK, *[grove] * 4]
+    lines = DeckLines.of_deck(deck)
+    assert "landDrop" in {line.family for line in lines.lines}
+    net = build_petri_net(deck, deck)
+    valued = FirstToWinPotential(net, lines, land_finders=True, answers=DeckAnswers.of_deck(deck, lines))
+    base = initial_marking(net, active="me", step="precombatMain", life=20)
+    base.update({"lib:me": 40, "lib:opponent": 40, "hand:opponent": 4, "lands:opponent": 2, "lib:me:Bear": 14})
+    held = {**base, "hand:me": 1, "hand:me:Grove": 1}
+    played = {**base, "bf:me:Grove": 1, "lands:me": 1, "creatures:me": 1}
+    before, after = valued._side(held, "me"), valued._side(played, "me")
+    assert not before.board and "Grove" not in {t.target.card for t in before.coming if t.target}
+    assert [t.target.card for t in after.board if t.target] == ["Grove"]
+    assert valued.note(played, "me") >= valued.note(held, "me")
+
+
 def test_a_slow_deck_draws_more_than_one_copy_of_its_creature() -> None:
     lines = DeckLines.of_deck(DECK)
     net, marking = position()
