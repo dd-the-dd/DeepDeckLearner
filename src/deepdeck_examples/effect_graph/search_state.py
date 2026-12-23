@@ -19,7 +19,7 @@ from typing import Any
 from .holdings import Holdings
 from .landmarks import arcs_of
 from .loop_steps import LOOP_K_MAX, LoopBudget
-from .mover import Mover, unlockers
+from .mover import Mover, base_id, unlockers
 from .petri import (
     STEPS,
     Lin,
@@ -155,7 +155,8 @@ class SearchState:
         # tokens (a removal, a tap): the relaxation ignores blocks, so it never needs a removal
         owed_places = {f"edict:{self.opponent}"} | {str(t.provenance["owes"]) for t in net.transitions.values()
                                                      if t.provenance.get("owes") and t.side == self.opponent}
-        self.interaction = {t.id for t in net.transitions.values()
+        every = net.moves()  # a move's payments too (`petri_net.Moves`): these sets hold ids
+        self.interaction = {t.id for t in every
                             if t.kind in CHOICES and t.side == player
                             and (any(p.split(":")[1:2] == [self.opponent] and p.startswith(("bf:", "new:"))
                                      for p, _ in t.inputs)
@@ -167,9 +168,10 @@ class SearchState:
         safe = {place for t in net.transitions.values() if t.kind == "lose" and t.side == player
                 for g in t.guards if g.op == ">=" and isinstance(g.rhs, Lin)
                 for c, place, _ in g.rhs.terms if c > 0}
-        self.survival = {t.id for t in net.transitions.values()
+        self.survival = {t.id for t in every
                          if t.kind in CHOICES and t.side == player and any(p in safe for p, _ in t.outputs)}
-        self.survival_only = self.survival - set(self.me.compiled) - self.interaction
+        self.survival_only = {t.id for t in every if t.id in self.survival and t.id not in self.interaction
+                              and base_id(t) not in self.me.compiled}
         """The survival moves no other reason keeps: held out while nothing threatens me."""
         self.unlockers = unlockers(net, player)
         """My moves that take one of my own permanents away to open something (`unlockers`): the

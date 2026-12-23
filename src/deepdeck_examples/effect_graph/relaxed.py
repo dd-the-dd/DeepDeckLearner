@@ -69,6 +69,7 @@ from dataclasses import dataclass, field, replace
 from typing import Any
 
 from .petri import STEPS, Expr, Least, PetriNet, Transition, Unless
+from .petri_net import GENERIC_FIRST
 
 INF = math.inf
 CHOICES = frozenset({"cast", "land", "mana", "activate", "trigger", "attack", "block", "assign"})
@@ -303,7 +304,9 @@ class Relaxation:
         kept: list[tuple[str, tuple[str, ...], tuple[str, ...]]] = []
         bodies: dict[str, tuple[str, ...]] = {}
         for pid, body, places in pumps:
-            moves = tuple(dict.fromkeys(t for t in body if t in self.net.transitions))
+            # (a payment with one colour first is relaxed as the move it pays for, `petri_net.Moves`)
+            own = (t.rsplit(GENERIC_FIRST, 1)[0] for t in body)
+            moves = tuple(dict.fromkeys(t for t in own if t in self.net.transitions))
             needs = tuple(t for t in moves if t in self.compiled)
             grows = tuple(dict.fromkeys(places))
             if needs and grows and pid not in bodies:

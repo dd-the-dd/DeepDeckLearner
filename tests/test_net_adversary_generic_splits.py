@@ -77,7 +77,7 @@ def test_the_opponent_s_splits_are_answers_at_once() -> None:
     marking.update({"mana:opponent": 3, "mana:opponent:R": 1, "mana:opponent:U": 1, "mana:opponent:B": 1,
                     "hand:opponent:Big Bolt": 1, "hand:opponent": 1})
     search = AndOrSearch(net, "me")
-    big = [t for t in net.transitions.values() if t.id.startswith("cast:opponent:Big Bolt")]
+    big = [t for t in net.moves() if t.id.startswith("cast:opponent:Big Bolt")]
     replies = {steps[-1].transition for steps, _ in search.their_moves.moves(marking, choices=big, forced=False)}
     assert any("@gen:B" in r for r in replies) and any("@gen:" not in r for r in replies)
 

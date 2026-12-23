@@ -759,7 +759,7 @@ def _this_turn(search: AndOrSearch, position: Mapping[str, float]) -> int | None
     found = search.h(position)
     if found.h == INF or f"pass:{search.player}:cleanup" in found.plan:
         return None  # out of reach, or a win of a later turn
-    moves = [search.net.transitions[tid] for tid in found.plan if tid in search.net.transitions]
+    moves = [search.net.transitions[tid] for tid in found.plan if search.net.move(tid) is not None]
     return sum(t.kind in MY_ACTIONS and t.side == search.player for t in moves)
 
 

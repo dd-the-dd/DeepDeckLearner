@@ -219,11 +219,91 @@ class Transition:
         return item
 
 
+GENERIC_FIRST = "@gen:"
+"""The id tag of a move paying its generic with one colour first (`Moves`): its base move's id, then
+the tag and the colour."""
+
+
+class Moves(dict[str, Transition]):
+    """The net's transitions by id, and the payments of their generic cost, derived when asked for.
+
+    The generic part of a cost may be paid with any mana in the pool (CR 601.2h, 106.4). `fire` pays
+    it greedily (colourless first, then the most plentiful colour), one fixed choice, when a later
+    cost may need the colour it spends. So each move with a constant generic part has one more payment
+    per colour: one of its generic paid with that colour, the rest as before (`{id}@gen:{colour}`).
+    One whose payment is the greedy one reaches the same marking as the move; colourless, always spent
+    first, has none.
+
+    These payments are not entries: iterating, `len` and `in` see the net's own moves, so the passes
+    that build, prune and relax the net do not go through five copies of each. Looking one up by its
+    id (`moves[id]`, `PetriNet.move`) gives it, the same object each time, and `PetriNet.moves` lists
+    them for what chooses among moves (`Mover`)."""
+
+    def __init__(self, items: Mapping[str, Transition] | None = None, colors: Mapping[str, str] | None = None) -> None:
+        super().__init__(items or {})
+        self.colors: dict[str, str] = dict(colors or {})
+        """Per side, the colours its mana may have: the ones it may pay a generic part with first."""
+        self._payments: dict[str, Transition] = {}
+
+    def __missing__(self, tid: str) -> Transition:
+        found = self._payments.get(tid)
+        if found is None:
+            base, tag, color = tid.rpartition(GENERIC_FIRST)
+            found = self._pay_first(dict.get(self, base), color) if tag else None
+            if found is None:
+                raise KeyError(tid)
+            self._payments[tid] = found
+        return found
+
+    def payments(self, t: Transition) -> list[Transition]:
+        """The payments of the move `t` with one colour first."""
+        if t.generic is None or t.urgent:
+            return []
+        out = []
+        for color in self.colors.get(t.generic[0], ""):
+            tid = f"{t.id}{GENERIC_FIRST}{color}"
+            made = self._payments.get(tid) or self._pay_first(t, color)
+            if made is not None:
+                self._payments[tid] = made
+                out.append(made)
+        return out
+
+    def _pay_first(self, t: Transition | None, color: str) -> Transition | None:
+        """`t` paying one of its generic with `color`; None when it has no such payment."""
+        # (a settling move is nobody's choice; a price asked of me, `offer`, is paid greedily)
+        if t is None or t.generic is None or t.urgent or t.provenance.get("offer"):
+            return None
+        side, amount = t.generic
+        n = amount.constant()
+        if n is None or n < 1 or not color or color not in self.colors.get(side, ""):
+            return None
+        inputs = list(t.inputs)
+        for target in (f"mana:{side}:{color}", f"mana:{side}"):
+            at = [i for i, (p, _) in enumerate(inputs) if p == target]
+            if not at:
+                inputs.append((target, const(1)))
+            elif len(at) == 1 and (w := inputs[at[0]][1].constant()) is not None:
+                inputs[at[0]] = (target, const(w + 1))
+            else:
+                return None
+        guards, outputs = list(t.guards), list(t.outputs)
+        if t.max_fires is not None:
+            # a limited move's payments count against its own limit (`fired:<move>`)
+            guards.append(Guard(f"fired:{t.id}", "<=", const(t.max_fires - 1)))
+            outputs.append((f"fired:{t.id}", const(1)))
+        return replace(
+            t, id=f"{t.id}{GENERIC_FIRST}{color}", label=f"{t.label} (pays its generic with {color} first)",
+            inputs=inputs, reads=list(t.reads), guards=guards, outputs=outputs, max_fires=None,
+            resets=list(t.resets), transfers=list(t.transfers),
+            generic=(side, const(n - 1)) if n > 1 else None,
+            provenance={**t.provenance, "genericFirst": color})
+
+
 class PetriNet:
     def __init__(self, players: Sequence[str]) -> None:
         self.players = tuple(players)
         self.places: dict[str, Place] = {}
-        self.transitions: dict[str, Transition] = {}
+        self.transitions: dict[str, Transition] = Moves()
         self.unclassified: Counter[str] = Counter()
         """IR shapes this net could not turn into arcs (a static's modifier kind, a trigger event)."""
         self.families: Counter[str] = Counter()
@@ -270,6 +350,8 @@ class PetriNet:
         self._anchors: dict[str | None, list[tuple[int, Transition]]] = {}
         self.kernel: Any = None
         """The compiled integer net (`netkernel.attach`); None: the Python code below runs."""
+        self.kernel_moves: Any = None
+        """The moves the kernel was built for, counted (`netkernel._Count`)."""
         self.full: PetriNet | None = None
         """The net this one was pruned from (`prune.pruned`): a position is read through it."""
         # each `held:` place's resolutions and fizzle, in order (`held_targets`, `resolve_held`)
@@ -316,6 +398,21 @@ class PetriNet:
         return any(place.split(":", 1)[0] in COMBAT_ZONES and (weight.constant() or 0.0) >= 1.0
                    for place, weight in (*t.inputs, *t.reads))
 
+    def move(self, tid: str) -> Transition | None:
+        """The transition of this id, a payment derived from one included (`Moves`); None when there is none."""
+        try:
+            return self.transitions[tid]
+        except KeyError:
+            return None
+
+    def moves(self) -> list[Transition]:
+        """Every transition, then each one's payments with one colour first (`Moves`)."""
+        out = list(self.transitions.values())
+        if isinstance(self.transitions, Moves):
+            out += [made for t in self.transitions.values() if t.generic is not None
+                    for made in self.transitions.payments(t)]
+        return out
+
     # semantics
 
     def enabled(self, marking: Mapping[str, float], transition: Transition) -> bool:
@@ -349,7 +446,7 @@ class PetriNet:
         """Enabled transitions; only the urgent ones (state-based losses) while any is enabled."""
         if self.kernel is not None and (done := self.kernel.enabled_transitions(marking)) is not None:
             return done  # type: ignore[no-any-return]
-        ready = [t for t in self.transitions.values() if self.enabled(marking, t)]
+        ready = [t for t in self.moves() if self.enabled(marking, t)]
         urgent = [t for t in ready if t.urgent]
         if urgent:
             top = max(t.priority for t in urgent)

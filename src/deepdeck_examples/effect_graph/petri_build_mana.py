@@ -24,7 +24,7 @@ from .petri_ir import (
     _pool_arcs,
 )
 from .petri_kinds import UNKNOWN_KINDS, counted_kind
-from .petri_net import ORDER, Expr, Guard, Lin, Transition, const
+from .petri_net import ORDER, Expr, Guard, Lin, Moves, Transition, const
 from .petri_turn import life_payable
 from .petri_zones import COLORS, IDLE_ZONES, PRIORITY_MOVES, SACRIFICE_ZONES
 
@@ -423,53 +423,19 @@ class ManaBuilder(EffectsBuilder):
         return made
 
     def generic_splits(self) -> None:
-        """The generic part of a cost may be paid with any mana in the pool (CR 601.2h, 106.4):
-        `fire` pays it greedily (colourless first, then the most plentiful colour), one fixed
-        choice, when a later cost may need the colour it spends. Each move with a constant generic
-        part gets one variant per colour that pays one of it with that colour, the rest as before:
-        one per distinct first mana spent. A variant whose payment is the greedy one reaches the
-        same marking as the move (a search's seen markings drop it); colourless, always spent
-        first, has none. Only the colours the net makes for that player (`colors_made`): a
-        variant for another could never be paid, and a spell with many variants of its own (a
-        target times a sacrificed creature) had five more of each. Mana already in the pool that
-        no move makes is still spent by the greedy payment. Every colour for a player the net
-        knows no source of."""
+        """Which colours may pay the generic part of a player's costs first (`petri_net.Moves`, which
+        derives those payments): only the colours the net makes for that player (`colors_made`), as
+        another could never be paid, or every colour for a player the net knows no source of. Mana
+        already in the pool that no move makes is still spent by the greedy payment."""
         made = self.colors_made()
-        for t in list(self.net.transitions.values()):
-            if t.generic is None:
-                continue
-            side, amount = t.generic
-            n = amount.constant()
-            if n is None or n < 1:
-                continue
-            pool = f"mana:{side}"
-            for color in COLORS:
-                if color == "C" or made[side] and color not in made[side]:
-                    continue
-                place = f"mana:{side}:{color}"
-                inputs, ok = list(t.inputs), True
-                for target in (place, pool):
-                    at = [i for i, (p, _) in enumerate(inputs) if p == target]
-                    if not at:
-                        inputs.append((target, const(1)))
-                    elif (w := inputs[at[0]][1].constant()) is not None and len(at) == 1:
-                        inputs[at[0]] = (target, const(w + 1))
-                    else:
-                        ok = False
-                if not ok:
-                    continue
-                guards, outputs = list(t.guards), list(t.outputs)
-                if t.max_fires is not None:
-                    # a limited move's variants count against its own limit (`fired:<move>`)
-                    fired = self.net.place(f"fired:{t.id}", "rule", side, conserved=False)
-                    guards.append(Guard(fired, "<=", const(t.max_fires - 1)))
-                    outputs.append((fired, const(1)))
-                self.net.add(replace(
-                    t, id=f"{t.id}@gen:{color}", label=f"{t.label} (pays its generic with {color} first)",
-                    inputs=inputs, reads=list(t.reads), guards=guards, outputs=outputs, max_fires=None,
-                    resets=list(t.resets), transfers=list(t.transfers),
-                    generic=(side, const(n - 1)) if n > 1 else None,
-                    provenance={**t.provenance, "genericFirst": color}))
+        moves = self.net.transitions
+        assert isinstance(moves, Moves)
+        moves.colors = {side: "".join(c for c in COLORS if c != "C" and (not made[side] or c in made[side]))
+                        for side in self.net.players}
+        for t in moves.values():
+            if t.generic is not None and t.max_fires is not None:
+                # a limited move's payments count against its own limit
+                self.net.place(f"fired:{t.id}", "rule", t.side, conserved=False)
 
     def colors_spent_counters(self) -> None:
         """A creature that enters with a +1/+1 counter per colour of mana spent to cast it (a

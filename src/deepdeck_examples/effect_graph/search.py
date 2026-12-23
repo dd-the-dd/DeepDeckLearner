@@ -31,6 +31,7 @@ from typing import Any
 
 from . import netkernel
 from .petri import PetriNet, Transition
+from .petri_net import GENERIC_FIRST
 from .relaxed import CHOICES, INF, Relaxation
 
 MAX_BATCH = 64
@@ -84,10 +85,10 @@ class NetSearch:
         self.relaxation = relaxation or Relaxation(net, self.player, budgets=True)
         relevant = set(self.relaxation.compiled)
         self.candidates: list[Transition] = [
-            t for t in net.transitions.values()
+            t for t in net.moves()
             if not t.urgent and (
                 (t.kind in CHOICES and t.side in (None, self.player)
-                 and (t.id in relevant or t.kind == "block"))  # a block keeps me alive
+                 and (t.id.rsplit(GENERIC_FIRST, 1)[0] in relevant or t.kind == "block"))  # a block keeps me alive
                 or t.kind not in CHOICES
             )
         ]

@@ -31,6 +31,7 @@ from collections import defaultdict
 from collections.abc import Iterable, Mapping
 
 from .petri import PetriNet, Transition
+from .petri_net import Moves
 
 
 def _needs(t: Transition) -> set[str]:
@@ -113,13 +114,17 @@ def closure(net: PetriNet, marked: Iterable[str]) -> tuple[set[str], set[str]]:
     return live, reached
 
 
-def pruned(net: PetriNet, live: set[str]) -> PetriNet:
+def pruned(net: PetriNet, live: set[str], reached: set[str] | None = None) -> PetriNet:
     """A copy of `net` with only the `live` transitions. Places, cards, kinds and the builder's
     tables are shared (the reader may add places to the full net later); the caches built from
     the transitions start empty, and the copy gets its own kernel. `full` is the net it was
-    pruned from, which the reader reads a position through."""
+    pruned from, which the reader reads a position through. `reached`: the places that may be marked;
+    a colour of mana never in a player's pool pays for nothing (`Moves.colors`)."""
     out = copy.copy(net)
-    out.transitions = {tid: t for tid, t in net.transitions.items() if tid in live}
+    colors = net.transitions.colors if isinstance(net.transitions, Moves) else {}
+    if reached is not None:
+        colors = {side: "".join(c for c in known if f"mana:{side}:{c}" in reached) for side, known in colors.items()}
+    out.transitions = Moves({tid: t for tid, t in net.transitions.items() if tid in live}, colors)
     out.resolvers = {place: [t for t in steps if t.id in live] for place, steps in net.resolvers.items()}
     out._urgent = (-1, [])
     out._anchors = {}
@@ -136,7 +141,7 @@ class Pruned:
         self.base = base
         self.size = len(base.transitions)
         live, self.reached = closure(base, seeds(base, markings))
-        self.net = pruned(base, live)
+        self.net = pruned(base, live, self.reached)
         self.dropped = self.size - len(live)
 
     def covers(self, marking: Mapping[str, float]) -> bool:
