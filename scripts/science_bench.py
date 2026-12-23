@@ -477,7 +477,7 @@ async def _play(spec: dict[str, Any]) -> dict[str, Any]:
         "engineMsPerStep": round(1000 * (wall - subject.seconds - opponent.seconds) / max(1, steps), 1),
         "fallbacks": [subject.fallbacks, opponent.fallbacks],
         **({"netPlanner": subject.delegate.summary()} if type(subject.delegate).__name__ in ("NetPlannerAgent", "AdversarialPlannerAgent",
-                                                                                              "NetValueAgent") else {}),
+                                                                                              "NetValueAgent", "FirstToWinAgent") else {}),
         **({"weighed": subject.weighed} if subject.weighed else {}),
         **({"combat": subject.combat} if subject.shadow is not None else {}),
         "seconds": round(time.monotonic() - started, 1),

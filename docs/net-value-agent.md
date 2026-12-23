@@ -15,6 +15,23 @@ The agent chooses its move from the Petri net of the position. Every candidate l
 number, **probability × value**, on one signed scale: positive is my share of the win, negative
 is the opponent's.
 
+## Playbook v4: the same search, valued by who wins first
+
+Seat variant `playbook: "v4"` (`playbook-v4` in local batches, `main-pilot-v4` in the science bench;
+`FirstToWinAgent`), an experiment: nothing selects it and the web app does not list it. It plays the lines
+out as v3.2 does and replaces the number at their end (`effect_graph/first_to_win.py`,
+tests in `tests/test_effect_graph_first_to_win.py`):
+
+- **value = my chance to win first - the opponent's**, turn by turn over 8 turns of each side; nobody: 0;
+- both sides' threats, answers and mana go through the same count; the opponent's hidden cards are read as
+  a deck like mine with an unknown hand, so an even position is worth about 0;
+- a card in either hand, a land or a creature is worth what it changes in the race. v3.2's flat price for a
+  card spent for nothing (`Potential.card_lost`) is gone, since the hand is already counted.
+
+Estimates it rests on: threats are independent, a creature still to come is never blocked, a side stops
+attackers only with creatures that survive or kill, and the opponent's deck is not really mine. As in
+v3.2, Playbook v2 decides while a spell of the opponent's is on the stack.
+
 ## The scale
 
 A player's **share of the win** is how far it has pushed the other player toward a loss, from 0
