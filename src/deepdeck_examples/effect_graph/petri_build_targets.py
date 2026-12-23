@@ -963,7 +963,7 @@ class TargetsBuilder(CountersBuilder):
                     outputs=[*arcs, *outputs, *self._fell(taken[0][0], q, kind)], generic=base.generic,
                     max_fires=base.max_fires,
                     provenance={**base.provenance, "target": kind, "effect": effect,
-                                **({"picks": returned} if returned else {})},
+                                **({"picks": returned, "reenters": True} if returned else {})},
                 )
                 out += self._new_controller_statics(made, side, q, kind, info) \
                     if effect == "gainControlPermanent" and q != side else [made]
@@ -1046,7 +1046,7 @@ class TargetsBuilder(CountersBuilder):
             for k2, s2, taken2, outs2, back2 in singles[i:]:
                 if (back1 is None) != (back2 is None):
                     continue  # a flicker's pair returns both
-                picks = {"picks": f"{back1}+{back2}"} if back1 is not None and back2 is not None else {}
+                picks = {"picks": f"{back1}+{back2}", "reenters": True} if back1 is not None and back2 is not None else {}
                 out.append(Transition(
                     f"{base.id}@{k1}{s1}+{k2}{s2}", base.kind, base.side, base.card,
                     f"{base.label} -> {k1}{s1} and {k2}{s2}",

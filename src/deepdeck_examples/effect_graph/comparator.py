@@ -196,7 +196,8 @@ def observed_view(net: PetriNet, observation: Mapping[str, Any], player_id: str,
                   marking: Mapping[str, float] | None = None,
                   decks: Mapping[str, Sequence[Mapping[str, Any]]] | None = None) -> dict[str, float]:
     """The view of an Engine observation: the view of its marking, with the creatures' live
-    power and toughness and the triggers waiting on the stack read from the Engine's own model."""
+    power and toughness and the triggers waiting on the stack read from the Engine's own model.
+    A power below 0 counts as 0, as the net's does (`power_of`; it deals no damage, CR 107.1b)."""
     if marking is None:
         marking = observed_marking(net, observation, player_id, decks=decks)
     out = dict(view(net, marking))
@@ -217,7 +218,7 @@ def observed_view(net: PetriNet, observation: Mapping[str, Any], player_id: str,
                 definition = _definition(card)
                 power = _number(definition.get("power")) + _number(card.get("powerModifier"))
                 toughness = _number(definition.get("toughness")) + _number(card.get("toughnessModifier"))
-            out[f"power:{side}"] = out.get(f"power:{side}", 0.0) + power
+            out[f"power:{side}"] = out.get(f"power:{side}", 0.0) + max(0.0, power)
             out[f"toughness:{side}"] = out.get(f"toughness:{side}", 0.0) + toughness
     for item in observation.get("stack") or []:
         if isinstance(item, Mapping) and item.get("abilityKind") == "triggeredAbility":

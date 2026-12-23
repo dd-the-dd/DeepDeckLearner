@@ -241,8 +241,7 @@ class StackBuilder(CombatBuilder):
         unless paying takes the target itself (targets come before costs, CR 601.2c, 601.2h). Any move
         that takes one of that kind off the battlefield takes it: where I choose which one leaves, only
         when there is no other; else always, the worst case for me. Resolving needs it; the move
-        fizzles without it. Not read: a permanent that came this turn, exiled and returned by one
-        effect. Run once every move is built."""
+        fizzles without it. Run once every move is built."""
         marks: dict[tuple[str, str], set[str]] = defaultdict(set)
         for mark, target in self.aimed.items():
             marks[target].add(mark)
@@ -288,11 +287,11 @@ class StackBuilder(CombatBuilder):
     def _leaves(t: Transition, here: set[str]) -> Lin | None:
         """How many permanents of the places `here` the move `t` takes off the battlefield (None:
         none). One that goes from a zone of the battlefield to another stays; one an effect exiles and
-        returns at once enters again (`new`), a new object."""
+        returns at once (`reenters`) enters again (`new`), a new object."""
         taken = [(p, w) for p, w in t.inputs if p in here]
         if not taken:
             return None
-        again = not any(p.startswith("new:") for p, _ in taken)
+        again = bool(t.provenance.get("reenters")) or not any(p.startswith("new:") for p, _ in taken)
         given = [w for p, w in t.outputs if p in here and not (again and p.startswith("new:"))]
         amounts = [w for _, w in taken if isinstance(w, Lin)]
         if len(amounts) < len(taken) or not all(isinstance(w, Lin) for w in given):

@@ -1258,8 +1258,8 @@ target itself to pay, then having a trigger return it, does not give the spell i
 counts permanents by kind, so beside a move waiting on the stack it counts its target still there
 (`there:target:`). Paying with the target, or any move that takes it off the battlefield, takes that token;
 without it the move fizzles. With several of the kind there, I spare the target when I choose which one
-leaves; otherwise the target is the one that left, the worst case for me. Not read: a creature that came
-this turn, exiled and returned by one effect.
+leaves; otherwise the target is the one that left, the worst case for me. A creature
+exiled and returned by one effect is a new object too (`reenters`).
 
 #### The triggers of a cost resolve before the effect (`held_targets`, `_costs_first`)
 
