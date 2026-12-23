@@ -1256,8 +1256,14 @@ and takes the case that is worse for me (mine does not return, the opponent's do
 returned keeps its counter when it gains a keyword or changes controller (`counters_in`): it does not return
 twice. A borrowed one returns under its owner's control. What is not read is flagged, so no proof rests on it:
 the order of the return of a creature of mine the opponent borrowed, another trigger of a borrowed creature
-that moves its own card (`approxBorrowedReturn`), and the opponent's creatures that would come back after
-"destroy each" (`approxReturnsAfterDestroyEach`).
+that moves its own card (`approxBorrowedReturn`).
+
+"Destroy each", "exile each" and "return each to hand" count what they take (`taken:`), then each permanent
+leaves by an urgent move of its own (`taken_leave`), so each sets off its triggers. Permanents that leave in
+one event or one check see each other leave (CR 603.10a): a copy of a card that watches others leave counts
+as dying (`dying:`) until the check is over (`dying_together`). Flagged: which copy stays when "each other"
+has several copies of its source to choose from (`approxEachOther`), and the return of cards exiled together
+(`approxEachReturns`).
 
 #### The triggers of a cost resolve before the effect (`held_targets`, `_costs_first`)
 

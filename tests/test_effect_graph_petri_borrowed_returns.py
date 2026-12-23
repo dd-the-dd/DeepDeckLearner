@@ -99,8 +99,8 @@ def test_a_return_the_net_does_not_order_or_read_is_flagged() -> None:
     assert not _dies(net, "opponent", "Ember").get("approxBorrowedReturn")
 
 
-@pytest.mark.parametrize(("card", "flagged"), [(BEAR, 0), (_returning("undying"), 1), (_returning("persist"), 1)])
-def test_destroy_each_sends_a_borrowed_creature_to_its_owner_and_flags_a_return(card: dict[str, Any], flagged: int) -> None:
+@pytest.mark.parametrize(("card", "back"), [(BEAR, None), (_returning("undying"), "Moss [1]"), (_returning("persist"), "Moss [-1]")])
+def test_destroy_each_sends_a_borrowed_creature_to_its_owner_who_gets_it_back(card: dict[str, Any], back: str | None) -> None:
     net = build_petri_net([SEIZE] * 10 + [NOVA] * 10, [card] * 20)
     name = card["name"]
     for place in (f"bf:me:{_borrowed(net, 'me', name)[0]}", f"bf:opponent:{name}"):
@@ -108,6 +108,7 @@ def test_destroy_each_sends_a_borrowed_creature_to_its_owner_and_flags_a_return(
         marking = initial_marking(net, active="me", step="main1")
         marking.update({"hand:me": 1, "hand:me:Nova": 1, "mana:me": 1, "mana:me:W": 1, place: 1,
                         f"perms:{side}": 1, f"creatures:{side}": 1})
-        after = net.fire(marking, "cast:me:Nova")
-        assert after[f"gy:opponent:{name}"] == 1 and after["gy:opponent"] == 1 and not after.get(f"gy:me:{name}")
-        assert after.get("approxReturnsAfterDestroyEach", 0) == flagged
+        after = net.settle(net.fire(marking, "cast:me:Nova"))
+        assert not after.get(f"gy:me:{name}") and not after.get("perms:me") and not after.get(place)
+        assert after.get(f"gy:opponent:{name}", 0) == after.get("gy:opponent", 0) == (0 if back else 1)
+        assert not back or after[f"new:opponent:{back}"] == 1

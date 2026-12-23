@@ -163,7 +163,7 @@ class Guard:
         return left >= right if self.op == ">=" else left <= right
 
 
-AFTER_CHECKS = -1
+AFTER_CHECKS = -2
 """The priority of an urgent trigger's resolution: after every state-based action."""
 
 
@@ -187,7 +187,8 @@ class Transition:
     priority: int = 0
     """Among urgent transitions, the higher fire first: combat damage (1) is dealt in full before
     state-based actions (0) look at it, so the damage of one step is simultaneous; a trigger with
-    nothing to choose resolves after them (-1, `AFTER_CHECKS`)."""
+    nothing to choose resolves after them (`AFTER_CHECKS`). Between the two (-1), a check is over:
+    what died in it is no longer dying (`dying_together`)."""
     batch: bool = False
     """Fired once per identical token of a kind (an attack, a block, a hit): the k firings of one
     step are one choice, "how many of this kind", so a relaxed plan counts them as one action."""

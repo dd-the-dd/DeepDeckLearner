@@ -12,6 +12,7 @@ from dataclasses import replace
 from typing import Any
 
 from .petri_build_abilities import AbilitiesBuilder
+from .petri_build_core import EachTaken
 from .petri_combat import _dies, _gains_life, _strike_steps, _to_graveyard
 from .petri_ir import _is_type, _keyword_abilities, _kind_matches, _number, _x_entering
 from .petri_kinds import (
@@ -20,23 +21,38 @@ from .petri_kinds import (
     UNKNOWN_KINDS,
     _lasting,
     _present,
-    counters_in,
     in_play_places,
     lineage,
     power_of,
     toughness_left,
     toughness_of,
 )
-from .petri_net import BIG_GUARD, Expr, Guard, Least, Lin, Transition, carried_const, const, tokens
+from .petri_net import (
+    AFTER_CHECKS,
+    BIG_GUARD,
+    Expr,
+    Guard,
+    Least,
+    Lin,
+    Transition,
+    carried_const,
+    const,
+    tokens,
+)
 from .petri_unread import approximation_arc
 from .petri_zones import (
     BATTLEFIELD_ZONES,
     COMBAT_SCRATCH,
     IDLE_ZONES,
-    _other,
+    IN_PLAY_ZONES,
     phase_place,
     sorcery_window,
 )
+
+
+def _indestructible(definition: Mapping[str, Any]) -> bool:
+    """Whether a permanent's card has indestructible printed (CR 702.12b)."""
+    return any(a.get("kind") == "indestructible" for a in _keyword_abilities(definition))
 
 
 def _fight(definition: Mapping[str, Any]) -> dict[str, Any] | None:
@@ -161,20 +177,14 @@ class CombatBuilder(AbilitiesBuilder):
 
     def _zero_dies(self, q: str, kind: str, info: Mapping[str, Any], zero: Guard) -> None:
         """The urgent deaths of the copies of `kind` with no toughness (`zero`), one per zone they
-        may be in, each counted in `dying:` while copies of the kind are left; once none is,
-        the count is cleared (the event is over)."""
+        may be in, each counted in `dying:` until the check is over (`dying_together`)."""
         dying = self.net.place(f"dying:{q}:{kind}", "counter", q, f"{kind} dying in this check")
-        for zone in BATTLEFIELD_ZONES:
+        for place, suffix, leaves in self._wheres(q, kind):
             self.net.add(Transition(
-                f"zero:{q}:{kind}:dies{'' if zone == 'bf' else '@' + zone}", "die", q, info.get("card"),
+                f"zero:{q}:{kind}:dies{suffix}", "die", q, info.get("card"),
                 f"{kind} dies with no toughness", urgent=True, guards=[zero],
-                inputs=[(f"{zone}:{q}:{kind}", const(1)), *_dies(q)],
+                inputs=[(place, const(1)), *_dies(q), *leaves],
                 outputs=[*_to_graveyard(q, info), (dying, const(1))]))
-        others = tuple((-1.0, f"{z}:{q}:{kind}", False) for z in BATTLEFIELD_ZONES if z != "bf")
-        self.net.add(Transition(
-            f"zero:{q}:{kind}:died", "clear", q, info.get("card"), f"every {kind} with no toughness died",
-            urgent=True, guards=[Guard(dying, ">=", const(1)), Guard(f"bf:{q}:{kind}", "<=", Lin(0.0, others, floor=-1e9))],
-            inputs=[(dying, tokens(dying))]))
 
     def fights(self) -> None:
         """A spell that has a creature of its caster's fight a creature of another player's
@@ -325,89 +335,132 @@ class CombatBuilder(AbilitiesBuilder):
                                                                                                          floor=-1e9))],
                 inputs=[(marked, tokens(marked))]))
 
-    def destroy_each(self) -> None:
-        """"Destroy each permanent a filter accepts" (CR 701.7): every creature of each kind the
-        filter accepts (keywords as granted) and every copy of each other permanent card it accepts,
-        on each side it reaches, goes to its owner's graveyard at once (a token ceases to exist),
-        the counts falling with them. The triggers they set off are not built: when one of the
-        opponent's would come back (undying, persist), the move is flagged
-        (`approxReturnsAfterDestroyEach`). A destroyed Aura keeps its links (`auras_leave`). A one-mode spell (at most
-        one mode chosen) with such a destroy in more than one mode: one move per mode."""
+    def take_each(self) -> None:
+        """"Destroy each permanent a filter accepts" (CR 701.7), or exile it, or return it to its
+        owner's hand (`each_destroys`): every creature of each kind the filter accepts and every
+        copy of each other permanent card it accepts, on each side it reaches. The move counts
+        those there (`taken:zone:side:kind`); each then leaves by an urgent move of its own
+        (`taken_leave`), before anything else happens, so each sets off its triggers as any other
+        permanent that leaves does. A one-mode spell (at most one mode chosen) with such an effect
+        in more than one mode: one move per mode."""
         for t in list(self.net.transitions.values()):
             pending = [p for p, _ in t.outputs if p in self.each_destroys]
             if not pending:
                 continue
             modes: list[str | None] = [] if t.provenance.get("mode") else \
-                [*sorted({str(self.each_destroys[p][2]) for p in pending if self.each_destroys[p][2] is not None})]
+                [*sorted({str(self.each_destroys[p].mode) for p in pending if self.each_destroys[p].mode is not None})]
             del self.net.transitions[t.id]
             for mode in modes or [None]:
-                chosen = [p for p in pending if mode is None or self.each_destroys[p][2] in {None, mode}]
+                chosen = [p for p in pending if mode is None or self.each_destroys[p].mode in {None, mode}]
                 variant = replace(t, id=t.id if mode is None else f"{t.id}#{mode}",
                                   inputs=list(t.inputs), outputs=[arc for arc in t.outputs if arc[0] not in pending],
                                   transfers=list(t.transfers), resets=list(t.resets),
                                   provenance={**t.provenance, **({"mode": mode} if mode else {})})
                 for place in chosen:
-                    self._destroy_each_arcs(variant, *self.each_destroys[place][:2])
+                    self._take_each_arcs(variant, self.each_destroys[place])
                 self.net.add(variant)
 
-    def _destroy_each_arcs(self, t: Transition, sides: tuple[str, ...], where: Any) -> None:
-        for q in sides:
-            gone: dict[str, list[str]] = defaultdict(list)  # count place -> the places that leave
-            cards: set[str] = set()
-            back: list[str] = []  # where the opponent's creatures that would come back are
+    def _take_each_arcs(self, t: Transition, each: EachTaken) -> None:
+        """What `t` counts for `taken_leave`. "Each other": one copy of its source stays; with
+        several there the net does not know which, and flags it (`approxEachOther`). The return of
+        what is exiled is not read (`approxEachReturns`)."""
+        for q in each.sides:
+            found: list[tuple[str, bool]] = []  # each kind or card taken, whether it may be the source
             for (k_side, kind), info in sorted(self.net.kinds.items()):
                 # a token a card makes with no kind of its own (`token:card:i`) is a creature token,
                 # not its maker
                 made = kind.startswith("token:")
                 definition = MADE_TOKEN if made else self.definitions.get(q, {}).get(str(info.get("card") or kind))
-                if k_side != q or kind in UNKNOWN_KINDS or definition is None or \
-                        not self.kind_accepts(definition, info, where):
-                    continue
-                owner = _other(q) if kind.startswith("stolen:") else q
-                held = counters_in(self.net, q, kind)
-                returns = owner == "opponent" and any(
-                    a.get("kind") == "undying" and held <= 0 or a.get("kind") == "persist" and held >= 0
-                    for a in _keyword_abilities(definition))
-                for zone in BATTLEFIELD_ZONES:
-                    place = f"{zone}:{q}:{kind}"
-                    if place not in self.net.places:
-                        continue
-                    gone["creatures"].append(place)
-                    if made or info.get("token") or not info.get("cardCopy"):
-                        t.resets.append(place)
-                    else:
-                        gone["gy" if owner == q else "gyOwner"].append(place)
-                        t.transfers.append((place, self.net.place(f"gy:{owner}:{info['card']}", "card", owner)))
-                        back += [place] if returns else []
-                t.resets.append(f"dmg:{q}:{kind}")
-                if not made:
-                    cards.add(str(info.get("card")))
-            for card, definition in sorted(self.definitions.get(q, {}).items()):
-                if card in cards or _is_type(definition, "Creature") or _is_type(definition, "Instant") or \
-                        _is_type(definition, "Sorcery") or not self._matches(definition, where):
-                    continue
-                for zone in ("bf", "tapped"):
-                    place = f"{zone}:{q}:{card}"
-                    if place not in self.net.places:
-                        continue
-                    gone["gy"].append(place)
-                    t.transfers.append((place, f"gy:{q}:{card}"))
-                    for card_type, count in (("Land", "lands"), ("Artifact", "artifacts")):
-                        if _is_type(definition, card_type):
-                            gone[count].append(place)
-                # a destroyed Aura's links stay: `auras_leave` sees it gone and undoes its bonus
-                gone["noncreature"] += [p for p in (f"bf:{q}:{card}", f"tapped:{q}:{card}") if p in self.net.places]
-            counts = {key: Lin(0.0, tuple((1.0, p, False) for p in places)) for key, places in gone.items()}
-            every = Lin(0.0, (*counts.get("creatures", Lin(0.0)).terms, *counts.get("noncreature", Lin(0.0)).terms))
-            t.inputs += [(f"perms:{q}", every)] + [(f"{key}:{q}", w) for key, w in counts.items()
-                                                   if key in {"creatures", "lands", "artifacts"}]
-            if "gy" in counts:
-                t.outputs.append((f"gy:{q}", counts["gy"]))
-            if "gyOwner" in counts:  # borrowed ones, to their owner's (CR 400.3)
-                t.outputs.append((f"gy:{_other(q)}", counts["gyOwner"]))
-            if back:
-                flag, room = approximation_arc(self.net, "ReturnsAfterDestroyEach")
-                t.outputs.append((flag, Least(room, Lin(0.0, tuple((1.0, p, False) for p in back)))))
+                if k_side == q and kind not in UNKNOWN_KINDS and definition is not None and \
+                        self.kind_accepts(definition, info, each.where) and \
+                        not (each.zone == "gy" and not made and not info.get("blank") and _indestructible(definition)):
+                    found.append((kind, info.get("card") == t.card and not info.get("token")))
+            found += [(card, card == t.card) for card, definition in sorted(self.definitions.get(q, {}).items())
+                      if not any(_is_type(definition, kind) for kind in ("Creature", "Instant", "Sorcery"))
+                      and self._matches(definition, each.where) and f"bf:{q}:{card}" in self.net.places
+                      and not (each.zone == "gy" and _indestructible(definition))]
+            sources: list[tuple[float, str, bool]] = []
+            for name, source in found:
+                zones = IN_PLAY_ZONES if (q, name) in self.net.kinds else ("bf", "tapped")
+                there = tuple((1.0, f"{zone}:{q}:{name}", False) for zone in zones if f"{zone}:{q}:{name}" in self.net.places)
+                stays = each.other and source and q == t.side
+                sources += there if stays else ()
+                t.outputs.append((self.net.place(f"taken:{each.zone}:{q}:{name}", "rule", q),
+                                  Lin(-1.0 if stays else 0.0, there, floor=0.0)))
+                self.each_taken.add((each.zone, q, name))
+            if sources:
+                flag, room = approximation_arc(self.net, "EachOther")
+                t.outputs.append((flag, Least(room, Lin(-1.0, tuple(sources), floor=0.0))))
+        if each.returns:
+            t.outputs.append(approximation_arc(self.net, "EachReturns"))
+
+    def _wheres(self, q: str, kind: str) -> list[tuple[str, str, list[tuple[str, Expr]]]]:
+        """(place, id suffix, what else it leaves) of each place a creature of `kind` is in on the
+        battlefield: a battlefield zone, an unblocked attacker between or after its strikes
+        (`struck`, `done`), or a blocked attacker in its pair place (`pair:`, CR 506.4), which
+        leaves the kind's blocked attackers too (`blockedKind`)."""
+        blocked = f"blockedKind:{q}:{kind}"
+        wheres: list[tuple[str, str, list[tuple[str, Expr]]]] = [
+            (f"{zone}:{q}:{kind}", "" if zone == "bf" else f"@{zone}", []) for zone in IN_PLAY_ZONES
+            if f"{zone}:{q}:{kind}" in self.net.places]
+        return wheres + [(pair, f"@blocked:{pair.split(':', 3)[3]}", [(blocked, Least(const(1), tokens(blocked)))])
+                         for pair in sorted(self.net.pairs) if self.net.pairs[pair] == (q, kind)]
+
+    def taken_leave(self) -> None:
+        """Each permanent a move took with the others (`take_each`) leaves the battlefield, one
+        urgent move per place it may be in, for the graveyard, exile or its owner's hand (a token
+        ceases to exist). They all leave before any state-based action or trigger. A destroyed
+        creature with a regeneration shield stays (`_regenerate`). A destroyed Aura's links stay:
+        `auras_leave` sees it gone. Run once combat exists."""
+        for zone, q, name in sorted(self.each_taken):
+            taken, info = f"taken:{zone}:{q}:{name}", self.net.kinds.get((q, name))
+            card = str((info or {}).get("card") or name)
+            definition = self.definitions.get(q, {}).get(card) or {}
+            if info is not None:
+                wheres, counts, dead = self._wheres(q, name), _dies(q), _to_graveyard(q, info)
+            else:
+                wheres = [(f"{z}:{q}:{name}", "" if z == "bf" else f"@{z}", []) for z in ("bf", "tapped")
+                          if f"{z}:{q}:{name}" in self.net.places]
+                counts = [(f"perms:{q}", const(1)), *((f"{count}:{q}", const(1)) for kind, count in (
+                    ("Land", "lands"), ("Artifact", "artifacts")) if _is_type(definition, kind))]
+                token = name in self.pieces.get(q, set()) - self.borrowed.get(q, set()) or \
+                    "Token" in str(definition.get("typeLine") or "")
+                dead = [] if token else [(f"gy:{q}", const(1)), (f"gy:{q}:{name}", const(1))]
+            # a card exiled is counted only
+            outputs = [(f"{zone}{p[2:]}", w) for p, w in dead if zone != "exile" or p == f"gy:{q}"]
+            shield = f"shield:{q}:{name}" if zone == "gy" else ""
+            for place, suffix, leaves in wheres:
+                leaving = Transition(
+                    f"{taken}{suffix}", "die" if zone == "gy" and info is not None else "sweep", q, card,
+                    f"{name} leaves with the others", urgent=True, priority=1,
+                    inputs=[(taken, const(1)), (place, const(1)), *counts, *leaves],
+                    guards=[Guard(shield, "<=", const(0))] if shield in self.net.places else [],
+                    outputs=[(self.net.place(p, "card" if p.count(":") > 1 else "zone", q), w) for p, w in outputs],
+                    provenance={"card": card, "takenTo": zone})
+                self.net.add(leaving)
+                if shield in self.net.places:
+                    kept = self._regenerate(leaving, q, name, place)
+                    self.net.add(replace(kept, inputs=[(taken, const(1)), *kept.inputs]))
+
+    def dying_together(self) -> None:
+        """Permanents that leave in one event, or in one check of the state-based actions, see each
+        other leave (CR 603.10a), but the net takes them one at a time. So each copy of a card that
+        watches others leave counts as dying (`dying:`, read by `zone_change_signals`) from then
+        until the check is over, before any trigger resolves. Run once every such move is built."""
+        watching = {(w["side"], kind) for w in self.watchers if not w["self"]
+                    for kind in self._copies_of(w["side"], w["card"])}
+        for t in list(self.net.transitions.values()):
+            if not t.urgent or t.kind != "die" and not t.provenance.get("takenTo"):
+                continue
+            for side, kind, _ in self._leaving(t):
+                dying = f"dying:{side}:{kind}"
+                if (side, kind) in watching and not any(p == dying for p, _ in t.outputs):
+                    self.net.place(dying, "counter", side, f"{kind} dying in this check")
+                    t.outputs.append((dying, const(1)))
+        for dying in sorted(p for p in self.net.places if p.startswith("dying:")):
+            self.net.add(Transition(
+                f"{dying}:over", "clear", dying.split(":")[1], None, "the check is over", urgent=True, priority=-1,
+                guards=[Guard(dying, ">=", const(1))], inputs=[(dying, tokens(dying))]))
 
     def _same_object_moved(self, a: tuple[str, str], b: tuple[str, str]) -> bool:
         """Whether a creature leaving kind `a` for kind `b` is the same object changing kind: a
@@ -561,14 +614,8 @@ class CombatBuilder(AbilitiesBuilder):
 
     def sweep_fates(self) -> None:
         """The fates of the damage a sweep marks on each kind (`sweeps`), as `swept:side:kind`
-        holds it. A creature of the kind takes it wherever it is on the battlefield: a battlefield
-        zone, an unblocked attacker between or after its strikes (`struck`, `done`), or a blocked
-        attacker in its pair place (`pair:`, CR 506.4: it is still on the battlefield). Dying from
-        its pair, it leaves the kind's blocked attackers (`blockedKind`), as its death of combat
-        damage does (`add_combat`). Run once combat exists."""
-        pairs: dict[tuple[str, str], list[str]] = defaultdict(list)
-        for pair, owner in sorted(self.net.pairs.items()):
-            pairs[owner].append(pair)
+        holds it. A creature of the kind takes it wherever it is on the battlefield (`_wheres`).
+        Run once combat exists."""
         for q, kind in self.swept_kinds:
             info = self.net.kinds[(q, kind)]
             swept, marked = f"swept:{q}:{kind}", f"dmg:{q}:{kind}"
@@ -576,13 +623,7 @@ class CombatBuilder(AbilitiesBuilder):
             toughness = toughness_left(q, kind, info)
             under = Lin(toughness.const - 1, toughness.terms, floor=-1e9)  # the amount, not lethal alone
             rest = Lin(toughness.const, (*toughness.terms, (-1.0, swept, False)), floor=-1e9)
-            blocked = f"blockedKind:{q}:{kind}"
-            wheres: list[tuple[str, str, list[tuple[str, Expr]]]] = [
-                (f"{zone}:{q}:{kind}", "" if zone == "bf" else f"@{zone}", []) for zone in BATTLEFIELD_ZONES]
-            wheres += [(f"{zone}:{q}:{kind}", f"@{zone}", []) for zone in ("struck", "done")
-                       if f"{zone}:{q}:{kind}" in self.net.places]
-            wheres += [(pair, f"@blocked:{pair.split(':', 3)[3]}", [(blocked, Least(const(1), tokens(blocked)))])
-                       for pair in pairs.get((q, kind), [])]
+            wheres = self._wheres(q, kind)
             for place, suffix, leaves in wheres:
                 # the amount stays for the others once the creature with the kind's damage died
                 for fate, guards in (
@@ -774,7 +815,7 @@ class CombatBuilder(AbilitiesBuilder):
                 at = f"pair:{where.split(':', 3)[3]}" if where.startswith("pair:") else where.split(":")[0]
                 destroyed = Transition(
                     f"{place}@{at}",
-                    "die", q, info["card"], f"{kind} is destroyed (the damage it was dealt)", urgent=True, priority=-1,
+                    "die", q, info["card"], f"{kind} is destroyed (the damage it was dealt)", urgent=True, priority=AFTER_CHECKS,
                     inputs=[(place, const(1)), (where, const(1)), *blocked, *_dies(q)],
                     guards=[Guard(shield, "<=", const(0))] if shield in self.net.places else [],
                     outputs=list(_to_graveyard(q, info)), provenance={"card": kind, "doom": True})
@@ -783,7 +824,7 @@ class CombatBuilder(AbilitiesBuilder):
                     self.net.add(self._regenerate(destroyed, q, kind, where))
             others = tuple((-1.0, p, False) for p in wheres[1:])
             self.net.add(Transition(
-                f"{place}:gone", "clear", q, info["card"], f"no {kind} left to destroy", urgent=True, priority=-1,
+                f"{place}:gone", "clear", q, info["card"], f"no {kind} left to destroy", urgent=True, priority=AFTER_CHECKS,
                 guards=[Guard(place, ">=", const(1)), Guard(wheres[0], "<=", Lin(0.0, others, floor=-BIG_GUARD))],
                 inputs=[(place, tokens(place))]))
 
