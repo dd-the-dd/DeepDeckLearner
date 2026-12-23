@@ -616,9 +616,7 @@ class AdversarialPlannerAgent(NetPlannerAgent):
                 self.counters[f"disproof.source.{source}"] += n
             if self.carry_tree and andor.resumed:
                 self.counters["pns.resumed"] += 1
-            for key in VERIFY_COUNTS:
-                self.counters[f"verify.{key}"] += int(result.verify.get(key, 0))
-            self._count_gate(result.verify)
+            self._count_verify(result.verify)
             result = self._verify_on(andor, marking, result, deadline)
         finally:
             andor.walk_budget = None
@@ -837,6 +835,15 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         if isinstance(seconds, int | float):
             self.clock.move("pns", "verify", 1000 * float(seconds))
 
+    def _count_verify(self, verify: Mapping[str, Any]) -> None:
+        """One search's verification in the counters: its counts (`VERIFY_COUNTS`), why its proof was
+        refused (`verify.refused.<reason>`, `AndOrSearch._refine`) and the gate's."""
+        for key in VERIFY_COUNTS:
+            self.counters[f"verify.{key}"] += int(verify.get(key, 0))
+        if verify.get("refused"):
+            self.counters[f"verify.refused.{verify['refused']}"] += 1
+        self._count_gate(verify)
+
     @staticmethod
     def _adoptable(andor: AndOrSearch, result: AdversarialResult) -> bool:
         """Whether a proven root may be played: verified against every reply the net allows, or
@@ -865,9 +872,7 @@ class AdversarialPlannerAgent(NetPlannerAgent):
             self._split_verification(again)
             self._record(again)
             self.pns_ms.append(1000 * again.seconds)
-            for key in VERIFY_COUNTS:
-                self.counters[f"verify.{key}"] += int(again.verify.get(key, 0))
-            self._count_gate(again.verify)
+            self._count_verify(again.verify)
             progress = again.nodes > 0 or any(int(again.verify.get(key, 0))
                                               for key in ("added", "opened", "moved", "walked"))
             result = again
@@ -3207,7 +3212,7 @@ def _covers(decision: Decision, named: Sequence[tuple[str, str, int | None]], id
     return True
 
 
-VERIFY_COUNTS = ("added", "resumed", "walked", "walkCapped", "classes", "covered")
+VERIFY_COUNTS = ("added", "resumed", "walked", "walkCapped", "classes", "covered", "unsure")
 """The verification's counts (`AdversarialResult.verify`) summed in the counters as `verify.<key>`."""
 VERIFY_ON_MIN_S = 0.01
 """Seconds of budget a proof not yet playable needs left for the search to go on (`_verify_on`)."""

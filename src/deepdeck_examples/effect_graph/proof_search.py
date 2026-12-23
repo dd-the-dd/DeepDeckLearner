@@ -124,6 +124,7 @@ class AndOrSearch(LoopAcceleration):
             nodes = self.expanded
         if root.proven and self.verify_proofs and verified is None:
             verified = False  # the memory budget stopped the search before the check
+            counts["refused"] = "memory"
         counts.update(self.gate_counts())
         status = self.verdict(root)
         if self.memory_stopped and not root.proven:
@@ -325,14 +326,22 @@ class AndOrSearch(LoopAcceleration):
         opened leaf that fell while the root stood moved the proof onto a branch this pass may not
         have walked (`verify`), so another pass checks it. Verified only after a clean pass over
         a proof that is sound (`sound`) and holds no imported leaf (`imported_leaves`). Returns
-        (verified, expansions so far, counts)."""
+        (verified, expansions so far, counts). `refused` in the counts, when the root is still proven
+        and not verified, says why: `walkCap` (the walk's time budget), `workerLeaf` (another worker's
+        proof left closed), `someBlocks` (a node still answers some blocks only), `memory`, `passes`,
+        `replies` or `time`. An approximation is no reason here: it leaves its node unproven, and
+        is counted with the disproofs (`disproofs`)."""
         started = time.perf_counter()
         passes = added = resumed = opened = moved = 0
         walked_before = self.walked
         classes_before, covered_before = self.block_classes, self.block_covered
+        unsure_before = self.block_unsure
         verified = False
+        refused = "time"
         while root.proven:
             if passes >= self.verify_passes or added >= self.verify_replies or time.perf_counter() >= deadline:
+                refused = "passes" if passes >= self.verify_passes else \
+                    "replies" if added >= self.verify_replies else "time"
                 break
             passes += 1
             walking = self.walked
@@ -358,11 +367,16 @@ class AndOrSearch(LoopAcceleration):
                 if self.walked > walking and not self.walk_capped:
                     continue  # a chunk of block declarations settled, none beat the proof: the next one
                 verified = whole and self.sound(root) and not self.imported_leaves(root)
+                refused = "walkCap" if self.walk_capped else \
+                    "workerLeaf" if self.imported_leaves(root) else "someBlocks"
                 break
-        counts = {"passes": passes, "added": added, "resumed": resumed, "opened": opened, "moved": moved,
-                  "walked": self.walked - walked_before, "walkCapped": int(self.walk_capped),
-                  "classes": self.block_classes - classes_before, "covered": self.block_covered - covered_before,
-                  "seconds": round(time.perf_counter() - started, 3)}
+        counts: dict[str, Any] = {
+            "passes": passes, "added": added, "resumed": resumed, "opened": opened, "moved": moved,
+            "walked": self.walked - walked_before, "walkCapped": int(self.walk_capped),
+            "classes": self.block_classes - classes_before, "covered": self.block_covered - covered_before,
+            "unsure": self.block_unsure - unsure_before, "seconds": round(time.perf_counter() - started, 3)}
+        if root.proven and not verified:
+            counts["refused"] = "memory" if self.memory_stopped else refused
         return verified, nodes, counts
 
     def verify(self, root: Node, horizon: bool = True, deadline: float = math.inf, *,

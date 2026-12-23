@@ -393,6 +393,8 @@ class SearchState:
         """Block declarations that became a reply of the tree under `BEST_FIRST`: one per
         outcome (the marking as combat ends), and each one no outcome could be read for."""
         self.block_covered = 0
+        self.block_unsure = 0
+        """Declarations won only if they pass that the verification gave to the search (`_unsure_replies`)."""
         """Block declarations answered under `BEST_FIRST` with no position of their own to
         solve: those I win by passing (the opponent's only reply at each window being the pass),
         and those that leave an outcome another declaration already brought."""

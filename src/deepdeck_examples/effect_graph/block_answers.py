@@ -17,7 +17,7 @@ from typing import Any
 from .landmarks import Landmarks, expr_places
 from .petri import Transition, phase_place
 from .proof_table import ProofTable
-from .proof_tree import BlockWalk, Node
+from .proof_tree import BestWalk, BlockWalk, Node
 from .search import Step, marking_key
 
 BLOCK_CACHE = 50000
@@ -241,7 +241,7 @@ class BlockAnswers(ProofTable):
         return self.walk_spent + (time.perf_counter() - self._walk_began) >= self._walk_limit
 
     def _block_answers(self, node: Node, here: Any, have: set[Any],
-                       offer: Callable[[tuple[Step, ...], Node], None], answers: bool) -> str:
+                       offer: Callable[[tuple[Step, ...], Node], None]) -> str:
         """`missing_replies` at a node where no cheap block is new: every block declaration
         when there are at most `verify_block_sets`, else the next chunk of the walk
         (`_walk_blocks`). Returns the state."""
@@ -263,18 +263,20 @@ class BlockAnswers(ProofTable):
             else:
                 walk.ready.extendleft(reversed(first))
         if not walk.finished or walk.walked:
-            return self._walk_blocks(walk, here, have, offer, answers)
+            return self._walk_blocks(walk, here, have, offer)
         return "all"
 
     def _walk_blocks(self, walk: BlockWalk, here: Any, have: set[Any],
-                     offer: Callable[[tuple[Step, ...], Node], None], answers: bool) -> str:
+                     offer: Callable[[tuple[Step, ...], Node], None]) -> str:
         """One chunk (`verify_block_sets`) of `walk` through its node's block declarations
         (`missing_replies`): each declaration that is no child is settled through combat damage;
         the first the opponent survives is offered and ends the chunk ("partial"). "walking"
         when the chunk found none and more are left; once all are walked, "all" (every block
-        loses them) unless they have `answers` but blocks here, then "capped". Past the walk's
+        loses them), after those that only lose if they pass (`_unsure_replies`). Past the walk's
         time budget (`verify_walk_share`, `walk_budget`) the walk stops: "capped" (`walk_capped`),
         the proof stays unverified; the walk is kept, a later `prove` with more time goes on."""
+        if walk.finished:
+            return self._unsure_replies(walk, have, offer)
         for i in range(max(1, self.verify_block_sets)):
             if i % WALK_CHECK == 0 and self._walk_over():
                 self.walk_capped = True
@@ -282,7 +284,7 @@ class BlockAnswers(ProofTable):
             found = self._next_block_set(walk)
             if found is None:
                 walk.finished = True
-                return "capped" if answers else "all"
+                return self._unsure_replies(walk, have, offer)
             steps, child = found
             walk.walked += 1
             self.walked += 1
@@ -295,7 +297,34 @@ class BlockAnswers(ProofTable):
             if self._survives_combat(child):
                 offer(steps, candidate)
                 return "partial"
+            if not self._combat_outcome(child)[2]:
+                walk.unsure.append(steps)
         return "walking"
+
+    def _combat_outcome(self, marking: Mapping[str, float]) -> tuple[dict[str, float], tuple[Step, ...], bool]:
+        """A declaration played out while both sides pass (`BlockOrder._combat_outcome`)."""
+        raise NotImplementedError
+
+    def _unsure_replies(self, walk: BlockWalk | BestWalk, have: set[Any],
+                        offer: Callable[[tuple[Step, ...], Node], None]) -> str:
+        """The walk's end: the declarations I win if they only pass, while they have another reply on the
+        way (`walk.unsure`), become ordinary replies the search must answer. They come last, a few at a
+        time and twice as many each time, so that a proof one of the first beats is not charged for all
+        of them. "partial" while some were given, "all" once none is left."""
+        given = 0
+        while walk.unsure and given < walk.batch:
+            steps = walk.unsure.popleft()
+            current = dict(walk.node.marking)
+            for step in steps:
+                for _ in range(step.times):
+                    current = self.net.fire(current, step.transition)
+            reply = Node(self.net.settle(current), mine=False)
+            if self._key(reply) not in have:
+                offer(steps, reply)
+                given += 1
+        self.block_unsure += given
+        walk.batch *= 2
+        return "partial" if given else "all"
 
     def _block_walk(self, node: Node) -> BlockWalk:
         """A walk through the block declarations at `node`, in `_every_block_set`'s order."""

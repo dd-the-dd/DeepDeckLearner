@@ -309,8 +309,8 @@ class ChildGenerator(DamageThrough):
         one chunk per pass (`BlockWalk`), each settled through combat damage
         (`_survives_combat`): the first the opponent survives is the pass's answer ("partial"),
         a chunk with none is "walking" (the next pass walks on). Once every declaration is
-        walked and the opponent survives none, every block is answered ("all") when they have no
-        reply but blocks here (the walk follows their passes only), else "capped". The state is
+        walked and the opponent survives none, those with another reply of theirs on the way become
+        replies (`_unsure_replies`: the walk follows their passes only), then "all". The state is
         "all" when every reply was generated.
 
         Under `BEST_FIRST` (`block_order`) the cheap blocks and that walk give way to
@@ -349,7 +349,7 @@ class ChildGenerator(DamageThrough):
         elif walk_blocks and self.block_order == BEST_FIRST:
             # best defence first, one position to solve per outcome (`block_order.py`)
             self._walk_began = time.perf_counter()
-            state = self._best_answers(node, here, offer)
+            state = self._best_answers(node, here, have, offer)
             self.walk_spent += time.perf_counter() - self._walk_began
         elif walk_blocks:
             cheap = self._gang_blocks(marking)
@@ -363,7 +363,7 @@ class ChildGenerator(DamageThrough):
                 state = "partial"
             else:
                 self._walk_began = time.perf_counter()
-                state = self._block_answers(node, here, have, offer, bool(reached))
+                state = self._block_answers(node, here, have, offer)
                 self.walk_spent += time.perf_counter() - self._walk_began
         for steps, child in reached.values():
             offer(steps, self._answered(node.marking, child, steps[-1].transition))
