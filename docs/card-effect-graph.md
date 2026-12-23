@@ -1282,6 +1282,18 @@ tapped or the timing wrong, a proof stands. Effects that only look at cards, ord
 nothing. Not covered: a triggered or static ability of theirs left unread, and a move of theirs of
 which only a part is unread (other than the prevention of damage).
 
+#### Casting a card held in exile (`permission_casts`)
+
+A permanent that exiles another until it leaves, and lets its controller cast that card while it stays
+in exile (`grantPermission` of a `cast`), gives either player one cast per way the card may be cast:
+its normal timing and costs, with mana of any type when the permission says so (the colours are then
+paid as generic). The card leaves exile, so it does not return when the source leaves. The caster
+controls it: its enter triggers are the caster's, aimed from their side. It stays its owner's: a spell
+goes to its owner's graveyard, and so does a creature that dies (`owners_zones`, for every creature
+its controller does not own). Not covered: a card with two faces, a noncreature permanent of another
+player's that later leaves the battlefield, and a sweep that takes a creature its controller does not
+own (both go to the controller's graveyard).
+
 #### Their damage prevention (`petri_ward.py`)
 
 "The next time a source of your choice would deal damage to you this turn, prevent that damage" is read

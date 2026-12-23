@@ -499,7 +499,8 @@ class NetPlannerAgent(Agent):
         if t.kind == "cast":
             # a card with faces: the option of the face the net casts
             actions = [a for a in actions if _same_face(t, a)]
-            zone = "graveyard" if any(s in t.id for s in GRAVEYARD_SUFFIXES) else None
+            zone = "graveyard" if any(s in t.id for s in GRAVEYARD_SUFFIXES) else \
+                "exile" if t.provenance.get("fromExile") else None
             preferred = [a for a in actions if (a.raw.get("decisions") or {}).get("castSourceZone") == zone] \
                 if zone else [a for a in actions if (a.raw.get("decisions") or {}).get("castSourceZone") != "graveyard"]
             actions = preferred or actions

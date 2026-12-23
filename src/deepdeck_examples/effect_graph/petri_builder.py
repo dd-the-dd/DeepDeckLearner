@@ -133,6 +133,7 @@ class NetBuilder(BatchBuilder):
                 if _is_type(definition, "Land"):
                     self.basic_mana(side, name, definition, rules)
         self.casts()
+        self.permission_casts()
         self.animated_variants()
         self.installed_triggers()
         self.owed_pick_moves()
@@ -247,6 +248,7 @@ class NetBuilder(BatchBuilder):
         self.draws_atomic()
         self.event_objects_kept()
         self.trigger_batches()
+        self.owners_zones()
         add_damage_wards(self.net, self.definitions, self.mana_cost_arcs)
         mark_unread_answers(self.net, self.definitions)
         merge_duplicates(self.net)

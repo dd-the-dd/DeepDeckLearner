@@ -1064,6 +1064,28 @@ class ZonesBuilder(TargetsBuilder):
                         continue
                     t.inputs.append((count, Least(const(1), tokens(count))))
 
+    def owners_zones(self) -> None:
+        """A creature its controller does not own (a `stolen` kind) leaves the battlefield for its
+        owner's graveyard, hand, library or exile, never its controller's (CR 400.3): the arcs of
+        each move that takes one of them away go to the owner's places. A sweep counts by weights
+        that are not constant, and keeps the controller's. Run once every such move is built."""
+        for t in self.net.transitions.values():
+            if not any(":stolen:" in p for p, _ in t.inputs):
+                continue
+            for side, kind, zone in self._leaving(t):
+                if not kind.startswith("stolen:"):
+                    continue
+                card = str((self.net.kinds.get((side, kind)) or {}).get("card") or kind.removeprefix("stolen:"))
+                for tail in ("", f":{card}"):
+                    at = next((i for i, (p, w) in enumerate(t.outputs)
+                               if p == f"{zone}:{side}{tail}" and (w.constant() or 0.0) >= 1), None)
+                    if at is None:
+                        continue
+                    left = (t.outputs[at][1].constant() or 0.0) - 1
+                    kept = [(f"{zone}:{side}{tail}", const(left))] if left > 0 else []
+                    owned = self.net.place(f"{zone}:{_other(side)}{tail}", "card" if tail else "zone", _other(side))
+                    t.outputs = [*t.outputs[:at], *kept, (owned, const(1)), *t.outputs[at + 1:]]
+
     def left_this_turn(self) -> None:
         """Every move that takes a permanent of a player's off the battlefield counts it in that
         player's `leftThisTurn` (read by "if a permanent you controlled left the battlefield this

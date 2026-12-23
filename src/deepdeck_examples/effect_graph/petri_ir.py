@@ -105,6 +105,32 @@ def _pool_arcs(side: str, units: Mapping[str, int]) -> list[tuple[str, Expr]]:
             (f"mana:{side}", const(sum(units.values())))]
 
 
+def exile_permission(rule: Any) -> bool | None:
+    """Whether a rule exiles a permanent until its source leaves the battlefield and lets its
+    controller cast that card while it stays in exile, at its normal timing and for its normal costs:
+    True when mana of any type may be spent, False when not. None for any other rule."""
+    effects = [e for e in rule.get("effects") or [] if isinstance(e, Mapping)] if isinstance(rule, Mapping) else []
+    exiled = {e.get("bind") for e in effects if e.get("kind") == "exilePermanent" and e.get("bind")
+              and (e.get("until") or {}).get("kind") == "sourceLeavesBattlefield"}
+    for effect in effects:
+        action = effect.get("action") or {}
+        card = action.get("card") or {}
+        if effect.get("kind") == "grantPermission" and action.get("kind") == "cast" and \
+                exiled & {v for v in card.values() if isinstance(v, str)} and \
+                action.get("normalCostsApply") is True and action.get("normalTimingApplies") is True and \
+                (effect.get("duration") or {}).get("kind") == "whileInExile" and \
+                (effect.get("player") or {}).get("kind") == "controllerOf":
+            return action.get("spendManaAsAnyType") is True
+    return None
+
+
+def _any_type(mana_cost: Any) -> str:
+    """A mana cost paid with mana of any type: its coloured symbols as generic mana, its X kept."""
+    from .cast_profile import parse_cost
+
+    return "{X}" * str(mana_cost or "").count("{X}") + f"{{{parse_cost(mana_cost)['total']}}}"
+
+
 def _split_faces(definition: Mapping[str, Any]) -> list[Mapping[str, Any]]:
     """The faces of a split card or a modal double-faced card, as the IR gives them (each with
     its name, type line, cost and rules); none for any other card."""

@@ -35,6 +35,7 @@ from .petri_ir import (
     _token_key,
     _toughness,
     _x_in_costs,
+    exile_permission,
 )
 from .petri_kinds import (
     MADE_TOKEN,
@@ -429,11 +430,14 @@ class BuilderCore:
         # controller's (the stolen kind keeps the card's name)
         self.borrowed: dict[str, set[str]] = {side: set() for side in self.decks}
         for side, deck in self.decks.items():
-            if not any(node.get("kind") == "gainControlPermanent" for d in deck for node in _walk(d.get("rules"))):
+            steals = any(node.get("kind") == "gainControlPermanent" for d in deck for node in _walk(d.get("rules")))
+            # a card of theirs the side may cast from exile (`permission_casts`): any but a land
+            casts = any(exile_permission(r) is not None for d in deck for r in d.get("rules") or [])
+            if not steals and not casts:
                 continue
             for theirs in self.decks["opponent" if side == "me" else "me"]:
                 name = str(theirs.get("name", ""))
-                if _is_type(theirs, "Creature") and name and name not in self.definitions[side]:
+                if (steals and _is_type(theirs, "Creature") or casts and not _is_type(theirs, "Land")) and name and name not in self.definitions[side]:
                     self.definitions[side][name] = theirs
                     self.pieces[side].add(name)
                     self.borrowed[side].add(name)
