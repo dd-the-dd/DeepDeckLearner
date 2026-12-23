@@ -93,7 +93,7 @@ from .effect_graph.petri import APPROX_PREFIX, PetriNet, Transition, marking_fro
 from .effect_graph.petri_zones import COLORS
 from .effect_graph.prune import Pruned, prune
 from .effect_graph.search import SearchResult, Step
-from .effect_graph.subgoal import SubgoalPlanner, default_subgoal_planner
+from .effect_graph.subgoal import ANSWERS_SHARE, SubgoalPlanner, default_subgoal_planner
 from .forge_reference import target_players as _target_players
 from .loop_shortcut import loop_shortcut_response
 from .net_planner import (
@@ -725,8 +725,9 @@ class AdversarialPlannerAgent(NetPlannerAgent):
             planner.judge.holdings, planner.judge.card_value = andor.holdings, andor.card_value
             planner.judge.memory_mb = memory_mb
             planner.ban(self._banned)
-            result = planner.plan(marking, max_nodes=self.subgoal_nodes,
-                                  max_seconds=seconds, stop=stop)
+            # beside the workers (`stop`) the planner's time is taken from nobody
+            result = planner.plan(marking, max_nodes=self.subgoal_nodes, max_seconds=seconds, stop=stop,
+                                  answers_share=ANSWERS_SHARE if stop is None else 1.0)
         for name, n in planner.counts.items():
             self.counters[f"subgoal.{name}"] += n
         if result is None or result.root is None:

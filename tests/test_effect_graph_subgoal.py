@@ -860,7 +860,52 @@ def test_a_position_the_bound_calls_short_gets_a_short_look() -> None:
     assert planner.counts["judgeNodes"] <= JUDGE_SHORT
 
 
-def test_the_planner_leaves_a_position_where_the_opponent_may_answer() -> None:
+def answer(net: PetriNet, marking: dict[str, float], place: str) -> dict[str, float]:
+    """`marking` with an ability the opponent may use once, at instant speed: it adds one to `place`."""
+    net.place(place, "rule", None, conserved=False)
+    net.add(Transition("salve", "activate", "opponent", inputs=[("salt:opponent", const(1))],
+                       reads=[(instant_window("opponent"), const(1))], outputs=[(place, const(1))]))
+    return {**marking, "salt:opponent": 1.0}
+
+
+def test_a_line_is_kept_against_the_answers_the_opponent_has_now() -> None:
+    for life, wins in ((5, True), (6, False)):  # the attack deals 6: the point of life they gain saves them at 6
+        net, marking = snares(life)
+        marking = answer(net, marking, "lifeGained:opponent")
+        planner = SubgoalPlanner(AndOrSearch(net, "me"))
+        result = planner.plan(marking, max_nodes=200, max_seconds=20)
+        assert planner.counts["answers"] == 1 and planner.counts["reached"] >= 1
+        assert (result is not None and result.status == "proven" and result.verified is True) is wins
+
+
+def test_an_answer_shortens_the_planners_time_only_where_the_search_waits(monkeypatch: pytest.MonkeyPatch) -> None:
+    given: list[float] = []
+
+    def plan(self: SubgoalPlanner, root: Any, goals: Any, max_nodes: int, deadline: float) -> None:
+        given.append(deadline - time.perf_counter())
+
+    monkeypatch.setattr(SubgoalPlanner, "_plan", plan)
+    net, marking = snares()
+    SubgoalPlanner(AndOrSearch(net, "me")).plan(marking, max_seconds=60)
+    marking = answer(net, marking, "lifeGained:opponent")
+    SubgoalPlanner(AndOrSearch(net, "me")).plan(marking, max_seconds=60)
+    ask(AdversarialPlannerAgent(Stub(), pns_nodes=1, first_pns_ms=60000, subgoal_planner="combat-bound", subgoal_share=1.0),
+        net, marking)
+    beside(net, marking, Workers())
+    assert [round(s, -1) for s in given] == [60, 30, 30, 60]
+
+
+def test_no_line_is_kept_while_they_can_make_an_answer_the_net_does_not_read() -> None:
+    net, marking = snares()
+    marking = answer(net, marking, "approxUnreadPreventDamage")
+    planner = SubgoalPlanner(AndOrSearch(net, "me"))
+    assert planner.plan(marking, max_nodes=200, max_seconds=20) is None
+    assert planner.counts["reached"] >= 1 and planner.counts["proven"] == 0
+    # once they cannot make it any more the same line is proven
+    assert SubgoalPlanner(AndOrSearch(net, "me")).plan({**marking, "salt:opponent": 0.0}, max_seconds=20) is not None
+
+
+def test_the_planner_runs_in_my_main_phase_against_a_known_hand() -> None:
     net, marking = snares()
     judge = AndOrSearch(net, "me")
     planner = SubgoalPlanner(judge)
