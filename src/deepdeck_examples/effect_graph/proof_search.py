@@ -195,6 +195,7 @@ class AndOrSearch(LoopAcceleration):
             first = self.defer_payments and not node.held
             children = self._chance(node, self.my_children(node, greedy_only=first))
             node.held = first and self.held_back
+            node.narrowed = self.my_moves.leaves_out(node.marking)
             if self.reduce:
                 children = self._asleep(node, children)
             if self.accelerate:
@@ -255,6 +256,8 @@ class AndOrSearch(LoopAcceleration):
             self._update(node)
             if node.dn == 0 and node.children is not None:
                 self._disproved = True
+                if node.narrowed and node.children and before[1] != 0:
+                    self.disproofs[FILTERED] += 1
             updates += 1
             if self.shared is not None and node.flags < 0 and (node.pn == 0 or node.dn == 0):
                 self._publish(node)
@@ -293,7 +296,7 @@ class AndOrSearch(LoopAcceleration):
             node.pn = min(pns)
             node.dn = INF if any(d == INF for d in dns) else sum(dns)
             # an OR node is disproven only when every child is: no proof if any of them is a cut
-            node.cut = node.dn == 0 and cut_any
+            node.cut = node.dn == 0 and (cut_any or node.narrowed)
             if node.pn == INF and node.held:
                 # the greedy payments lose: expand again with every payment
                 node.children = None

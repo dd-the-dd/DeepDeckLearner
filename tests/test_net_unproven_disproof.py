@@ -307,6 +307,26 @@ def test_my_moves_filtered_down_to_none_are_no_proof_of_the_loss() -> None:
     assert AndOrSearch(net, "me").prove(marking, max_nodes=50, max_seconds=10).status == "proven"
 
 
+def test_a_move_left_out_beside_others_is_no_proof_of_the_loss() -> None:
+    def net_with(**provenance: Any) -> tuple[PetriNet, dict[str, float]]:
+        net, marking = _one_move(**provenance)
+        net.add(Transition("ping", "activate", "me", inputs=[("spark:me", const(1))], outputs=[("lifeLost:you", const(1))]))
+        net.add(Transition("over", "lose", "me", inputs=[("lifeLost:you", const(9))], outputs=[("Victory:me", const(1))]))
+        return net, {**marking, "spark:me": 1.0}
+
+    net, marking = net_with(unlikely=True)
+    search = AndOrSearch(net, "me")
+    assert search.my_moves.leaves_out(marking) and not search.my_moves.leaves_out({**marking, "key:me": 0.0})
+    result = search.prove(marking, max_nodes=50, max_seconds=10)
+    assert result.status == UNPROVEN and result.disproofs[FILTERED] >= 1
+    # one with a reason to be made is a move, after the others
+    net, marking = net_with(last="count")
+    search = AndOrSearch(net, "me")
+    ids = [steps[-1].transition for steps, _ in search.my_children(Node(marking, mine=True))]
+    assert ids[-1] == "win" and "ping" in ids[:-1]
+    assert search.prove(marking, max_nodes=50, max_seconds=10).status == "proven"
+
+
 def test_the_turn_end_is_a_cut_unless_no_win_is_left() -> None:
     net, marking = _one_move()
     search = AndOrSearch(net, "me")

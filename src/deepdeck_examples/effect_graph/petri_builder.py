@@ -10,6 +10,7 @@ from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from typing import Any
 
+from .petri_build_attachments import off_side_gains
 from .petri_build_batches import BatchBuilder
 from .petri_ir import (
     _animation,
@@ -244,6 +245,7 @@ class NetBuilder(BatchBuilder):
         self.event_objects_kept()
         self.targets_kept()
         self.trigger_batches()
+        off_side_gains(self.net)
         merge_duplicates(self.net)
         self.cost_asks()
         self.net.builder_base_kinds = self.base_kinds

@@ -46,3 +46,32 @@ def test_the_merchant_drains_its_devotion_with_itself_counted() -> None:
     marking.update({"bf:me:Shade": 1, "hand:me": 1, "hand:me:Merchant": 1, "mana:me": 5, "mana:me:B": 5})
     entered = net.fire(marking, "cast:me:Merchant")
     assert entered["lifeLost:opponent"] == 4 and entered["lifeGained:me"] == 4  # Shade 2, Merchant 2
+
+
+def _aura(name: str, power: int, toughness: int) -> dict[str, Any]:
+    return {"name": name, "typeLine": "Enchantment — Aura", "manaCost": "{B}", "rules": [
+        {"kind": "keywordAbility", "source": SELF, "ability": {
+            "kind": "enchant", "where": {"kind": "cardTypeContains", "value": "Creature"}}},
+        {"kind": "staticAbility", "source": SELF, "modifiers": [
+            {"kind": "modifyPowerToughness", "objects": {"kind": "attachedPermanent", "attachment": SELF},
+             "power": {"kind": "integer", "value": power}, "toughness": {"kind": "integer", "value": toughness}}]}]}
+
+
+def _casts_on(net: Any, name: str, side: str) -> list[Any]:
+    return [t for t in net.transitions.values() if t.id.startswith(f"cast:me:{name}@")
+            and any(p.startswith(f"enchants:me:{name}:{side}:") for p, _ in t.outputs)]
+
+
+def test_an_aura_the_net_counts_may_go_on_either_side() -> None:
+    from deepdeck_examples.effect_graph.mover import Mover
+
+    # a malus is meant for the opponent's creature; devotion counts the Aura wherever it is
+    for aura, others, reason in ((_aura("Wane", -1, -1), [MERCHANT] * 8, "count"), (_aura("Spite", 2, -1), [], "bonus"),
+                                 (_aura("Wane", -1, -1), [], None)):
+        net = build_petri_net([aura] * 4 + others + [SHADE] * 8, [SHADE] * 20)
+        mine = [t for t in _casts_on(net, aura["name"], "me") if t.provenance["enchants"] == "Shade"]
+        assert mine and {t.provenance.get("last") for t in mine} == {reason}
+        assert {bool(t.provenance.get("unlikely")) for t in mine} == {reason is None}
+        offered = {t.id for t in Mover(net, "me", relevant=None, own_turn_moves=True, likely_only=True).choices}
+        assert {t.id in offered for t in mine} == {reason is not None}
+        assert not any("last" in t.provenance for t in _casts_on(net, aura["name"], "opponent"))

@@ -32,10 +32,12 @@ from .petri_net import (
     Guard,
     Least,
     Lin,
+    PetriNet,
     Transition,
     _renamed_arcs,
     carried_const,
     const,
+    expr_reads,
     tokens,
 )
 from .petri_zones import BATTLEFIELD_ZONES, IDLE_ZONES, sorcery_window
@@ -96,6 +98,46 @@ def _per_attached_count(quantity: Any) -> float:
             if isinstance(factor, Mapping) and factor.get("kind") == "integer":
                 return _number(factor.get("value")) * _per_attached_count(count)
     return 0.0
+
+
+def off_side_gains(net: PetriNet) -> None:
+    """The Aura moves onto the creatures of the side the Aura is not meant for (`unlikely`: a search
+    leaves them out) that the net holds a reason to make. They stay moves of a search, tried after
+    the others (provenance `last`, the reason):
+
+    - `count`: an amount counts the Aura itself (devotion, a number of enchantments). The host that
+      stays longest keeps the count, whichever side it is on;
+    - `trigger`: the move sets off a trigger of its player's;
+    - `bonus`: a part of a mixed Aura (+2/-1) helps its player's own creature;
+    - `death`: it lowers the toughness of a creature whose death sets off a trigger of its player's.
+
+    Read from the arcs. Run once every move is built."""
+    off_side = [t for t in net.transitions.values() if t.provenance.get("unlikely") and "enchants" in t.provenance]
+    if not off_side:
+        return
+    counted: set[str] = set()
+    deaths: set[tuple[str, str]] = set()  # (a trigger's side, the place of a creature whose death sets it off)
+    for t in net.transitions.values():
+        for place, weight in t.outputs:
+            if t.kind != "fall" and not place.startswith("leftThisTurn:"):
+                counted |= expr_reads(weight)
+        if t.urgent and (fed := {p.split(":", 2)[1] for p, _ in t.outputs if p.startswith("trig:")}):
+            deaths |= {(side, p) for p, _ in t.inputs if p.startswith("bf:") for side in fed}
+    for t in off_side:
+        side, kind = str(t.side), str(t.provenance["enchants"])
+        change = {p: w.const for p, w in t.outputs if isinstance(w, Lin) and p.startswith(("boost:", "tough:"))}
+        reason = None
+        if any(p.split(":", 2)[2:] == [str(t.card)] or p.split(":", 2)[2:] == [str(t.provenance.get("returns"))]
+               for p, _ in t.outputs if p in counted and p.startswith(f"bf:{side}:")):
+            reason = "count"
+        elif any(p.startswith(f"trig:{side}:") for p, _ in t.outputs):
+            reason = "trigger"
+        elif any(change.get(f"{stat}:{side}:{kind}", 0.0) > 0 for stat in ("boost", "tough")):
+            reason = "bonus"
+        elif any(change.get(f"tough:{q}:{kind}", 0.0) < 0 and (side, f"bf:{q}:{kind}") in deaths for q in net.players):
+            reason = "death"
+        if reason:
+            t.provenance = {**{k: v for k, v in t.provenance.items() if k != "unlikely"}, "last": reason}
 
 
 class AttachmentsBuilder(ZonesBuilder):
