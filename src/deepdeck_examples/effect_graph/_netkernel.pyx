@@ -449,7 +449,13 @@ cdef class RelaxKernel:
     cdef vector[int] cs0, cs_place, cs_expr, cs_b0, ou0, ou_place, ou_expr, ou_slot, ou_lin
     cdef vector[int] tf0, tf_src, tf_dst, tf_slot, sl0, slot_place, blk
     cdef vector[char] rd_hasc, ge_hasc, cs_hasc, cs_cons, ou_hasc
-    cdef vector[double] rd_cval, ge_cval, cs_cval, ou_cval
+    cdef vector[double] rd_cval, ge_cval, cs_cval, ou_cval, ou_own
+    cdef vector[char] ou_filled
+    # the places a transition counts or moves (w0/wait), the transitions that do, and per
+    # evaluation the ones that would give more now (`Relaxation._outgrown`)
+    cdef vector[int] w0, wait, counters
+    cdef vector[char] more
+    cdef vector[int] more_l
     cdef vector[int] anc_head, anc_ci, unanchored
     cdef vector[double] anc_val
     # per evaluation (reset from touched lists)
@@ -493,6 +499,8 @@ cdef class RelaxKernel:
         self.ou0 = data["ou0"]; self.ou_place = data["ou_place"]; self.ou_expr = data["ou_expr"]
         self.ou_slot = data["ou_slot"]; self.ou_hasc = data["ou_hasc"]; self.ou_cval = data["ou_cval"]
         self.ou_lin = data["ou_lin"]
+        self.ou_own = data["ou_own"]; self.ou_filled = data["ou_filled"]
+        self.w0 = data["w0"]; self.wait = data["wait"]
         self.tf0 = data["tf0"]; self.tf_src = data["tf_src"]; self.tf_dst = data["tf_dst"]
         self.tf_slot = data["tf_slot"]; self.sl0 = data["sl0"]; self.slot_place = data["slot_place"]
         self.blk = data["blk"]
@@ -502,6 +510,16 @@ cdef class RelaxKernel:
         self.verdict.assign(nc, -1); self.fires.assign(nc, 0); self.peak.assign(nc, 0)
         self.first.assign(nc, -1); self.plan.assign(nc, 0); self.mark.assign(nc, 0)
         self.held.assign(ncond, -1)
+        self.more.assign(nc, 0)
+        cdef int c, j
+        for c in range(nc):
+            if self.tf0[c + 1] > self.tf0[c]:
+                self.counters.push_back(c)
+                continue
+            for j in range(self.ou0[c], self.ou0[c + 1]):
+                if not self.ou_hasc[j]:
+                    self.counters.push_back(c)
+                    break
         self.produced.assign(ns, 0.0); self.outnow.assign(ns, 0.0); self.outnow_mark.assign(ns, 0)
         self.P = 0
         self._grow()
@@ -709,6 +727,45 @@ cdef class RelaxKernel:
                     return True
         return False
 
+    cdef bint _outgrown(self) noexcept:
+        """`Relaxation._outgrown`: marks the transitions in `more`; whether there is one."""
+        cdef int c, j, i, p
+        cdef bint counts
+        cdef double now, given, made
+        cdef double* hi = &self.hi[0]
+        cdef double* lo = &self.lo[0]
+        for c in self.counters:
+            if self.fires[c] <= 0:
+                continue
+            for j in range(self.tf0[c], self.tf0[c + 1]):
+                if hi[self.tf_src[j]] > self.moved[self.tf_src[j]]:
+                    self.more[c] = 1
+                    self.more_l.push_back(c)
+                    break
+            if self.more[c]:
+                continue
+            for i in range(self.ou0[c], self.ou0[c + 1]):
+                if self.ou_hasc[i]:
+                    continue
+                p = self.ou_place[i]
+                now = 0.0
+                given = 0.0
+                for j in range(self.ou0[c], self.ou0[c + 1]):
+                    if self.ou_place[j] != p:
+                        continue
+                    if self.ou_hasc[j]:
+                        now += self.ou_cval[j]
+                        given += self.ou_cval[j]
+                    else:
+                        now += self.k.bound(self.ou_expr[j], hi, lo, True) - self.ou_own[j]
+                        given += self.k.bound(self.ou_expr[j], lo, lo, True)
+                made = given * self.fires[c] if self.ou_filled[i] else self.produced[self.ou_slot[i]]
+                if now * self.fires[c] > made + 1e-9:
+                    self.more[c] = 1
+                    self.more_l.push_back(c)
+                    break
+        return self.more_l.size() > 0
+
     cdef bint _goal_may_grow(self, vector[int]& alive) noexcept:
         """`Relaxation._goal_may_grow`: the closure of the places that may still grow, from the
         transitions that fire now through the ones their places may unblock (`_attempt`'s
@@ -719,11 +776,14 @@ cdef class RelaxKernel:
         self._clear_blocked()
         self.stamp += 1
         for c in alive:
-            if self._attempt(c, &b0, &b1) > 0:
+            if self._attempt(c, &b0, &b1) > 0 or self.more[c]:
                 self._open_growth(c, queue)
             else:
                 for j in range(b0, b1):
                     self._block(self.blk[j], c)
+                if self.fires[c] > 0:
+                    for j in range(self.w0[c], self.w0[c + 1]):
+                        self._block(self.wait[j], c)
         while queue.size() > 0:
             p = queue.back()
             queue.pop_back()
@@ -977,7 +1037,8 @@ cdef class RelaxKernel:
         """(h, hmax, plan [(tid, n)], layers, jumps, capped_by); h is None when inf; capped_by
         (`HResult.capped_by`): "layers" when the layer limit (`max_layers`, `relaxed.MAX_LAYERS`)
         stopped it, "extrapolation" when the period's extrapolation found nothing to unblock while
-        a place still grew and the goal may still grow (`_goal_may_grow`): inf proves nothing.
+        a place still grew and the goal may still grow (`_goal_may_grow`), "count" when a move that
+        fired would give more now (`_outgrown`) and the goal may grow with it: inf proves nothing.
         `omega`: with the pumps."""
         cdef NetKernel k = self.k
         cdef int i, p, c, j, s, b0, b1, slot, r, u
@@ -996,6 +1057,7 @@ cdef class RelaxKernel:
         cdef object result = None
         cdef bint inf = False
         cdef int capped = 0
+        cdef bint grew
         for key, value in marking.items():
             k._place(key)
         self._grow()
@@ -1037,6 +1099,14 @@ cdef class RelaxKernel:
                         self._block(self.blk[j], c)
             if batch_c.size() == 0:
                 inf = True
+                if self._outgrown():
+                    if not have_alive:
+                        for c in range(self.NC):
+                            if self._alive(c):
+                                alive.push_back(c)
+                        have_alive = True
+                    if self._goal_may_grow(alive):
+                        capped = 3
                 break
             dl.clear(); on_l.clear()
             new = False
@@ -1148,8 +1218,10 @@ cdef class RelaxKernel:
                 if periods == INFINITY:
                     inf = True
                     # a proof only when the period grew nothing or nothing leads to the goal now
-                    if self._grew() and self._goal_may_grow(alive):
-                        capped = 2
+                    # and no move would give more now than when it fired
+                    grew = self._grew()
+                    if (self._outgrown() or grew) and self._goal_may_grow(alive):
+                        capped = 2 if grew else 3
                     break
                 if periods > 1:
                     skip = <long long>periods - 1
@@ -1190,7 +1262,8 @@ cdef class RelaxKernel:
             result = (cost, float(layer), steps, computed, jumps, "")
         else:
             result = (None, None, [], computed, jumps,
-                      "layers" if capped == 1 else "extrapolation" if capped == 2 else "")
+                      "layers" if capped == 1 else "extrapolation" if capped == 2 else
+                      "count" if capped == 3 else "")
         self._reset()
         return result
 
@@ -1230,6 +1303,9 @@ cdef class RelaxKernel:
                 self.produced[i] = 0.0
         self.c_l.clear()
         self.plan_l.clear()
+        for c in self.more_l:
+            self.more[c] = 0
+        self.more_l.clear()
         for i in self.cond_l:
             self.held[i] = -1
         self.cond_l.clear()

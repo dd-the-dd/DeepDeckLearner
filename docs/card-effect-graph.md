@@ -832,6 +832,11 @@ share. `h = inf` when no transition that never fired can become applicable (a sa
 after a whole round of the turn with nothing new; the round's growth is extrapolated linearly to
 skip the waiting). The relevant cards (the outs) are the cards of the plan's transitions.
 
+A drain equal to a count is made in the first layer it can be, once per card, at the count of that layer. A
+permanent that raises the count may come in the same layer: the graph then holds the small drain only. So an
+infinite h is `capped` (`capped_by = "count"`, no proof of the loss) when a move that fired would give more
+now, by a count or a transfer it reads, and that may lead to the goal (`Relaxation._outgrown`).
+
 Unit tests (`tests/test_effect_graph_petri.py`; combat in
 `tests/test_effect_graph_petri_combat.py`): land drop and Exploration (real IR), mana
 emptying between steps, the hand limit with and without Reliquary Tower (through a marking read

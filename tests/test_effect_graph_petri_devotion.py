@@ -91,3 +91,27 @@ def test_the_payment_searched_first_keeps_the_source_that_will_make_the_most() -
     # five lands pay: the Lotus makes 4 with the Merchant there, and the second one can be cast
     assert after["bf:me:Lotus"] == 1 and after["bf:me:Swamp"] == 1
     assert any(steps[-1].transition == "cast:me:Merchant" for steps, _ in mover.moves(after))
+
+
+def test_the_payment_searched_first_counts_the_sources_left_once_the_move_is_made() -> None:
+    from deepdeck_examples.effect_graph.mover import Mover, Step
+    from deepdeck_examples.effect_graph.petri_net import PetriNet, Transition, const
+
+    net = PetriNet(("me", "you"))
+    for land, colour, n in (("Grove", "G", 1), ("Mire", "B", 1), ("Pearl", "G", 2)):
+        net.add(Transition(f"mana:me:{land}", "mana", "me", inputs=[(f"bf:me:{land}", const(1))],
+                           outputs=[(f"mana:me:{colour}", const(n)), ("mana:me", const(n))]))
+    net.add(Transition("cast:me:Vine", "cast", "me", card="Vine", outputs=[("bf:me:Vine", const(1))],
+                       inputs=[("hand:me:Vine", const(1)), ("mana:me:G", const(1)), ("mana:me", const(1))]))
+    # one gives up a Grove as it is cast, the other brings a Pearl and turns the Mires left into Pearls
+    net.add(Transition("cast:me:Rite", "cast", "me", card="Rite", outputs=[("gy:me:Rite", const(1))],
+                       inputs=[("hand:me:Rite", const(1)), ("bf:me:Grove", const(1)), ("mana:me", const(1))]))
+    net.add(Transition("cast:me:Trade", "cast", "me", card="Trade", outputs=[("bf:me:Pearl", const(1))],
+                       inputs=[("hand:me:Trade", const(1)), ("mana:me", const(1))], transfers=[("bf:me:Mire", "bf:me:Pearl")]))
+    mover = Mover(net, "me", relevant=None, own_turn_moves=True)
+    grove, mire = [Step("mana:me:Grove")], [Step("mana:me:Mire")]
+    marking = {"hand:me:Vine": 1.0, "hand:me:Rite": 1.0, "hand:me:Trade": 1.0, "bf:me:Grove": 2.0, "bf:me:Mire": 1.0}
+    # tapping a Grove for the Rite leaves none; the Mire leaves one
+    assert mover.scarce_first(marking, [grove, mire], net.transitions["cast:me:Rite"]) == mire
+    # two Pearls (4 green) when the Grove is tapped; a Grove and a Pearl (3) when the Mire is
+    assert mover.scarce_first({**marking, "bf:me:Grove": 1.0}, [mire, grove], net.transitions["cast:me:Trade"]) == grove
