@@ -1925,6 +1925,28 @@ def test_a_dies_trigger_targets_the_player_the_plan_aims_it_at(variant: str, exp
     assert response.action_id == expected and agent.counters["planned.triggerPlayer"] == 1
 
 
+@pytest.mark.parametrize("moves_again", [False, True])
+def test_a_trigger_past_my_passes_keeps_the_plans_target(moves_again: bool) -> None:
+    from deepdeck_examples.effect_graph.search import Step
+
+    # only passes are left to me after the ability: the Engine deals the combat damage without asking
+    # me again, and Leech's trigger is the next thing I am asked about
+    net, _ = position(["Wurm", "Leech"])
+    for n in (0, 1):
+        _with(net, Transition(f"act:me:Wurm:{n}", "activate", "me", "Wurm", "Wurm: an ability",
+                              provenance={"card": "Wurm", "ability": n}))
+    _with(net, Transition("trigger:me:Leech:0", "trigger", "me", "Leech", "Leech's trigger",
+                          provenance={"card": "Leech", "targetPlayer": "opponent"}))
+    agent = AdversarialPlannerAgent(Stub())
+    between = [Step("act:me:Wurm:1")] if moves_again else []
+    plan = [Step("act:me:Wurm:0"), *between, Step("pass:me:declareBlockers"), Step("trigger:me:Leech:0")]
+    assert agent._first_action(net, plan) is plan[0]
+    response = asyncio.run(agent.make_decision(_player_target_choice(LEECH)))
+    # a move of mine before the pass: the plan is not there yet, this trigger is not the one it aims
+    assert agent.counters["planned.pastPasses"] == (0 if moves_again else 1)
+    assert moves_again or response.action_id == "triggerTargets:s1:1"
+
+
 @pytest.mark.parametrize(("effect", "expected"), [("loseLife", "triggerTargets:s1:1"), ("gainLife", "triggerTargets:s1:0")])
 def test_with_no_plan_a_target_player_is_the_opponent_unless_the_effect_helps_it(effect: str, expected: str) -> None:
     from deepdeck_examples.forge_reference import ForgeReferenceAgent
