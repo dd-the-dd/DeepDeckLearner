@@ -29,6 +29,7 @@ from .petri_net import (
     const,
     tokens,
 )
+from .petri_unread import approximation_arc
 from .petri_zones import BATTLEFIELD_ZONES, IDLE_ZONES, SACRIFICE_ZONES
 
 
@@ -524,7 +525,7 @@ class CountersBuilder(ManaBuilder):
                            outputs=[*base, *[(f"lifeLost:{q}", const(loss)) for q in aimed if loss], *owed],
                            provenance={**t.provenance, "targetPlayers": list(aimed)})
             if sacrifices:
-                self.edict_filters[foe] = where
+                case.outputs += self._edict_filter(foe, where)
             if side not in aimed or not sacrifices:
                 out.append(case)
                 continue
@@ -548,9 +549,9 @@ class CountersBuilder(ManaBuilder):
             return [t]
         where, count, either = found
         foe = other(side)
-        self.edict_filters[foe] = where
+        clash = self._edict_filter(foe, where)
         out = [replace(t, id=f"{t.id}>opponent", label=f"{t.label}, aimed at the opponent",
-                       inputs=list(t.inputs), outputs=[*t.outputs, (f"edict:{foe}", const(count))],
+                       inputs=list(t.inputs), outputs=[*t.outputs, (f"edict:{foe}", const(count)), *clash],
                        provenance={**t.provenance, "targetPlayer": "opponent"})]
         if not either:
             return out
@@ -560,8 +561,13 @@ class CountersBuilder(ManaBuilder):
         out.append(replace(mine, id=f"{mine.id}:none", guards=[*mine.guards, Guard(f"creatures:{side}", "<=", const(0))]))
         return out
 
+    def _edict_filter(self, side: str, where: Any) -> list[tuple[str, Expr]]:
+        """What `side` may sacrifice when it owes a creature. The net holds one filter a side: a
+        move with another one is flagged (`approxSacrifice`)."""
+        return [] if self.edict_filters.setdefault(side, where) == where else [approximation_arc(self.net, "Sacrifice")]
+
     def edicts(self) -> None:
-        """A creature a player owes to an opponent's "each target player sacrifices a creature"
+        """A creature a player owes to an effect: "each player (each target player) sacrifices a creature"
         (`edict:side`): the player sacrifices it at once, their choice. Mine is read as my weakest
         kind first (the order of the urgent moves). The opponent's is theirs to make: their
         sacrifices are not urgent, each one an answer the search must cover (`AndOrSearch`

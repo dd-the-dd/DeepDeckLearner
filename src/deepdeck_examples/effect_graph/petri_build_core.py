@@ -65,7 +65,7 @@ class EachTaken(NamedTuple):
     where: Any
     mode: str | None
     zone: str
-    """Where the cards go: `gy`, `exile` or `hand`."""
+    """Where the cards go: `gy`, `exile` or `hand` (`tapped`: they stay, tapped)."""
     other: bool
     """"Each other": its source stays."""
     returns: bool
