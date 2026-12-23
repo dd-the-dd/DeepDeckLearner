@@ -7,10 +7,13 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
+from deepdeck_agent import Agent, Decision, Game
 
 from deepdeck_examples.effect_graph.adversarial import AndOrSearch
+from deepdeck_examples.effect_graph.comparator import view
 from deepdeck_examples.effect_graph.petri import build_petri_net, initial_marking
 from deepdeck_examples.effect_graph.petri_ward import read_ward, ward_marks
+from deepdeck_examples.net_adversary import AdversarialPlannerAgent, _proof_paths
 
 SELF = {"kind": "self"}
 YOU = {"kind": "controllerOf", "object": SELF}
@@ -55,7 +58,10 @@ def _prove(mine: list[str], *, life: int, theirs: int, lands: int = 0, effect: d
                     "bf:me:Mountain": lands, "lands:me": lands})
     if bolt:
         marking.update({"hand:me:Bolt": 1, "hand:me": 1})
-    return AndOrSearch(net, "me").prove(marking, max_nodes=4000, max_seconds=20)
+    search = AndOrSearch(net, "me")
+    result = search.prove(marking, max_nodes=4000, max_seconds=20)
+    result.search = search
+    return result
 
 
 @pytest.mark.parametrize("effect", [OFFER, SHIELD])
@@ -74,6 +80,58 @@ def test_i_pay_the_price_to_stop_it() -> None:
     assert _prove(["Wurm"], life=5, theirs=2, lands=1).status == "unproven"  # they ask twice
     # a ward no one may pay for
     assert _prove(["Wurm"], life=5, theirs=1, lands=1, effect=SHIELD).status == "unproven"
+
+
+class _Stub(Agent):
+    async def choose_priority(self, decision: Decision) -> Any:
+        return decision.actions[0]
+
+
+def _offer(source: dict[str, Any], mine: list[str]) -> Decision:
+    """The Engine's request as the ward resolves (`offered_player_accepts`): one option to decline, one to
+    perform, no `choice`, and the ward's permanent as the source."""
+    def card(instance: str, definition: dict[str, Any], seat: str, tapped: bool = False) -> dict[str, Any]:
+        return {"instanceId": instance, "controller": seat, "tapped": tapped, "summoningSick": False,
+                "definition": definition}
+
+    asked = "offerAction:stack:7:seat-1:41"
+    warder = card("w1", source, "seat-2")
+    options = [{"id": f"{asked}:{i}", "kind": "chooseResolution", "playerId": "seat-1", "label": label,
+                "cardInstanceId": "w1", "decisions": {"performOfferedAction": perform}}
+               for i, (perform, label) in enumerate([(False, "Decline the offered action"),
+                                                     (True, "Perform the offered action")])]
+    fields = [[*(card(f"c{i}", _creature(name, 5), "seat-1") for i, name in enumerate(mine)),
+               card("m1", MOUNTAIN, "seat-1")], [warder, card("m2", MOUNTAIN, "seat-2", tapped=True)]]
+    game = {"turnNumber": 3, "step": "precombatMain", "activePlayer": 0, "stack": [],
+            "players": [{"id": f"seat-{i + 1}", "life": life, "library": [], "hand": [], "battlefield": field,
+                         "graveyard": []} for i, (life, field) in enumerate(zip((20, 5), fields, strict=True))]}
+    return Decision(asked, "seat-1", {"id": asked, "kind": "resolutionChoice", "playerId": "seat-1",
+                                      "sourceCard": warder, "sourceCardInstanceId": "w1", "options": options},
+                    Game(game, "seat-1"))
+
+
+def test_the_agent_answers_the_offer_as_its_line_does() -> None:
+    result = _prove(["Wurm"], life=5, theirs=1, lands=1)
+    andor, root = result.search, result.root
+    line = {"net": andor.net, "andor": andor, "root": root, "node": root,
+            "baseline": (view(andor.net, root.marking),) * 2}
+    asked = [n for n, _, _ in _proof_paths(andor, root) if n.mine and andor.asked(n.marking)]
+    assert asked
+    agent = AdversarialPlannerAgent(_Stub())
+    assert agent._planned_offer(_offer(_warder(OFFER), ["Wurm"])) is None  # no line to follow
+    agent._line = line
+    assert agent._planned_offer(_offer(OX, ["Wurm"])) is None  # the price of another card
+    response = agent._planned_offer(_offer(_warder(OFFER), ["Wurm"]))
+    assert response is not None and response.action_id == "offerAction:stack:7:seat-1:41:1"
+    assert agent.counters["planned.offer"] == 1
+    # a line that does not pay declines
+    for node in asked:
+        node.children = [(steps, child) for steps, child in node.children
+                         if not andor.net.transitions[steps[-1].transition].provenance.get("pays")]
+        for _, child in node.children:
+            child.pn = 0.0
+    response = agent._planned_offer(_offer(_warder(OFFER), ["Wurm"]))
+    assert response is not None and response.action_id == "offerAction:stack:7:seat-1:41:0"
 
 
 def test_damage_outside_combat_is_left_unread_while_they_can_use_the_ward() -> None:

@@ -523,6 +523,10 @@ class NetPlannerAgent(Agent):
                 "exile" if t.provenance.get("fromExile") else None
             preferred = [a for a in actions if (a.raw.get("decisions") or {}).get("castSourceZone") == zone] \
                 if zone else [a for a in actions if (a.raw.get("decisions") or {}).get("castSourceZone") != "graveyard"]
+            if zone is None and any(place.startswith("hand:") for place, _ in t.inputs):
+                # another copy may be castable from exile: this move spends the one in my hand
+                preferred = [a for a in preferred
+                             if (a.raw.get("decisions") or {}).get("castSourceZone") != "exile"] or preferred
             actions = preferred or actions
             actions = _alternative_cost(t, actions)
             # a fused split spell is the Engine's fused cast of the card; a half is not
