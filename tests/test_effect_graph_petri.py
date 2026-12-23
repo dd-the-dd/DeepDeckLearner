@@ -350,6 +350,12 @@ def test_summoning_sickness_holds_back_creatures_without_haste_only() -> None:
     marking = marking_from_decision(net, {"playerId": "p1", "observation": {
         "players": [me, them], "activePlayer": 0, "step": "precombatMain", "turnNumber": 3}})
     assert marking["bf:me:unlistedToken"] == 1 and marking["new:me:unlistedToken"] == 1
+    # an Aura's haste is on no list of the creature's own: only the Engine's live keywords show it
+    me["battlefield"] = [{"definition": SQUIRE, "instanceId": f"s{k}", "tapped": False, "summoningSick": True} for k in (1, 2)]
+    marking = marking_from_decision(net, {"playerId": "p1", "observation": {
+        "players": [me, them], "activePlayer": 0, "step": "declareAttackers", "turnNumber": 3,
+        "calculatedStats": {"s1": {"currentPower": 1, "currentToughness": 1, "keywords": ["haste"]}, "s2": {}}}})
+    assert marking["bf:me:Squire"] == 1 and marking["new:me:Squire"] == 1
 
 
 def test_mana_for_a_colour_keeps_the_land_that_can_make_it() -> None:

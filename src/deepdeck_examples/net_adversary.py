@@ -933,7 +933,7 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         observed = self._observed(net, decision, marking)
         # a line may resolve its own triggers later in the step than the Engine does (their
         # effects still show on the other quantities): the waiting triggers are not compared
-        skip = hidden_keys(decision.game.raw, decision.player_id) | {"triggers:"}
+        hidden = hidden_keys(decision.game.raw, decision.player_id) | {"triggers:"}
         step = _step(marking)
         found: Node | None = None
         closest: tuple[int, list[Divergence], list[str]] | None = None
@@ -942,6 +942,7 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         for candidate, path, chain in _proof_paths(andor, line["root"]):
             if not candidate.mine:
                 continue
+            skip = hidden | _uncertain_names(net, path)
             divergences = compare(view(net, candidate.marking), observed, baseline=line["baseline"], skip=skip)
             assumed = _blocks(net, candidate.marking)
             if blocks and assumed and assumed != blocks:
@@ -3396,6 +3397,19 @@ def _proof_paths(andor: AndOrSearch, root: Node,
             if pick is not None:
                 steps, child = pick
                 queue.append((child, [*path, *_transitions(andor, steps)], [*chain, child]))
+    return out
+
+
+def _uncertain_names(net: PetriNet, path: Sequence[str]) -> set[str]:
+    """The graveyard cards whose count by name is not known after `path`: a delve that exiled a card
+    without naming it left every name's count as it was (`leavesNames`: the names that are still
+    right). The graveyard's size is still compared."""
+    out: set[str] = set()
+    for t in [net.transitions[tid] for tid in set(path) if tid in net.transitions]:
+        if "leavesNames" not in t.provenance:
+            continue
+        right = {f"gy:{t.side}:{name}" for name in t.provenance["leavesNames"]}
+        out |= {p for p in net.places if p.startswith(f"gy:{t.side}:") and p not in right}
     return out
 
 
