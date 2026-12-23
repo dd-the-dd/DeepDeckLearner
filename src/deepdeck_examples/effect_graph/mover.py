@@ -66,7 +66,7 @@ class Mover:
         self.choices = [t for t in every
                         if not t.urgent and t.side == player and (
                             (t.kind in CHOICES and t.kind != "mana"
-                             and (relevant is None or base_id(t) in relevant or t.kind == "block")
+                             and (relevant is None or t.id in relevant or t.kind == "block")
                              and not (likely_only and t.provenance.get("unlikely")))
                             or _held_resolution(t))]
         """`likely_only` leaves out the moves the net keeps only to follow the Engine (an Aura's
@@ -796,6 +796,6 @@ def unlockers(net: PetriNet, player: str) -> set[str]:
         kept = {place.split(":", 1)[1] for place, _ in t.outputs if place.split(":", 1)[0] in BATTLEFIELD_ZONES}
         return any(place in mine and place.split(":", 1)[1] not in kept for place, _ in t.inputs)
 
-    return {t.id for t in net.transitions.values()
+    return {t.id for t in net.moves()
             if t.kind in CHOICES and t.side == player and not t.urgent
             and (takes_away(t) or any(q.startswith("prohibit:") for q in t.resets))}
