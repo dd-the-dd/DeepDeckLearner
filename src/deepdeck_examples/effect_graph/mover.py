@@ -478,8 +478,9 @@ class Mover:
         return out
 
     def scarce_first(self, marking: Mapping[str, float], payments: list[list[Step]], t: Transition) -> list[Step]:
-        """The payment searched first: the one that leaves the most of the scarcest colour, as
-        untapped sources making it less the pips the cards in my hand and those known in my
+        """The payment searched first: the one that leaves the most of the scarcest colour, as the
+        mana the untapped sources make of it once `t` is made (one that counts what `t` brings, a
+        devotion say, makes more then) less the pips the cards in my hand and those known in my
         library need of it, the card `t` casts left out (the greedy one, first, on a tie)."""
         p = self.player
         demand: dict[str, float] = defaultdict(float)
@@ -496,13 +497,16 @@ class Mover:
             current: Mapping[str, float] = marking
             for step in steps:
                 current = self.net.fire(current, step.transition)
+            if self.net.enabled(current, t):
+                current = self.net.fire(current, t)
             supply: dict[str, float] = defaultdict(float)
             for m in self.mana:
                 if self.makes[m.id] and self.net.enabled(current, m):
                     source = m.inputs[0][0] if m.inputs else None
                     count = current.get(source, 1.0) if source else 1.0
-                    for colour in self.makes[m.id]:
-                        supply[colour] += count
+                    for colour, made in m.outputs:
+                        if colour in self.makes[m.id]:
+                            supply[colour] += count * made.value(current)
             return tuple(sorted(supply[c] - n for c, n in demand.items()))
 
         return max(payments, key=slack)  # max keeps the first of equal ones
