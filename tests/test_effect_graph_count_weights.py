@@ -19,6 +19,7 @@ from deepdeck_examples.effect_graph.petri_net import (
     const,
     tokens,
 )
+from deepdeck_examples.effect_graph.proof_tree import CAPPED
 from deepdeck_examples.effect_graph.relaxed import CAPPED_COUNT, INF, Relaxation
 
 built = pytest.mark.skipif(not netkernel.available(), reason="the net kernel is not built")
@@ -38,7 +39,8 @@ def drain_net(charm: float = 2.0) -> PetriNet:
 
 
 def start(life: float) -> dict[str, float]:
-    return {"hand:me:Charm": 1.0, "hand:me:Drain": 1.0, "mana:me": 4.0, "symbols:me": 2.0, "life:you": life}
+    return {"phase:me:main1": 1.0, "hand:me:Charm": 1.0, "hand:me:Drain": 1.0, "mana:me": 4.0, "symbols:me": 2.0,
+            "life:you": life}
 
 
 def random_net(rng: random.Random) -> tuple[PetriNet, dict[str, float]]:
@@ -104,9 +106,9 @@ def test_a_drain_whose_count_can_still_grow_is_no_proof_of_the_loss() -> None:
     net = drain_net()
     assert fewest(net, start(4.0)) == 3  # the charm, the drain, the win
     result = Relaxation(net, "me").evaluate(start(4.0))
-    assert result.h < INF or (result.capped and result.capped_by == CAPPED_COUNT)
-    status = AndOrSearch(net, "me").prove(start(4.0), max_nodes=50, max_seconds=10).status
-    assert status in {UNPROVEN, "proven"}
+    assert result.h == INF and result.capped and result.capped_by == CAPPED_COUNT
+    searched = AndOrSearch(net, "me").prove(start(4.0), max_nodes=50, max_seconds=10)
+    assert searched.status == UNPROVEN and searched.disproofs[CAPPED] == 1
     # out of reach whatever the order: the charm makes no difference, or there is none
     for lost, marking in ((drain_net(charm=0.0), start(4.0)), (net, {**start(4.0), "hand:me:Charm": 0.0})):
         result = Relaxation(lost, "me").evaluate(marking)
