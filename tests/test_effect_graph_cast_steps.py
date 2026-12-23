@@ -171,18 +171,25 @@ def test_no_node_of_a_search_holds_an_unfinished_cast(monkeypatch: pytest.Monkey
     assert results[0] == results[1] == "proven"  # two creatures die, the opponent loses 2 life
 
 
-def test_a_banned_cast_does_not_hide_the_one_that_does_the_same() -> None:
-    net = _built(True, "Toll")
+def test_a_banned_cast_does_not_hide_the_one_that_does_the_same(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("DEEPDECK_CAST_STEPS", "1")
+    monkeypatch.setattr(cast_steps, "WORTH", 1.0)  # a small deck
+    net = build_petri_net([TOLL, BEAR, OGRE, LANDS[0]] * 4, [BEAR, OGRE] * 8)
+    marking = initial_marking(net, active="me", step="main1")
+    marking.update({"bf:me:Bear": 1, "bf:me:Ogre": 1, "creatures:me": 2, "perms:me": 2, "hand:me": 1, "hand:me:Toll": 1,
+                    "mana:me": 2, "mana:me:R": 2})
+    assert split_casts(net)
     mover = Mover(net, "me", relevant=None, own_turn_moves=False)
-    marking = _position(net, "Toll")
-    first = {steps[-1].transition: marking_key(child) for steps, child in mover.moves(marking)}
-    twins = 0
-    for tid in [t for t in first if ":Toll" in t]:
-        mover.banned = {tid}
-        left = {steps[-1].transition: marking_key(child) for steps, child in mover.moves(marking)}
-        assert tid not in left and first.items() - {(tid, first[tid])} <= left.items()
-        twins += len(left.keys() - first.keys())
-    assert twins
+
+    def casts() -> dict[str, Any]:
+        return {steps[-1].transition: marking_key(child) for steps, child in mover.moves(net.settle(marking))
+                if ":Toll" in steps[-1].transition}
+
+    # destroy the Bear and sacrifice the Ogre, or the other way round: one move
+    (first, after), = casts().items()
+    mover.banned = {first}
+    (other, same), = casts().items()
+    assert other != first and same == after
 
 
 SPIRIT = {"typeLine": "Creature — Spirit", "manaCost": "{G}", "power": "1", "toughness": "1"}
