@@ -51,6 +51,9 @@ IMP = _creature("Imp", _ability(None))
 MINE, THEIRS = [BEAR, GUARD, LANCER, AXE, BOLT, BREW, SAGE, MONK, IMP], [BEAR, GUARD, LANCER, AXE, BOLT]
 
 
+SLOW = {"Axe", "Brew", "Sage", "Monk"}  # made in a main phase only
+
+
 def _in_combat(net: Any, t: Any) -> bool:
     return any(p.split(":", 1)[0] in COMBAT_ZONES and w.constant() for p, w in (*t.inputs, *t.reads))
 
@@ -60,7 +63,7 @@ def test_only_a_move_made_in_combat_aims_at_a_creature_in_combat() -> None:
     moves = [t for t in net.transitions.values() if t.kind in {"cast", "activate"} and _in_combat(net, t)]
     assert {t.card for t in moves} == {"Bolt", "Imp"}
     # out of combat, each still has its targets
-    for card in ("Axe", "Brew", "Sage", "Monk"):
+    for card in sorted(SLOW):
         assert any(t.card == card and "Bear" in t.id for t in net.transitions.values()), card
 
 
@@ -84,21 +87,18 @@ def test_no_move_left_out_could_be_made_in_a_position_reached(seed: int, monkeyp
     left_out = [t for t in net.transitions.values() if t.id not in kept]
     refused = {t.id for t in left_out if never(net, t)}
     assert refused
-    # the others follow from those: each needs a token that only moves left out make (the
-    # resolution of such a cast, which carries no window of its own)
-    out = {t.id for t in left_out}
-    kept_make = {p for t in net.transitions.values() if t.id not in out
-                 for p in (*(p for p, _ in t.outputs), *(b for _, b in t.transfers))}
-    assert not [t.id for t in left_out if t.id not in refused
-                and not any((w.constant() or 0) > 0 and p not in kept_make for p, w in (*t.inputs, *t.reads))]
+    # the others are the resolutions of such moves on a creature in combat: the move is made in a main
+    # phase, and no step ends while it waits, so none is in combat then either
+    others = [t for t in left_out if t.id not in refused]
+    assert not [t.id for t in others if t.card not in SLOW or not _in_combat(net, t)]
     pick = random.Random(seed)
     marking = initial_marking(net, active="me", step="main1", life=20)
     for side in net.players:
-        for card in ("Bear", "Guard", "Lancer"):
+        for card in ("Bear", "Guard", "Lancer", *(("Sage", "Monk") if side == "me" else ())):
             marking[f"bf:{side}:{card}"] = 1
         for card in ("Axe", "Bolt"):
             marking[f"hand:{side}:{card}"] = 1
-        marking[f"hand:{side}"], marking[f"creatures:{side}"], marking[f"perms:{side}"] = 2, 3, 3
+        marking[f"hand:{side}"], marking[f"creatures:{side}"], marking[f"perms:{side}"] = 2, *[5 if side == "me" else 3] * 2
         marking[f"lib:{side}"] = 30
     marking = net.settle(marking)
     fought = mains = 0
@@ -114,5 +114,7 @@ def test_no_move_left_out_could_be_made_in_a_position_reached(seed: int, monkeyp
             break
         # attacks and blocks come first, so that the walks fight
         combat = [t for t in moves if t.kind in {"attack", "block"}]
-        marking = net.settle(net.resolve_held(net.fire(marking, pick.choice(combat or moves))))
+        waiting = net.settle(net.fire(marking, pick.choice(combat or moves)))
+        assert not [t.id for t in left_out if net.enabled(waiting, t)]  # nor while it waits on the stack
+        marking = net.settle(net.resolve_held(waiting))
     assert fought and mains
