@@ -261,7 +261,7 @@ class CastsBuilder(AttachmentsBuilder):
                 rules = (self.definitions.get(side, {}).get(source) or {}).get("rules") or []
                 granted = [p for r in rules if (p := exile_permission(r)) is not None]
                 definition = self.definitions.get(side, {}).get(name)
-                if not granted or definition is None or not self.counts.get(q, {}).get(name) or \
+                if not granted or definition is None or not self.counts[q][name] or \
                         _is_type(definition, "Land"):
                     continue  # no permission, a token (it ceased to exist), or a land (never cast)
                 if _split_faces(definition):
@@ -277,8 +277,8 @@ class CastsBuilder(AttachmentsBuilder):
                             made[tid], inputs=_renamed_arcs(made[tid].inputs, arcs),
                             outputs=_renamed_arcs(made[tid].outputs, arcs),
                             provenance={**made[tid].provenance, "fromExile": source})
-        for p in [p for p in self.net.places if p.split(":", 1)[0] == FROM_EXILE]:
-            del self.net.places[p]
+        for unused in [i for i in self.net.places if i.split(":", 1)[0] == FROM_EXILE]:
+            del self.net.places[unused]
 
     def _exiled_arcs(self, held: str, side: str, q: str, name: str) -> dict[str, str]:
         """The places of a cast by `side` of a card of `q`'s from its hand, as those of the same
