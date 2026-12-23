@@ -303,12 +303,13 @@ def marking_from_decision(net: PetriNet, decision: Mapping[str, Any], *,
             tapped = bool(card.get("tapped"))
             # summoning sickness holds back a creature only, and not one with haste (CR 302.6,
             # 702.10): a land or an artifact that entered this turn taps at once
-            # the haste of its kind, or of the card as the Engine shows it (a haste granted this turn)
+            # the haste of its kind, of the card as the Engine shows it (a haste granted this turn), or
+            # among its live keywords (an Aura's haste, which has no kind of its own, `attach_variants`)
             # as blocks are declared, the defending player's creatures block, sick or not (CR 302.6)
             sick = bool(card.get("summoningSick") or card.get("summoningSickness")) and creature \
                 and not (blocks_now and (side == "me") != (active_now == me_id)) \
                 and "haste" not in (net.kinds.get((side, kind)) or {}).get("keywords", ()) \
-                and "haste" not in _keywords(definition)
+                and "haste" not in _keywords(definition) and "haste" not in keywords_on
             zone = "tapped" if tapped else "new" if sick else "bf"
             instance = str(card.get("instanceId") or "")
             permanents[instance] = (side, kind)

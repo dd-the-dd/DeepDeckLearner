@@ -751,6 +751,27 @@ def _line_to(net: Any, changes: dict[str, float]) -> tuple[Node, Node, dict[str,
     return root, later, line
 
 
+def test_a_card_exiled_unnamed_is_not_compared_by_name() -> None:
+    from deepdeck_examples.effect_graph.search import Step
+
+    net, _ = position(["Wurm", "Ox"])
+    for name in ("Rock", "Heap"):
+        net.place(f"gy:me:{name}", "card", "me")
+    _with(net, Transition("delve:me:spare?", "delve", "me", None, "exile", provenance={"leavesNames": ["Heap"]}))
+    agent = AdversarialPlannerAgent(Stub())
+    engine = decision("priority", "precombatMain", [], [])
+    # the net exiled one of the two cards and does not know it was the Rock
+    root, later, line = _line_to(net, {"gy:me": 1.0, "gy:me:Rock": 1.0, "gy:me:Heap": 1.0, "exile:me": 1.0})
+    root.children = [((Step("delve:me:spare?"),), root.children[0][1])]
+    seen = {key: value for key, value in view(net, later.marking).items() if key != "gy:me:Rock"}
+    agent._observed = lambda net_, decision_, marking_: seen  # type: ignore[method-assign]
+    node, _ = agent._follow(AndOrSearch(net, "me"), line, engine, root.marking)
+    assert node is later
+    seen.pop("gy:me:Heap")  # a card with a use there is exiled by name: its count must agree
+    node, divergences = agent._follow(AndOrSearch(net, "me"), line, engine, root.marking)
+    assert node is None and "gy:me:Heap" in {d.quantity for d in divergences}
+
+
 def test_a_favourable_match_is_refused_when_the_node_assumes_a_keyword_the_view_folds() -> None:
     net, _ = position(["Wurm", "Ox"])
     agent = AdversarialPlannerAgent(Stub())

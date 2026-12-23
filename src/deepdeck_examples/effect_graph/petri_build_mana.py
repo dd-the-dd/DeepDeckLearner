@@ -530,7 +530,9 @@ class ManaBuilder(EffectsBuilder):
         Mine are my choice: by name for a card with a use there (a move reads it by name, or a rule
         of its own works from the graveyard: a trigger, a cast from it, dredge), unnamed for the
         others (forced when no card with a use is there). The opponent's are forced and unnamed:
-        their named cards stay (more moves of theirs, never fewer)."""
+        their named cards stay (more moves of theirs, never fewer). After an unnamed exile a name's
+        count in the graveyard may be too high, but for those with a use (`leavesNames`): the
+        follower does not compare it (`net_adversary._uncertain_names`)."""
         casts = [t for t in self.net.transitions.values() if t.kind == "cast" and t.side is not None
                  and t.generic is not None and "delve" in {str(a.get("kind")) for a in _keyword_abilities(
                      self.definitions.get(t.side, {}).get(str(t.card)) or {})}]
@@ -574,7 +576,7 @@ class ManaBuilder(EffectsBuilder):
                     t.guards.append(waits)
             # each exile is one of the request's (`request`: the relaxation spends its count only)
             unnamed = dict(inputs=[(request, const(1)), (graveyard, const(1))], outputs=[(exile, const(1))],
-                           provenance={"request": request})
+                           provenance={"request": request, "leavesNames": sorted(used[side]) if side == "me" else []})
             if side != "me":
                 self.net.add(Transition(f"delve:{side}", "delve", side, None, f"{side} exiles a card (delve)",
                                         urgent=True, **unnamed))  # type: ignore[arg-type]
