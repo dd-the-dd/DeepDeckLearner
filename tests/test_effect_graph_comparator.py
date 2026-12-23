@@ -139,6 +139,15 @@ def test_live_power_is_compared_as_a_change() -> None:
     assert [(d.quantity, d.predicted, d.observed) for d in found] == [("power:me", 0.0, 2.0)]
 
 
+def test_a_power_below_zero_counts_as_zero_on_both_sides() -> None:
+    net = build_petri_net([MARTYR], [ZAP])
+    shrunk = observation(player("p1", 20, battlefield=[card("Martyr", MARTYR, "a1")]), player("p2", 20),
+                         calculatedStats={"a1": {"currentPower": -1, "currentToughness": 1}})
+    marking = C.observed_marking(net, shrunk, "p1")
+    seen = C.observed_view(net, shrunk, "p1", marking=marking)
+    assert seen.get("power:me", 0.0) == 0 == C.view(net, marking).get("power:me", 0.0)
+
+
 def test_a_block_is_reached_and_the_blocked_attacker_still_attacks() -> None:
     from test_effect_graph_petri_leaves import BEAR
 
