@@ -3405,7 +3405,9 @@ def _uncertain_names(net: PetriNet, path: Sequence[str]) -> set[str]:
     without naming it left every name's count as it was (`leavesNames`: the names that are still
     right). The graveyard's size is still compared."""
     out: set[str] = set()
-    for t in [net.transitions[tid] for tid in set(path) if "leavesNames" in net.transitions[tid].provenance]:
+    for t in [net.transitions[tid] for tid in set(path) if tid in net.transitions]:
+        if "leavesNames" not in t.provenance:
+            continue
         right = {f"gy:{t.side}:{name}" for name in t.provenance["leavesNames"]}
         out |= {p for p in net.places if p.startswith(f"gy:{t.side}:") and p not in right}
     return out
