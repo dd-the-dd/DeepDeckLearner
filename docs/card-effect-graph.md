@@ -1643,6 +1643,9 @@ keep one or two kinds home (`finish`, against the first block the search orders)
 holds ends that attack. Blocks that held are looked at first in the next one. The blocks are nodes of
 the judge's own tree, and the proof is then verified against every reply like any other. When no
 attack passes, the judge searches as before. `subgoal.byCases` counts the attacks proven this way.
+A block that held against one attack is looked at first against the others, those of the call's next plans
+included. `subgoal.heldBlock.<refuted | unproven | budget>` and `subgoal.judged.<status>` tell why plans
+were rejected.
 
 **Choices still open.** A subgoal may hold while a trigger of mine waits, or while a spell of mine is
 kept on the stack for a copy to read. Where that is a loop, the judge can spend its whole budget going
