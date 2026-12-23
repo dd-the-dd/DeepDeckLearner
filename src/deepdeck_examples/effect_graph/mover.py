@@ -503,7 +503,7 @@ class Mover:
             for m in self.mana:
                 if self.makes[m.id] and self.net.enabled(current, m):
                     source = m.inputs[0][0] if m.inputs else None
-                    count = current.get(source, 1.0) if source else 1.0
+                    count = current.get(source, 0.0) if source else 1.0
                     for colour, made in m.outputs:
                         if colour in self.makes[m.id]:
                             supply[colour] += count * made.value(current)

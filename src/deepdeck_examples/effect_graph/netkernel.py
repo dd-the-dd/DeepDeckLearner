@@ -262,7 +262,7 @@ def build_relaxation_kernel(relaxation: Any, net_kernel: Any) -> Any:
         "rd0", "rd_place", "rd_expr", "rd_b0", "rd_hasc", "rd_cval", "ge0", "ge_place", "ge_expr", "ge_b0",
         "ge_hasc", "ge_cval", "cs0", "cs_place", "cs_expr", "cs_b0", "cs_hasc", "cs_cval", "cs_cons", "ou0",
         "ou_place", "ou_expr", "ou_slot", "ou_hasc", "ou_cval", "ou_lin", "tf0", "tf_src", "tf_dst", "tf_slot",
-        "sl0", "slot_place", "blk", "c_cond0", "cond_ids", "maxf", "batch")}
+        "ou_own", "ou_filled", "w0", "wait", "sl0", "slot_place", "blk", "c_cond0", "cond_ids", "maxf", "batch")}
     for key in ("rd_b0", "ge_b0", "cs_b0"):
         d[key].append(0)
     for c in comp:
@@ -299,7 +299,17 @@ def build_relaxation_kernel(relaxation: Any, net_kernel: Any) -> Any:
 
         d["sl0"].append(len(d["slot_place"]))
         d["ou0"].append(len(d["ou_place"]))
+        # what a firing adds itself to the count each weight reads, and the places counted
+        own = {(p, id(w)): x for p, _, arcs in c.counting for w, _, x in arcs}
+        filled = {b for _, b in c.transfers}
+        d["w0"].append(len(d["wait"]))
+        d["wait"] += [place(a) for a, _ in c.transfers]
+        for _, _, arcs in c.counting:
+            for w, value, _ in arcs:
+                d["wait"] += [place(q) for q in sorted(w.helpful(True))] if value is None else []
         for p, w, value in c.outputs_c:
+            d["ou_own"].append(float(own.get((p, id(w)), 0.0)))
+            d["ou_filled"].append(1 if p in filled else 0)
             d["ou_place"].append(place(p))
             d["ou_expr"].append(prog.known(w))
             d["ou_slot"].append(slot(p))
@@ -318,7 +328,7 @@ def build_relaxation_kernel(relaxation: Any, net_kernel: Any) -> Any:
         d["cond_ids"] += list(relaxation._condition_ids[c.t.id])
         d["maxf"].append(float(c.t.max_fires) if c.t.max_fires is not None else -1.0)
         d["batch"].append(1 if net.transitions[c.t.id].batch else 0)
-    for key, items in (("rd0", "rd_place"), ("ge0", "ge_place"), ("cs0", "cs_place"), ("ou0", "ou_place"),
+    for key, items in (("w0", "wait"), ("rd0", "rd_place"), ("ge0", "ge_place"), ("cs0", "cs_place"), ("ou0", "ou_place"),
                        ("tf0", "tf_src"), ("sl0", "slot_place"), ("c_cond0", "cond_ids")):
         d[key].append(len(d[items]))
     d["cond_kind"], d["cond_place"], d["cond_expr"], d["cond_val"] = [], [], [], []

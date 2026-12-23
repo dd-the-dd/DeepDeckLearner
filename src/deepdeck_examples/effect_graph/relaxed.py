@@ -44,7 +44,9 @@ fired can become applicable at that growth, `h = inf`. That inf is a proof only 
 grew nothing, or when nothing that can still fire leads to `Victory(me)` (`_goal_may_grow`: the
 transitions that fire now, then every one a place they grow may unblock, at any growth). Otherwise
 it is `capped` (`capped_by = "extrapolation"`): a producer held by its budget, which fires once
-every few rounds, shows no growth in the last round and still grows.
+every few rounds, shows no growth in the last round and still grows. An inf is `capped` too
+(`capped_by = "count"`) when a move that fired gives a count that has grown since, and what it would
+give now may lead to the goal (`_outgrown`).
 
 Pumps (`set_pumps`, loop acceleration's library in `adversarial.py`): a cycle of moves the search
 has seen leave every place it changes higher can run any number of times. Once every move of its
@@ -64,7 +66,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
-from .petri import STEPS, Expr, Least, PetriNet, Transition, Unless
+from .petri import STEPS, Expr, Least, Lin, PetriNet, Transition, Unless
 
 INF = math.inf
 CHOICES = frozenset({"cast", "land", "mana", "activate", "trigger", "attack", "block", "assign"})
@@ -76,6 +78,10 @@ CAPPED_LAYERS = "layers"
 CAPPED_EXTRAPOLATION = "extrapolation"
 """`HResult.capped_by`: the round's extrapolation found no transition to unblock, while a place
 still grew and something that can still fire leads to the goal (`Relaxation._goal_may_grow`)."""
+
+CAPPED_COUNT = "count"
+"""`HResult.capped_by`: a move of the graph gave what a count allowed when it fired, its budget is
+spent, and the count has grown since: made later, the move gives more (`Relaxation._outgrown`)."""
 
 
 @dataclass
@@ -125,6 +131,10 @@ class _Compiled:
     reads_c: tuple[tuple[str, Expr, float | None, tuple[str, ...]], ...] = ()
     ge_c: tuple[tuple[str, Expr, float | None, tuple[str, ...]], ...] = ()
     outputs_c: tuple[tuple[str, Expr, float | None], ...] = ()
+    counting: tuple[tuple[str, bool, tuple[tuple[Expr, float | None, float], ...]], ...] = ()
+    """The outputs whose weight reads places (a count), per place they grow: (the place, whether a
+    transfer of the same move fills it too, each arc there as (weight, its constant value or None, what
+    one firing adds itself to the count its weight reads))."""
     """The same arcs with each weight's value when it reads no place (`Expr.constant`), so the
     planning graph skips `Expr.bound` for them (None when it reads the marking), and for a need
     the places whose growth can meet it once it is unmet: the place and the places that lower the
@@ -142,6 +152,24 @@ def _lowering(weight: Expr) -> set[str]:
     elif isinstance(weight, Least):
         out |= _lowering(weight.a) | _lowering(weight.b)
     return out
+
+
+def _counting(outputs: Iterable[tuple[str, Expr, float | None]], transfers: Iterable[tuple[str, str]],
+              ) -> tuple[tuple[str, bool, tuple[tuple[Expr, float | None, float], ...]], ...]:
+    """`_Compiled.counting`. What a firing adds to its own count is not there yet when it reads it (its
+    fixed outputs, on a plain `Lin`; 0 for the other weights: the count is then read too high, never
+    too low)."""
+    arcs = list(outputs)
+    fixed: dict[str, float] = defaultdict(float)
+    for place, _, value in arcs:
+        fixed[place] += value or 0.0
+    filled = {place for _, place in transfers}
+    out = []
+    for place in dict.fromkeys(p for p, _, value in arcs if value is None):
+        rows = tuple((w, value, sum(coef * fixed.get(q, 0.0) for coef, q, harmful in w.terms if coef > 0 and not harmful)
+                      if value is None and type(w) is Lin else 0.0) for p, w, value in arcs if p == place)
+        out.append((place, place in filled, rows))
+    return tuple(out)
 
 
 class Relaxation:
@@ -191,6 +219,9 @@ class Relaxation:
         for items in self._anchored.values():
             items.sort(key=lambda tv: tv[1])  # released in order of need as the place grows
         self._all = list(self.compiled.values())
+        self._counters = [c for c in self._all if c.counting or c.transfers]
+        """The transitions whose firing gives what a place holds then: an output that reads a count,
+        a transfer (`_outgrown`)."""
         self.pumps: list[tuple[str, tuple[str, ...], tuple[str, ...]]] = []
         """(id, the body's transitions the graph must fire, the places it grows): `set_pumps`."""
         self.pump_bodies: dict[str, tuple[str, ...]] = {}
@@ -272,7 +303,8 @@ class Relaxation:
                                  for p, w, conserved in consumed),
                 reads_c=tuple((p, w, w.constant(), (p, *sorted(_lowering(w)))) for p, w in t.reads),
                 ge_c=tuple((p, w, w.constant(), (p, *sorted(_lowering(w)))) for p, w in ge),
-                outputs_c=tuple((p, w, w.constant()) for p, w in outputs))
+                outputs_c=tuple((p, w, w.constant()) for p, w in outputs),
+                counting=_counting(((p, w, w.constant()) for p, w in outputs), transfers))
         return compiled
 
     def set_pumps(self, pumps: Iterable[tuple[str, Iterable[str], Iterable[str]]]) -> None:
@@ -423,7 +455,10 @@ class Relaxation:
                     for place in blockers:
                         blocked[place].append(tid)
             if not batch:
-                return self._result(INF, INF, {}, computed, jumps, started)
+                more = self._outgrown(fires, produced, moved, hi, lo)
+                unsure = bool(more) and self._goal_may_grow(alive(), fires, hi, lo, more)
+                return self._result(INF, INF, {}, computed, jumps, started,
+                                    capped_by=CAPPED_COUNT if unsure else "")
             delta: dict[str, float] = defaultdict(float)
             fired_now: dict[str, int] = {}
             out_now: dict[str, dict[str, float]] = {}
@@ -492,9 +527,11 @@ class Relaxation:
                 if periods == INF:
                     # a proof only when the round grew nothing or nothing leads to the goal now
                     grew = any(amount > 0 for d, _, _ in history for amount in d.values())
-                    unsure = grew and self._goal_may_grow(alive(), fires, hi, lo)
-                    return self._result(INF, INF, {}, computed, jumps, started,
-                                        capped_by=CAPPED_EXTRAPOLATION if unsure else "")
+                    # and no move would give more now than when it fired
+                    more = self._outgrown(fires, produced, moved, hi, lo)
+                    unsure = (grew or bool(more)) and self._goal_may_grow(alive(), fires, hi, lo, more)
+                    return self._result(INF, INF, {}, computed, jumps, started, capped_by="" if not unsure
+                                        else CAPPED_EXTRAPOLATION if grew else CAPPED_COUNT)
                 if periods > 1:
                     skip = int(periods) - 1
                     for d, f, out in history:
@@ -544,26 +581,62 @@ class Relaxation:
             best = min(best, need)
         return best
 
+    def _outgrown(self, fires: Mapping[str, int], produced: Mapping[str, Mapping[str, float]],
+                  moved: Mapping[str, float], hi: Mapping[str, float], lo: Mapping[str, float]) -> set[str]:
+        """The transitions that fired and would give more now: an output reads a count that has grown
+        since, or a transfer's source holds tokens that came after it was `moved`. A drain equal to a count fires in the first layer it can, once per card; the permanent
+        that raises the count may come in that very layer. The graph then holds the small drain only,
+        and an inf that follows proves nothing."""
+        out: set[str] = set()
+        for c in self._counters:
+            n = fires.get(c.t.id, 0)
+            if n <= 0:
+                continue
+            if any(hi.get(source, 0.0) > moved.get(source, 0.0) for source, _ in c.transfers):
+                out.add(c.t.id)
+                continue
+            for place, filled, arcs in c.counting:
+                now = given = 0.0
+                for weight, value, own in arcs:
+                    now += weight.bound(hi, lo, True) - own if value is None else value
+                    given += weight.bound(lo, lo, True) if value is None else value
+                # (a place a transfer fills too: what the count alone gave is not kept apart, so
+                # what it gave at the start stands for it)
+                made = given * n if filled else produced[c.t.id].get(place, 0.0) if c.t.id in produced else 0.0
+                if now * n > made + 1e-9:
+                    out.add(c.t.id)
+                    break
+        return out
+
     def _goal_may_grow(self, alive: list[_Compiled], fires: Mapping[str, int], hi: Mapping[str, float],
-                       lo: Mapping[str, float]) -> bool:
+                       lo: Mapping[str, float], more: Iterable[str] = ()) -> bool:
         """Whether `Victory(me)` may still grow, at any growth: the places the transitions that
         fire now grow, then those of every transition one of these places may unblock (a need
         unmet, or a budget spent, that its growth may meet: `_try`'s blockers), and so on. A
         transition left out can never fire again (`hi` only grows, a need is only met through its
         blockers), so a goal left out is out of reach for good; the closure is an
         over-approximation (any output counts, whatever its weight), so a goal in it is only
-        maybe reachable."""
+        maybe reachable. `more`: transitions whose spent firings would give more now (`_outgrown`);
+        one that fired gives more, too, once a place its weights count grows."""
+        more = frozenset(more)
         grown: set[str] = set()
         opened: set[str] = set()
         waiting: dict[str, list[_Compiled]] = defaultdict(list)
         queue: list[str] = []
         for c in alive:
             k, blockers = self._try(c, hi, lo, fires.get(c.t.id, 0))
-            if k > 0:
+            if k > 0 or c.t.id in more:
                 self._open_growth(c, opened, grown, queue)
             else:
                 for place in blockers:
                     waiting[place].append(c)
+                if (c.counting or c.transfers) and fires.get(c.t.id, 0) > 0:
+                    for source, _ in c.transfers:
+                        waiting[source].append(c)
+                    for _, _, arcs in c.counting:
+                        for weight, value, _ in arcs:
+                            for place in sorted(weight.helpful(True)) if value is None else ():
+                                waiting[place].append(c)
         while queue:
             for c in waiting.pop(queue.pop(), []):
                 if c.t.id not in opened:
