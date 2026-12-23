@@ -51,11 +51,11 @@ def test_each_mode_of_a_one_mode_sweep_destroys_what_its_filter_accepts_on_both_
     marking.update({"hand:me": 1, "hand:me:Nova": 1, "mana:me": 1, "mana:me:W": 1,
                     "bf:me:Glyph": 1, "bf:me:Bear": 1, "perms:me": 2, "creatures:me": 1,
                     "bf:opponent:Wall": 2, "tapped:opponent:Bear": 1, "perms:opponent": 3, "creatures:opponent": 1})
-    after = net.fire(marking, "cast:me:Nova#mode2")
+    after = net.settle(net.fire(marking, "cast:me:Nova#mode2"))
     assert after.get("bf:me:Glyph", 0) == 0 and after["gy:me:Glyph"] == 1 and after["bf:me:Bear"] == 1
     assert after.get("bf:opponent:Wall", 0) == 0 and after["gy:opponent:Wall"] == 2 and after["gy:opponent"] == 2
     assert after["perms:me"] == 1 and after["perms:opponent"] == 1 and after["tapped:opponent:Bear"] == 1
-    after = net.fire(marking, "cast:me:Nova#mode1")
+    after = net.settle(net.fire(marking, "cast:me:Nova#mode1"))
     assert after.get("bf:me:Bear", 0) == 0 and after.get("tapped:opponent:Bear", 0) == 0
     assert after["gy:opponent:Bear"] == 1 and after.get("creatures:opponent", 0) == 0 and after["bf:opponent:Wall"] == 2
     assert after["perms:me"] == 1 and after["perms:opponent"] == 2
@@ -69,9 +69,9 @@ def test_an_enchantment_that_makes_tokens_is_destroyed_its_creature_token_is_not
     marking = initial_marking(net, active="me", step="main1")
     marking.update({"hand:me": 1, "hand:me:Nova": 1, "mana:me": 1, "mana:me:W": 1, "bf:opponent:Hive": 1,
                     f"bf:opponent:{token}": 1, "perms:opponent": 2, "creatures:opponent": 1})
-    after = net.fire(marking, "cast:me:Nova#mode2")
+    after = net.settle(net.fire(marking, "cast:me:Nova#mode2"))
     assert after.get("bf:opponent:Hive", 0) == 0 and after["gy:opponent:Hive"] == 1
     assert after[f"bf:opponent:{token}"] == 1 and after["perms:opponent"] == 1 and after["creatures:opponent"] == 1
-    after = net.fire(marking, "cast:me:Nova#mode1")
+    after = net.settle(net.fire(marking, "cast:me:Nova#mode1"))
     assert after.get(f"bf:opponent:{token}", 0) == 0 and after.get("gy:opponent:Hive", 0) == 0
     assert after["bf:opponent:Hive"] == 1 and after["perms:opponent"] == 1

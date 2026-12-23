@@ -16,7 +16,7 @@ import json
 import re
 from collections import Counter, defaultdict
 from collections.abc import Iterable, Mapping, Sequence
-from typing import Any
+from typing import Any, NamedTuple
 
 from .petri_ir import (
     COLOR_LETTERS,
@@ -56,6 +56,20 @@ from .petri_zones import BATTLEFIELD_ZONES, IN_PLAY_ZONES, KNOWN_DEPTH, KNOWN_DE
 BOUND_COUNTS = frozenset({"countPermanents", "countCards", "countPlayerCounters", "countOpponentCounters",
                           "integer", "add", "multiply", "subtract", "devotion"})
 """The kinds of a `bind` value read as a number (`_bindings`), not as objects."""
+
+
+class EachTaken(NamedTuple):
+    """An effect that takes each permanent a filter accepts off the battlefield."""
+
+    sides: tuple[str, ...]
+    where: Any
+    mode: str | None
+    zone: str
+    """Where the cards go: `gy`, `exile` or `hand`."""
+    other: bool
+    """"Each other": its source stays."""
+    returns: bool
+    """The cards exiled come back by another effect, which is not read."""
 
 
 def _pips(cost: str, colors: Sequence[str]) -> int:
@@ -384,11 +398,13 @@ class BuilderCore:
         self.dies_returns: dict[tuple[str, str], list[tuple[str, bool]]] = defaultdict(list)
         """Per creature kind: the flags of a dies-return trigger granted to it, and whether it
         returns tapped (`granted_returns`)."""
-        self.each_destroys: dict[str, tuple[tuple[str, ...], Any, str | None]] = {}
+        self.each_destroys: dict[str, EachTaken] = {}
+        self.each_taken: set[tuple[str, str, str]] = set()
+        """(zone, side, kind or card) of what the moves that take each permanent reach (`take_each`)."""
         self.owed_picks: dict[str, tuple[Mapping[str, Any], str, str, str]] = {}
         """Each pick a move of mine leaves the other player to make among their own cards (its
         `owed:` place): (the `moves` edge, its source zone, its target, the card whose move it is)."""
-        """Per pending `eachDestroy:` place: the sides, the filter, and the mode it belongs to."""
+        """Per pending `eachDestroy:` place: what its effect takes."""
         self.untargetable: list[tuple[str, str, Any, str | None]] = []
         """(side, presence place, filter, source left out) of each "...you control have hexproof"."""
         """A pending damage to each creature place -> the IR filter of the creatures it hits."""
@@ -1143,8 +1159,9 @@ class BuilderCore:
                 continue
             if self._changes_control(t, side, kind):
                 continue
-            zone = next((z for z in ("exile", "hand", "lib") if any(p == f"{z}:{side}" or p.startswith(f"{z}:{side}:")
-                                                                     for p, _ in t.outputs)), "gy")
+            zone = str(t.provenance.get("takenTo") or next(
+                (z for z in ("exile", "hand", "lib") if any(p == f"{z}:{side}" or p.startswith(f"{z}:{side}:")
+                                                             for p, _ in t.outputs)), "gy"))
             out.append((side, kind, zone))
         return out
 

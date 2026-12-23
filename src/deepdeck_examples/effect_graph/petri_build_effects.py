@@ -10,6 +10,7 @@ import re
 from collections.abc import Iterator, Mapping
 from typing import Any
 
+from .petri_build_core import EachTaken
 from .petri_build_statics import StaticsBuilder
 from .petri_combat import shielded
 from .petri_ir import (
@@ -40,6 +41,10 @@ from .petri_zones import ENGINE_STEPS, IN_PLAY_ZONES
 def _before(path: str, other: str) -> bool:
     """Whether the effect at `path` is written before the one at `other` in their rule."""
     return [int(n) for n in re.findall(r"\[(\d+)\]", path)] < [int(n) for n in re.findall(r"\[(\d+)\]", other)]
+
+
+EACH_ZONES = {"destroyPermanent": "gy", "exilePermanent": "exile", "returnToOwnersHand": "hand"}
+"""The effects that take permanents off the battlefield, and where their cards go."""
 
 
 TARGET_EFFECTS = frozenset({"destroyPermanent", "exilePermanent", "returnToOwnersHand", "dealDamage",
@@ -465,10 +470,10 @@ class EffectsBuilder(StaticsBuilder):
                     place = self.net.place(f"swept:{owner}:{name}:{index}", "rule", owner)
                     self.sweep_filters[place] = edge.get("filter")
                     outputs.append((place, amount))
-                elif resource in {"creatures", "permanents"} and edge.get("effect") == "destroyPermanent" and \
-                        (each := self._each_destroyed(side, name, str(edge.get("provenance", {}).get("path", ""))))\
+                elif resource in {"creatures", "permanents", "artifacts", "lands"} and edge.get("effect") in EACH_ZONES and \
+                        (each := self._each_taken(side, name, str(edge.get("provenance", {}).get("path", ""))))\
                         is not None:
-                    # "destroy each permanent a filter accepts": no target; `destroy_each` moves them
+                    # "destroy each permanent a filter accepts" (exile it, return it): no target; `take_each` moves them
                     # once every kind is registered (one placeholder per effect, whatever its edges)
                     place = self.net.place(f"eachDestroy:{side}:{name}:{index}:{len(self.each_destroys)}", "rule", side)
                     if not any(self.each_destroys.get(p) == each for p, _ in outputs):
@@ -823,15 +828,18 @@ class EffectsBuilder(StaticsBuilder):
         return condition.get("kind") == "selectionContains" and \
             selection.get("decisionId") == self._only_mode[0] and str(condition.get("value")) not in self._only_mode[1]
 
-    def _each_destroyed(self, side: str, name: str, path: str) -> tuple[tuple[str, ...], Any, str | None] | None:
-        """A `destroyPermanent` of each permanent a filter accepts (`eachPermanent`): the sides it
-        reaches (both, unless a player or controller is named), its filter, and the mode of a
-        one-mode spell it belongs to (its `selectionContains` condition), else None."""
+    def _each_taken(self, side: str, name: str, path: str) -> EachTaken | None:
+        """An effect that destroys, exiles or returns to hand each permanent a filter accepts
+        (`eachPermanent`): the sides it reaches (both, unless a player or controller is named), its
+        filter, the mode of a one-mode spell it belongs to (its `selectionContains` condition), the
+        zone the cards go to, whether its source is left out, and whether they come back; else None."""
         from .graph import other
 
         rules = (self.definitions.get(side, {}).get(name) or {}).get("rules")
         effect = _node_at(rules, path)
-        target = (effect or {}).get("permanent") if isinstance(effect, Mapping) else None
+        if not isinstance(effect, Mapping):
+            return None
+        target = effect.get("permanent") or effect.get("object")
         if not isinstance(target, Mapping) or target.get("kind") != "eachPermanent":
             return None
         player = ((target.get("player") or target.get("controller")) or {}).get("kind")
@@ -841,7 +849,9 @@ class EffectsBuilder(StaticsBuilder):
         parent = _node_at(rules, head.group(1)) if head else None
         condition = (parent or {}).get("condition") or {} if isinstance(parent, Mapping) else {}
         mode = str(condition.get("value")) if condition.get("kind") == "selectionContains" else None
-        return sides, target.get("where"), mode
+        zone = EACH_ZONES[str(effect.get("kind"))]
+        return EachTaken(sides, target.get("where"), mode, zone, bool(target.get("excludeSource")),
+                         zone == "exile" and bool(effect.get("bind") or effect.get("until")))
 
     def _installs(self, side: str, name: str, index: int) -> list[tuple[str, Expr]]:
         """The triggers an ability creates until end of turn ("whenever a creature dies this turn,
