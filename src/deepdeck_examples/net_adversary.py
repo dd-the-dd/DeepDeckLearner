@@ -2002,7 +2002,7 @@ class AdversarialPlannerAgent(NetPlannerAgent):
     def _planned_name(self, decision: Decision) -> DecisionResponse | None:
         """The card name the planned spell chooses as it resolves (`_naming`), then the cards with
         that name its search finds: as many as it may take, from the zones the plan takes them
-        from."""
+        from, the hand's first, then the library's, then the graveyard's."""
         choice = decision.choice or {}
         if self._naming is None or decision.kind != "resolutionChoice" or \
                 choice.get("kind") not in {"cardNameSelection", "cardSelection"}:
@@ -2027,7 +2027,10 @@ class AdversarialPlannerAgent(NetPlannerAgent):
                  if _same_card(name, _card_name(decision, str(i)))]
         where = {str(card.get("instanceId")): zone for player in decision.game.raw.get("players") or []
                  for zone in NAMED_ZONES.values() for card in player.get(zone) or [] if isinstance(card, Mapping)}
-        chosen = [i for i in found if where.get(i) in zones][:int(choice.get("maximum", len(found)))]
+        # in the order the net empties the zones (`named_searches`): when more copies are found than it
+        # may take, those of the hand first (each may be a draw), whatever order the Engine lists them in
+        chosen = [i for zone in NAMED_ZONES.values() if zone in zones for i in found if where.get(i) == zone]
+        chosen = chosen[:int(choice.get("maximum", len(found)))]
         if not chosen or len(chosen) < int(choice.get("minimum", 0)):
             return None
         self.counters["planned.named"] += 1
@@ -2919,7 +2922,8 @@ def _spends(decision: Decision, action: Action) -> bool:
 
 
 NAMED_ZONES = {"hand": "hand", "lib": "library", "gy": "graveyard"}
-"""The zones a search for a chosen name takes cards from: the net's place, the Engine's zone."""
+"""The zones a search for a chosen name takes cards from: the net's place, the Engine's zone, in the
+order the net empties them (`named_searches`)."""
 
 
 def _one_name(value: Any) -> str | None:

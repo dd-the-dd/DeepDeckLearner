@@ -84,3 +84,12 @@ def test_a_plan_on_the_graveyard_leaves_the_hand_alone() -> None:
 
 def test_without_a_name_in_the_plan_the_follower_leaves_the_choice() -> None:
     assert _planned("cast:me:Test Name Hunt")._planned_sacrifice(NAMES) is None
+
+
+def test_with_more_copies_than_it_may_take_the_hand_s_come_first() -> None:
+    agent = _planned("cast:me:Test Name Hunt#named:Ox@hand")
+    assert agent._planned_sacrifice(NAMES) is not None
+    # the Engine lists the graveyard's copy first; the plan takes the two of the hand
+    fewer = _decision("resolutionChoice", [], choice={**(FOUND.choice or {}), "maximum": 2})
+    taken = agent._planned_sacrifice(fewer)
+    assert taken is not None and set(taken.card_instance_ids or ()) == {"o1", "o2"}
