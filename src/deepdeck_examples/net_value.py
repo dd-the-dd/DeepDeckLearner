@@ -77,6 +77,7 @@ from .effect_graph.adversarial import AndOrSearch, block_parts
 from .effect_graph.comparator import hidden_keys
 from .effect_graph.components import ARBITERS, EVALUATORS
 from .effect_graph.deck_lines import DeckLines, Potential
+from .effect_graph.first_to_win import DeckAnswers, FirstToWinPotential
 from .effect_graph.petri import PetriNet, marking_from_decision
 from .effect_graph.petri_kinds import UNKNOWN_KIND, UNKNOWN_TOKEN
 from .effect_graph.premove import END, PASS, Plan, Point, make_plan
@@ -113,6 +114,8 @@ COUNTED = ("perms", "creatures", "lands", "artifacts")
 PERMANENTS = ("Creature", "Artifact", "Enchantment", "Land", "Planeswalker", "Battle")
 _DECK_LINES: dict[str, DeckLines] = {}
 """The lines of the decks played in this process, found once per list (`_lines_of`)."""
+_DECK_ANSWERS: dict[int, tuple[DeckLines, DeckAnswers]] = {}
+"""The answers of the same decks, by their lines (`_answers_of`)."""
 
 
 @dataclass
@@ -149,6 +152,8 @@ class _Rest:
 
 class NetValueAgent(Agent):
     """Playbook v3.2 around a fallback agent (Playbook v2)."""
+
+    evaluator = EVALUATOR
 
     def __init__(self, fallback: Agent, *, max_ms: float = 400.0, turn_ms: float | None = None, moves: int = 2,
                  margin: float = DEFAULT_MARGIN, premove: bool | None = None, line_values: bool | None = None,
@@ -500,12 +505,14 @@ class NetValueAgent(Agent):
         return cached[1]
 
     def _scenarios_on(self, net: PetriNet, andor: AndOrSearch, lines: DeckLines | None) -> ScenarioSearch:
-        evaluator = EVALUATORS[EVALUATOR](andor)
+        evaluator = EVALUATORS[self.evaluator](andor)
         assert isinstance(evaluator, WinShare)
         if self.line_values:
-            evaluator.potential = Potential(net, lines, land_finders=self.investment, clock=self.clock,
-                                            development=self.development)
+            evaluator.potential = self._potential(net, lines)
         return ScenarioSearch(evaluator, moves=self.moves, investment=self.investment)
+
+    def _potential(self, net: PetriNet, lines: DeckLines | None) -> Potential:
+        return Potential(net, lines, land_finders=self.investment, clock=self.clock, development=self.development)
 
     def _left(self) -> float:
         """The seconds the decision still has for its search."""
@@ -976,7 +983,7 @@ class NetValueAgent(Agent):
 
     def summary(self) -> dict[str, Any]:
         out: dict[str, Any] = dict(self.planner.summary())
-        out.update({"model": MODEL, "evaluator": EVALUATOR, "margin": self.margin,
+        out.update({"model": MODEL, "evaluator": self.evaluator, "margin": self.margin,
                     "premove": self.premove, "lineValues": self.line_values, "investment": self.investment,
                     "clock": self.clock, "development": self.development, "fast": self.fast,
                     "background": self.background, "stale": self.stale, "ponder": self.ponder,
@@ -1022,6 +1029,17 @@ def _resolved(raw: Mapping[str, Any], player_id: str) -> Mapping[str, Any]:
     return {**raw, "players": players, "stack": []}
 
 
+class FirstToWinAgent(NetValueAgent):
+    """Playbook v4: Playbook v3.2 with its lines valued by the race, my chance to win first less the
+    opponent's (`effect_graph/first_to_win.py`)."""
+
+    evaluator = "first-to-win-v1"
+
+    def _potential(self, net: PetriNet, lines: DeckLines | None) -> Potential:
+        answers = _answers_of(self.planner._deck, lines) if lines is not None and self.planner._deck else None
+        return FirstToWinPotential(net, lines, land_finders=self.investment, answers=answers)
+
+
 def _option(name: str, given: bool | None) -> bool:
     """A switch as the caller set it, else as `DEEPDECK_NET_VALUE_<NAME>` says, else its default."""
     if given is not None:
@@ -1060,3 +1078,9 @@ def _lines_of(deck: Sequence[Mapping[str, Any]]) -> DeckLines:
     if key not in _DECK_LINES:
         _DECK_LINES[key] = DeckLines.of_deck(deck)
     return _DECK_LINES[key]
+
+
+def _answers_of(deck: Sequence[Mapping[str, Any]], lines: DeckLines) -> DeckAnswers:
+    if id(lines) not in _DECK_ANSWERS:
+        _DECK_ANSWERS[id(lines)] = (lines, DeckAnswers.of_deck(deck, lines))
+    return _DECK_ANSWERS[id(lines)][1]

@@ -281,7 +281,7 @@ def _league_playbooks(spec_path: Path | None, ensure: Any = None) -> tuple[list[
     return folders or None, variant != "v1"
 
 
-LEAGUE_PLAYBOOK_VARIANTS = frozenset({"v1", "v2", "v3", "v3.1", "v3.2"})
+LEAGUE_PLAYBOOK_VARIANTS = frozenset({"v1", "v2", "v3", "v3.1", "v3.2", "v4"})
 """The Playbook variants a League worker runs (the Learner's `play_settings.playbook_variant`)."""
 
 
@@ -291,7 +291,7 @@ def _league_net_planner(spec_path: Path | None) -> bool | str:
     if spec_path is None:
         return False
     variant = json.loads(spec_path.read_text(encoding="utf-8")).get("variant")
-    return variant if variant in {"v3", "v3.1", "v3.2"} else False
+    return variant if variant in {"v3", "v3.1", "v3.2", "v4"} else False
 
 
 def _agent_and_config(arguments: argparse.Namespace) -> tuple[Agent, AgentConfig]:

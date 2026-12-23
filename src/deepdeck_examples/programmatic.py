@@ -68,13 +68,18 @@ def enable_cast_equity(agent: Agent, enabled: bool) -> Agent:
 def enable_net_planner(agent: Agent, enabled: bool | str) -> Agent:
     """The "Playbook v3" variant (True or "v3"): a search in the card effect net picks the action,
     the agent as its fallback (`net_planner.py`); "v3.1": the same against an opponent who answers
-    (`net_adversary.py`); "v3.2": the line with the best expected win share (`net_value.py`)."""
+    (`net_adversary.py`); "v3.2": the line with the best expected win share (`net_value.py`);
+    "v4": the same search, its lines valued by who wins first."""
     if not enabled:
         return agent
     if enabled == "v3.2":
         from .net_value import NetValueAgent
 
         return NetValueAgent(agent)
+    if enabled == "v4":
+        from .net_value import FirstToWinAgent
+
+        return FirstToWinAgent(agent)
     if enabled == "v3.1":
         from .net_adversary import AdversarialPlannerAgent
 

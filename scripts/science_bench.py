@@ -101,6 +101,8 @@ VARIANTS: dict[str, Callable[[], Agent]] = {
     # Playbook v3.2: the line with the best expected win share. DEEPDECK_NET_VALUE_<OPTION>=0 or 1 sets one
     # of its switches for a run (`net_value.OPTIONS`); give each run its own --label.
     "main-pilot-v32": lambda: _main_pilot_v32(),
+    # Playbook v4: v3.2's search, its lines valued by who wins first.
+    "main-pilot-v4": lambda: _main_pilot_v4(),
 }
 """Subject-seat agents. An experiment adds its variant here (and its switch in the agent)."""
 
@@ -337,6 +339,12 @@ def _main_pilot_v32() -> Agent:
     from deepdeck_examples.net_value import NetValueAgent
 
     return NetValueAgent(_main_pilot_v2())
+
+
+def _main_pilot_v4() -> Agent:
+    from deepdeck_examples.net_value import FirstToWinAgent
+
+    return FirstToWinAgent(_main_pilot_v2())
 
 
 def _main_pilot_v3() -> Agent:

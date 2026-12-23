@@ -52,6 +52,7 @@ from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
 from . import netkernel
 from .adversarial import AdversarialResult, AndOrSearch, Expectimax, Landmarks, plan_landmarks
+from .first_to_win import FirstToWin
 from .petri import PetriNet
 from .relaxed import INF, HResult, Relaxation
 from .search_state import BEST_FIRST, DECLARED, MATERIAL
@@ -252,6 +253,12 @@ def win_share_v1(search: AndOrSearch) -> WinShare:
     return WinShare(search)
 
 
+def first_to_win_v1(search: AndOrSearch) -> FirstToWin:
+    """The race (`first_to_win.py`): my chance to win first less the opponent's, the lines played out as the
+    win share plays them."""
+    return FirstToWin(search)
+
+
 def playbook_v2(agent: Agent | None = None) -> Agent:
     """Playbook v2: the Forge reference agent with priority casts scored in equity
     (`CastScorer`). `agent`: a deck's own agent (`programmatic.load_programmatic_agent`) turned
@@ -299,9 +306,11 @@ HEURISTICS: dict[str, RelaxedFactory] = {
 SEARCHES: dict[str, Callable[..., Search]] = {"pn-andor": pn_andor}
 """(net, player) -> a `Search`."""
 
-EVALUATORS: dict[str, Callable[[AndOrSearch], Evaluator]] = {"race-v1": race_v1, "win-share-v1": win_share_v1}
+EVALUATORS: dict[str, Callable[[AndOrSearch], Evaluator]] = {
+    "race-v1": race_v1, "win-share-v1": win_share_v1, "first-to-win-v1": first_to_win_v1}
 """(search) -> an `Evaluator`: `race-v1` (today's, the `Expectimax`, whose `run` is the veto's
-search) or `win-share-v1` (`win_share.WinShare`, the value Playbook v3.2 plays by, `net_value.py`)."""
+search), `win-share-v1` (`win_share.WinShare`, the value Playbook v3.2 plays by, `net_value.py`) or
+`first-to-win-v1` (`first_to_win.FirstToWin`, Playbook v4's)."""
 
 BLOCK_ORDERS: dict[str, Callable[..., AndOrSearch]] = {DECLARED: declared_blocks, BEST_FIRST: best_first_blocks}
 """(search) -> the same search, its block answers set: `declared` (today's, the default) or
