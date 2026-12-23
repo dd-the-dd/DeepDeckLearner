@@ -1282,6 +1282,17 @@ tapped or the timing wrong, a proof stands. Effects that only look at cards, ord
 nothing. Not covered: a triggered or static ability of theirs left unread, and a move of theirs of
 which only a part is unread (other than the prevention of damage).
 
+#### Their damage prevention (`petri_ward.py`)
+
+"The next time a source of your choice would deal damage to you this turn, prevent that damage" is read
+for the opponent, with the price any player may pay to stop it (`offerAction`). Their activation asks me
+first (`ask:me:...`: I pay or not, before anything else resolves), then they choose one of my creatures
+in play (`wardPick:opponent`), and `ward:opponent:<card>` stops its next combat damage to them, with the
+life and the triggers of mine that damage would have given. The shields the Engine shows are read back.
+Damage outside combat is not modelled: once I have dealt some, a ward they can still make counts as an
+answer left unread. So does any other prevention of damage (a fixed amount, all combat damage, a source
+of one colour).
+
 #### An Aura put onto the battlefield without being cast (`returned_auras`)
 
 An Aura a move returns from a graveyard (or puts from a hand or a library) enters attached to a

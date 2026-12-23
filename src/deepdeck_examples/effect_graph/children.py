@@ -33,6 +33,10 @@ class ChildGenerator(DamageThrough):
     def my_children(self, node: Node, *, every: bool = False,
                     greedy_only: bool = False) -> list[tuple[tuple[Step, ...], Node]]:
         out: list[tuple[tuple[Step, ...], Node]] = []
+        if self.asked(node.marking):
+            answers = self.all_my_moves.moves(node.marking, choices=self._offers, forced=False, greedy_only=greedy_only)
+            self.held_back = self.all_my_moves.held_back
+            return [(steps, Node(child, mine=False)) for steps, child in answers]
         mover = self.all_my_moves if every else self.my_moves
         moves = mover.moves(node.marking, greedy_only=greedy_only)
         self.held_back = mover.held_back  # before `_follow` asks for moves again
@@ -62,7 +66,8 @@ class ChildGenerator(DamageThrough):
                 continue
             steps, child = self._follow(steps, child)
             if self._unsure_answers and self.terminal(child, horizon=False) == "win":
-                child = {**child, **self.unsure_answer(node.marking)}  # they had priority before it
+                # they had priority before it (a ward against damage outside combat shows once it is dealt)
+                child = {**child, **(self.unsure_answer(node.marking) or self.unsure_answer(child))}
             last_kind = self.net.transitions[steps[-1].transition].kind
             into_blocks = last_kind == "pass" and child.get(phase_place(self.player, "declareBlockers"), 0.0) >= 1
             out.append((steps, Node(child, mine=False, blocks_ok=into_blocks)))
@@ -140,6 +145,7 @@ class ChildGenerator(DamageThrough):
         touched.update(self._their_order[tid] for tid in their_plan if tid in self._their_order)
         touched.update(self._their_instant)
         touched.update(self._their_unsure)
+        touched.update(self._their_wards)
         if self._against_held and self.net.waiting(node.marking):
             touched.update(self._against_held)
         choices = self.their_moves.choices
@@ -152,6 +158,10 @@ class ChildGenerator(DamageThrough):
                 continue
             out.append(t)
         return out
+
+    def _answered(self, child: dict[str, float], after: str) -> Node:
+        """The node after an answer of theirs: they may go on, unless it asks me something."""
+        return Node(child, mine=True) if self.asked(child) else Node(child, mine=False, after=after)
 
     def their_children(self, node: Node, landmarks: Landmarks, their_plan: frozenset[str], *,
                        group: bool = False) -> list[tuple[tuple[Step, ...], Node]]:
@@ -196,9 +206,9 @@ class ChildGenerator(DamageThrough):
             at = reached.get(key)
             if at is None:
                 reached[key] = len(out)
-                out.append((steps, Node(child, mine=False, after=steps[-1].transition)))
+                out.append((steps, self._answered(child, steps[-1].transition)))
             elif at >= 0 and steps[-1].transition < out[at][0][-1].transition:
-                out[at] = (steps, Node(child, mine=False, after=steps[-1].transition))
+                out[at] = (steps, self._answered(child, steps[-1].transition))
         if node.blocks_ok and self._must_block:
             # every answer here ends the declaration of blockers (no block comes after another
             # answer): one that leaves a block requirement unmet is not a legal declaration
@@ -289,7 +299,7 @@ class ChildGenerator(DamageThrough):
                 state = self._block_answers(node, here, have, offer, bool(reached))
                 self.walk_spent += time.perf_counter() - self._walk_began
         for steps, child in reached.values():
-            offer(steps, Node(child, mine=False, after=steps[-1].transition))
+            offer(steps, self._answered(child, steps[-1].transition))
         return out, state
 
     # -- partial-order reduction of my moves (`reduce`)
