@@ -21,11 +21,6 @@ export type AccountStatus = {
   reason: string;
 };
 
-export type LeagueAccount = AccountStatus & {
-  user?: { id: string; displayName?: string; username?: string; email?: string } | null;
-  agentKeyConfigured?: boolean;
-};
-
 export type LeagueConnection = {
   apiUrl: string;
   siteUrl: string;
@@ -127,7 +122,9 @@ export type MatchContextPlayer = {
   archetype: string | null;
   colors: string[];
   pilot: { label: string; kind: 'ai' | 'human' };
-  record: { wins: number; losses: number } | null;
+  /** Match record in the competition; `rank`: current place in its standings. */
+  record: { wins: number; losses: number; draws?: number } | null;
+  rank?: number | null;
   rating: number | null;
   main: Array<{ name: string; count: number; imageUrl: string; tone: 'good' | 'neutral' | 'bad' | null; rank: number | null }>;
   sideboard: Array<{ name: string; count: number; imageUrl: string }>;
@@ -139,10 +136,10 @@ export type MatchContextPlayer = {
 /** `GET /api/v1/match-context`: the per-deck part, keyed by deck version id; the host maps decks to seats. */
 export type MatchContextResponse = {
   status: MatchContext['status'];
-  decks: Record<string, Omit<MatchContextPlayer, 'pilot' | 'record' | 'rating'>>;
+  decks: Record<string, Omit<MatchContextPlayer, 'pilot' | 'record' | 'rank' | 'rating'>>;
   favourite: { deckVersionId: string; winRate: number; samples: number; source: 'results' | 'estimate' } | null;
   event: (NonNullable<MatchContext['event']> & {
-    seats: Array<{ deckVersionId: string | null; pilot: MatchContextPlayer['pilot'] | null; record: MatchContextPlayer['record'] }>;
+    seats: Array<{ deckVersionId: string | null; pilot: MatchContextPlayer['pilot'] | null; record: MatchContextPlayer['record']; rank?: number | null }>;
   }) | null;
   reason?: string;
 };
@@ -202,7 +199,9 @@ export type DeckWorkspaceCard = {
   manaCost?: string;
   manaValue?: number;
   imageUri?: string;
+  colors?: string[];
   colorIdentity?: string[];
+  oracleText?: string;
 };
 
 export type DeckWorkspace = {
@@ -219,6 +218,8 @@ export type DeckWorkspace = {
   combos: Array<Record<string, unknown>>;
   openingHands: Array<Record<string, unknown>>;
   serverState?: Record<string,unknown>;
+  /** Up to three cards starred for the deck's tile, by name (the site's `state.keyCards`). */
+  keyCards?: string[];
   origin: { kind: 'local' | 'league'; versionId?: string };
   createdAt: string;
   updatedAt: string;
@@ -227,6 +228,7 @@ export type DeckWorkspace = {
 
 export type DeckWorkspaceSummary = DeckSummary & {
   description: string;
+  keyCards?: string[];
   readyForPlay: boolean;
   workspace: true;
   sectionCounts: Record<string, number>;
@@ -711,6 +713,8 @@ export type LocalCompetitionKind = 'single' | 'double' | 'round_robin' | 'round_
 export type CompetitionEntrant = { id: string; name: string; seed: number; agent_id: string; deck_id: string; player_id?: string; agentName?: string; pilotName?: string; kind?: 'human' | 'agent'; playbook?: PlaybookChoice;
   /** Drawn once from the tournament seed when the competition started. */
   randomAgent?: boolean; randomDeck?: boolean; deckName?: string;
+  /** Removed by the organizer: ranks last, and every match left goes to the opponent. */
+  disqualified?: boolean;
   /** An AI entrant's character: country flag and portrait seed (`competition_names.entrant_persona`). */
   persona?: import('./PlayerPortrait').Persona };
 export type CompetitionMatch = {
@@ -719,6 +723,10 @@ export type CompetitionMatch = {
   winner: string | null; loser: string | null; score: number[] | null; replayId: string | null;
   jobId?: string; rematch?: boolean; attempts: Array<{ replayId?: string; error?: string }>;
   deckNames?: string[];
+  /** Games won so far in the match being played, in player order. */
+  liveScore?: { wins: number[]; gameNumber?: number | null };
+  /** Decided by the organizer: a win without playing it out, or no result at all. */
+  forfeit?: boolean; cancelled?: boolean;
   /** Bracket feeders: a player id, null (empty slot) or the outcome of an earlier match. */
   sources?: Array<string | null | {match: string; outcome: 'winner' | 'loser'}>; resetAfter?: string;
   group?: string; seriesWins?: number[]; seriesGames?: Array<{winner: string; score: number[] | null; replayId?: string | null}>;
@@ -764,6 +772,13 @@ export async function deleteLocalCompetition(id: string, force = false): Promise
 }
 export async function retryCompetitionMatch(id: string, matchId: string): Promise<LocalCompetition> {
   return json<LocalCompetition>(await authorizedFetch(`/api/v1/local-competitions/${encodeURIComponent(id)}/matches/${encodeURIComponent(matchId)}/retry`, { method: 'POST' }));
+}
+/** End a match for good: `winner` advances or scores the win, null records no result (not in playoffs). */
+export async function endCompetitionMatch(id: string, matchId: string, winner: string | null): Promise<LocalCompetition> {
+  return json<LocalCompetition>(await authorizedFetch(`/api/v1/local-competitions/${encodeURIComponent(id)}/matches/${encodeURIComponent(matchId)}/end`, { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({winner}) }));
+}
+export async function disqualifyCompetitionEntrant(id: string, playerId: string): Promise<LocalCompetition> {
+  return json<LocalCompetition>(await authorizedFetch(`/api/v1/local-competitions/${encodeURIComponent(id)}/entrants/${encodeURIComponent(playerId)}/disqualify`, { method: 'POST' }));
 }
 export async function setCompetitionParallelMatches(id: string, parallelMatches: number): Promise<LocalCompetition> {
   return json<LocalCompetition>(await authorizedFetch(`/api/v1/local-competitions/${encodeURIComponent(id)}`, { method: 'PATCH', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({parallel_matches: parallelMatches}) }));
@@ -948,23 +963,8 @@ export async function loadAccountStatus(): Promise<AccountStatus> {
   return json<AccountStatus>(await fetch('/api/v1/account/status'));
 }
 
-export async function loadLeagueAccount(): Promise<LeagueAccount> {
-  return json(await fetch('/api/v1/league-account'));
-}
-
 export async function loadLeagueConnection(): Promise<LeagueConnection> {
   return json(await fetch('/api/v1/league-connection'));
-}
-
-export async function signInLeague(identity: string, password: string, createAgentKey: boolean): Promise<LeagueAccount> {
-  return json(await authorizedFetch('/api/v1/league-account/login', {
-    method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ identity, password, createAgentKey }),
-  }));
-}
-
-export async function signOutLeague(): Promise<LeagueAccount> {
-  return json(await authorizedFetch('/api/v1/league-account/logout', { method: 'POST' }));
 }
 
 export async function prepareLeagueDecks(deckVersionIds: string[]): Promise<{ deckVersionIds: string[] }> {
@@ -1100,6 +1100,12 @@ export async function syncDeckWorkspace(deckId: string, action: 'sync' | 'publis
   })));
 }
 
+/** The League's current draft of a local deck, read to compare both before settling a conflict. */
+export type DeckSiteCopy = Pick<DeckWorkspace, 'name' | 'description' | 'format' | 'cards'>;
+export async function loadDeckSiteCopy(deckId: string): Promise<DeckSiteCopy> {
+  return json(await fetch(`/api/v1/deck-workshop/decks/${encodeURIComponent(deckId)}/site-copy`));
+}
+
 export async function loadDeckWorkspace(deckId: string): Promise<DeckWorkspace> {
   return normalizeDeckWorkspace(await json<DeckWorkspace>(await fetch(`/api/v1/deck-workshop/decks/${encodeURIComponent(deckId)}`)));
 }
@@ -1124,7 +1130,7 @@ export async function forkDeckWorkspace(versionId: string): Promise<DeckWorkspac
 
 export async function saveDeckWorkspace(
   deckId: string,
-  payload: Partial<Pick<DeckWorkspace, 'name' | 'description' | 'format' | 'cards' | 'combos' | 'openingHands' | 'tags' | 'collections'>> & {expectedVersion?: number},
+  payload: Partial<Pick<DeckWorkspace, 'name' | 'description' | 'format' | 'cards' | 'combos' | 'openingHands' | 'tags' | 'collections' | 'keyCards'>> & {expectedVersion?: number},
 ): Promise<DeckWorkspace> {
   return normalizeDeckWorkspace(await json<DeckWorkspace>(await authorizedFetch(`/api/v1/deck-workshop/decks/${encodeURIComponent(deckId)}`, {
     method: 'PUT',
@@ -1142,6 +1148,52 @@ export async function deleteDeckWorkspace(deckId: string): Promise<{ id: string;
 /** What happened to a deleted deck's League site draft, when the player asked to delete it too. */
 export type SiteDraftDeletion = { status: 'deleted' | 'kept' | 'failed' | 'notLinked'; reason?: string };
 export type DeckDeleteResult = { deleted: Array<{ id: string; name: string; site?: SiteDraftDeletion }>; refused: Array<{ id: string; reason: string }> };
+
+/** A key card on a League deck tile: the commander first, then the starred cards. */
+export type LeagueKeyCard = { name: string; imageUri?: string | null; priceCents?: number | null; commander?: boolean };
+/** One of the account's League decks (`GET /v1/me/decks`), with its copy on this computer. */
+export type LeagueLibraryDeck = {
+  id: string; name: string; format?: string | null; colors?: string[]; folderId?: string | null;
+  workspaceSessionId?: string | null; latestVersionId?: string | null; updatedAt?: string;
+  mainCardCount?: number | null; sideboardCardCount?: number | null;
+  rating?: { value: number; games: number } | null; keyCards?: LeagueKeyCard[] | null;
+  tags: string[]; localDeckId: string | null; localChanged: boolean;
+};
+/** A private folder of the account's decks; folders nest. */
+export type LeagueDeckFolder = { id: string; name: string; parentId: string | null };
+export type DeckLibrary = { decks: LeagueLibraryDeck[]; folders: LeagueDeckFolder[] };
+export type DeckPullReport = { pulled: Array<{ id: string; localDeckId: string; name: string }>; skipped: Array<{ id: string; name?: string; reason: string }> };
+
+const postJson = async <T,>(url: string, body: unknown): Promise<T> => json<T>(await authorizedFetch(url, {
+  method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+}));
+
+/** The account's League decks and folders (the Decks page), optionally only some tags. */
+export async function loadDeckLibrary(tags: string[] = [], match: 'any' | 'all' = 'any'): Promise<DeckLibrary> {
+  const query = new URLSearchParams(tags.map((tag) => ['tag', tag]));
+  if (tags.length) query.set('match', match);
+  return json<DeckLibrary>(await fetch(`/api/v1/deck-library${tags.length ? `?${query}` : ''}`));
+}
+/** Add and remove tags on League decks (`leagueIds`) and on decks only on this computer (`localIds`). */
+export function tagDecks(change: { leagueIds: string[]; localIds: string[]; add: string[]; remove: string[] }): Promise<{ tags: Record<string, string[]> }> {
+  return postJson('/api/v1/deck-library/tags', change);
+}
+/** Move League decks and folders (`{id, name}`) into a folder, or to the top with `null`. */
+export function moveDecksToFolder(leagueIds: string[], folderId: string | null, folders: Array<{ id: string; name: string }> = []): Promise<{ moved: number }> {
+  return postJson('/api/v1/deck-library/move', { leagueIds, folderId, folders });
+}
+export function createDeckFolder(name: string, parentId: string | null = null): Promise<LeagueDeckFolder> {
+  return postJson('/api/v1/deck-library/folders', { name, parentId });
+}
+/** Delete League decks and folders; a deleted folder's decks move up one level. */
+/** `signInRequired`: the League deletes a deck only for a website sign-in, not an account key. */
+export function deleteLeagueDecks(leagueIds: string[], folderIds: string[] = []): Promise<{ deleted: string[]; refused: Array<{ id: string; reason: string; signInRequired?: boolean }> }> {
+  return postJson('/api/v1/deck-library/delete', { leagueIds, folderIds });
+}
+/** Copy League decks to this computer: every deck with the tags (draft decks only when asked), or the named ones. */
+export function pullDecks(request: { tags?: string[]; match?: 'any' | 'all'; leagueIds?: string[] }): Promise<DeckPullReport> {
+  return postJson('/api/v1/deck-library/pull', request);
+}
 
 /** Delete several local decks; a deck an agent or an unfinished competition still uses is refused.
  * With `deleteSiteDrafts`, each deleted deck's League site draft is deleted afterwards. */

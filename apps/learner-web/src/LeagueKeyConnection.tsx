@@ -30,7 +30,7 @@ export default function LeagueKeyConnection({account,siteUrl,onChanged}: {accoun
   function submit(event:FormEvent){event.preventDefault();void check(true);}
   const validInput=key.trim().startsWith('ddl_agent_')&&key.trim().length>=24;
   return <div className="league-key-connection">
-    <p>Generate an account API key on the League website, paste it here, then test. No email or password is needed for MCP research or agent matchmaking.</p>
+    <p>Generate an account API key on the League website, paste it here, then test. It synchronizes your decks, runs your agents and gives MCP access. No email or password is needed, so it also works if you sign in to the site with Google or GitHub.</p>
     <a className="league-key-link" href={new URL('/account',siteUrl).href} target="_blank" rel="noreferrer">Generate or manage my League API key ↗</a>
     <form onSubmit={submit}><label>League account API key<input type="password" autoComplete="off" spellCheck={false} value={key} disabled={busy} onChange={event=>setKey(event.target.value)} placeholder={account?.configured||saved?'Saved key kept unless replaced':'ddl_agent_…'}/></label><AsyncActionButton loading={busy} loadingLabel="Checking key and MCP…" disabled={!validInput}>Save & test connection</AsyncActionButton></form>
     <button type="button" disabled={busy||!(account?.configured||saved)} onClick={()=>void check(false)}>Test saved key · no LLM call</button>

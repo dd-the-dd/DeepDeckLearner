@@ -18,7 +18,7 @@ vi.mock('./DeckWorkshop', () => ({ default: ({ deckId }: { deckId?: string }) =>
 vi.mock('./AgentWorkspace', () => ({ default: ({ agentId }: { agentId?: string }) => <section><p>Open agent: {agentId ?? 'none'}</p></section> }));
 vi.mock('./LocalCompetitions', async original => ({ ...await original<typeof import('./LocalCompetitions')>(), default: ({ initialId, onWatch }: { initialId?: string; onWatch: (job: Job) => void }) => <section><p>Competition: {initialId ?? 'all'}</p><button onClick={() => onWatch(table)}>Open competition table</button></section> }));
 vi.mock('./api', async (original) => ({ ...await original<typeof import('./api')>(),
-  loadStatus: vi.fn(), loadAccountStatus: vi.fn(), loadLeagueAccount: vi.fn(), loadLeagueConnection: vi.fn(),
+  loadStatus: vi.fn(), loadAccountStatus: vi.fn(), loadLeagueConnection: vi.fn(),
   loadProgrammaticAgents: vi.fn(), loadDownloadedDecks: vi.fn(), loadJobs: vi.fn(), loadJob: vi.fn(),
   loadActiveGames: vi.fn(), loadExperienceSettings: vi.fn(), loadLlmSettings: vi.fn(),
   startJob: vi.fn(), stopJob: vi.fn(),
@@ -34,7 +34,6 @@ beforeEach(() => {
   vi.clearAllMocks(); window.localStorage.clear(); finishedOnLeave = false;
   vi.mocked(api.loadStatus).mockResolvedValue({ engine: { healthy: true, url: 'http://127.0.0.1:8897' } } as CapabilityStatus);
   vi.mocked(api.loadAccountStatus).mockResolvedValue({ configured: false, valid: false, reason: 'Sign in' });
-  vi.mocked(api.loadLeagueAccount).mockResolvedValue({ configured: false, valid: false, reason: 'Sign in' });
   vi.mocked(api.loadLeagueConnection).mockResolvedValue({ environment: 'production', reachable: false, apiUrl: 'https://www.deepdeckleague.com/api/v1', siteUrl: 'https://www.deepdeckleague.com', releaseProfile: 'unknown', capabilities: [], naturalCardSearchEnabled: false, reason: 'Offline' });
   vi.mocked(api.loadProgrammaticAgents).mockResolvedValue([]); vi.mocked(api.loadDownloadedDecks).mockResolvedValue([]);
   vi.mocked(api.loadJobs).mockResolvedValue([]); vi.mocked(api.loadActiveGames).mockResolvedValue([]);

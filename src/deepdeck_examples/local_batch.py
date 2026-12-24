@@ -674,6 +674,15 @@ class RoundLog:
         self.rounds.append({"gameNumber": len(self.rounds) + 1, "winnerPlayerId": winner})
 
 
+def _live_score(view: dict[str, Any]) -> dict[str, Any] | None:
+    """The games won so far by each player of a running match, and the current game number."""
+    match_state = view.get("matchState")
+    wins = match_state.get("winsByPlayerId") if isinstance(match_state, dict) else None
+    if not isinstance(match_state, dict) or not isinstance(wins, dict):
+        return None
+    return {"wins": wins, "gameNumber": int(match_state.get("gameNumber") or 1)}
+
+
 def _winner(view: dict[str, Any]) -> str | None:
     match_state = view.get("matchState")
     if isinstance(match_state, dict) and match_state.get("winnerPlayerId"):
@@ -1095,6 +1104,7 @@ async def _one_game(
                 "deckNames": [deck["name"] for deck in decks],
                 "participantNames": [seat["name"] for seat in spec["seats"]],
                 "sessionStatus": "playing",
+                "liveScore": None,
                 "humanPlayerIds": human_ids,
                 "currentMatchIndex": game_index,
                 "matchup": f"Position · {spec['positionSummary']['name']}"
@@ -1107,6 +1117,7 @@ async def _one_game(
     )
     note_engine_analytics(root, view.get("analyticsRecording") is False)
     last_revision: int | None = None
+    live_score: dict[str, Any] | None = None
     interrupted = False
     stop_path = root / ".deepdeck" / "batches" / batch_id / "stop.request"
     timeout_seconds = spec.get("gameTimeoutSeconds", 600)
@@ -1120,6 +1131,11 @@ async def _one_game(
             await collect_spectator()
             metrics.observe(view)
             round_log.observe(view)
+            score = _live_score(view)
+            if score is not None and score != live_score:
+                # Merged into the job's details: a competition page shows the running set.
+                live_score = score
+                print("DEEPDECK_PLAYTEST_SESSION " + json.dumps({"liveScore": score}), flush=True)
             revision = int(view.get("revision", 0) or 0)
             if revision != last_revision and (
                 recorder is None or view.get("decision") or _terminal(view) or not frames

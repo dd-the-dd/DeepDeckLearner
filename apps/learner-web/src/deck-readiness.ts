@@ -6,9 +6,9 @@ import { formatLabel } from './deck-search';
 export type DeckIssue = { level: 'error' | 'warning'; reason: string };
 
 /** Where the deck goes. `league`: the League admits a public, legal deck with a server snapshot
- * (`signedIn`: the Learner can publish a local draft when the agent joins). `local`: a local
+ * (`connected`: a League API key is saved, so the Learner can publish a local draft when the agent joins). `local`: a local
  * table or competition, which plays the Engine-adjusted list. */
-export type DeckTarget = { kind: 'league'; signedIn: boolean } | { kind: 'local' };
+export type DeckTarget = { kind: 'league'; connected: boolean } | { kind: 'local' };
 
 const ERROR = '⛔';
 const WARNING = '⚠';
@@ -60,9 +60,9 @@ export function deckIssues(deck: DeckSummary, target: DeckTarget): DeckIssue[] {
   }
   if (target.kind === 'league') {
     if (!legality) issues.push({ level: 'warning', reason: 'Legality not checked yet' });
-    if (isLocalDraft(deck)) issues.push(target.signedIn
+    if (isLocalDraft(deck)) issues.push(target.connected
       ? { level: 'warning', reason: deck.syncStatus?.publishedVersionId ? 'Changed since publication: published again when it joins' : 'Private: published when it joins' }
-      : { level: 'error', reason: 'Private: sign in to the League site to publish it' });
+      : { level: 'error', reason: 'Private: add your League API key to publish it' });
   }
   return issues;
 }

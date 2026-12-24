@@ -1,21 +1,20 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 
-import AccountConnection from './AccountConnection';
 import DeckWorkshop from './DeckWorkshop';
 import * as api from './api';
-import type { DeckWorkspace, DeckWorkspaceSummary, LeagueAccount } from './api';
+import type { DeckWorkspace, DeckWorkspaceSummary, AccountStatus } from './api';
 
 vi.mock('./api', async (importOriginal) => {
   const original = await importOriginal<typeof import('./api')>();
   return {
     ...original,
-    signInLeague: vi.fn(), signOutLeague: vi.fn(), loadDeckWorkspaces: vi.fn(), loadDeckWorkspace: vi.fn(),
-    loadServerDeckWorkspaces: vi.fn(), importServerDeckWorkspace: vi.fn(), saveDeckWorkspace: vi.fn(), syncDeckWorkspace: vi.fn(),
+    loadDeckWorkspaces: vi.fn(), loadDeckWorkspace: vi.fn(),
+    loadServerDeckWorkspaces: vi.fn(), loadDeckLibrary: vi.fn(), importServerDeckWorkspace: vi.fn(), loadDeckSiteCopy: vi.fn(), saveDeckWorkspace: vi.fn(), syncDeckWorkspace: vi.fn(),
   };
 });
 
-const account: LeagueAccount = { configured: true, valid: true, reason: 'Connected', user: { id: 'player-1', displayName: 'League Player' } };
+const account: AccountStatus = { configured: true, valid: true, reason: 'Connected' };
 const deck: DeckWorkspace = {
   schemaVersion: 'deepdeck-local-deck/v1', id: 'localdeck-123456789abc', name: 'My Tempo', description: 'Stay ahead', format: 'legacy', version: 1,
   cards: [{ name: 'Island', quantity: 60, section: 'main', tags: ['mana-source'] }], combos: [], openingHands: [], origin: { kind: 'local' }, createdAt: '', updatedAt: '',
@@ -28,15 +27,17 @@ beforeEach(() => {
   vi.mocked(api.loadDeckWorkspaces).mockResolvedValue([summary]);
   vi.mocked(api.loadDeckWorkspace).mockResolvedValue(structuredClone(deck));
   vi.mocked(api.loadServerDeckWorkspaces).mockResolvedValue([]);
+  vi.mocked(api.loadDeckLibrary).mockResolvedValue({ folders: [], decks: [{ id: 'league-1', name: 'My Tempo', format: 'legacy', tags: [], localDeckId: deck.id, localChanged: true }] });
   vi.mocked(api.saveDeckWorkspace).mockImplementation(async (_, payload) => ({ ...structuredClone(deck), ...payload } as DeckWorkspace));
   vi.mocked(api.syncDeckWorkspace).mockResolvedValue(structuredClone(deck));
+  vi.mocked(api.loadDeckSiteCopy).mockResolvedValue(structuredClone(deck));
 });
 afterEach(cleanup);
 
 test('the deck-to-agent shortcut uses the saved deck and cannot discard unsaved edits',async()=>{
   const prepare=vi.fn();
   render(<DeckWorkshop downloaded={[summary]} account={account} openSettings={vi.fn()} onImported={vi.fn()} openAssistant={vi.fn()} onCreateAgent={prepare}/>);
-  fireEvent.click(screen.getByRole('button',{name:'Open deck'}));
+  fireEvent.click(await screen.findByRole('button',{name:'My Tempo'}));
   const shortcut=await screen.findByRole('button',{name:'Create an agent for this deck →'});
   expect(shortcut).toBeEnabled();
   fireEvent.change(screen.getByLabelText('Deck name'),{target:{value:'My saved specialist deck'}});
@@ -53,55 +54,15 @@ test('the deck-to-agent shortcut uses the saved deck and cannot discard unsaved 
 test('a deck containing only game pieces cannot prepare an agent',async()=>{
   vi.mocked(api.loadDeckWorkspace).mockResolvedValue({...deck,cards:[{name:'Soldier token',quantity:20,section:'main',tags:[],isToken:true}]});
   render(<DeckWorkshop downloaded={[summary]} account={account} openSettings={vi.fn()} onImported={vi.fn()} openAssistant={vi.fn()} onCreateAgent={vi.fn()}/>);
-  fireEvent.click(screen.getByRole('button',{name:'Open deck'}));
+  fireEvent.click(await screen.findByRole('button',{name:'My Tempo'}));
   expect(await screen.findByRole('button',{name:'Create an agent for this deck →'})).toBeDisabled();
   expect(screen.getByText('Add playable cards before preparing an agent.')).toBeInTheDocument();
-});
-
-describe('League account connection', () => {
-  test('sign-in uses account credentials and an explicit agent-key choice, without storing the password', async () => {
-    vi.mocked(api.signInLeague).mockResolvedValue(account);
-    const changed = vi.fn();
-    render(<AccountConnection account={null} agentAccount={null} onChanged={changed} />);
-    fireEvent.change(screen.getByLabelText('Email or username'), { target: { value: 'player' } });
-    fireEvent.change(screen.getByLabelText('Password'), { target: { value: 'private-password' } });
-    fireEvent.click(screen.getByRole('checkbox'));
-    fireEvent.click(screen.getByRole('button', { name: 'Connect my account' }));
-    await waitFor(() => expect(api.signInLeague).toHaveBeenCalledWith('player', 'private-password', false));
-    await waitFor(() => expect(changed).toHaveBeenCalledOnce());
-    expect(screen.queryByLabelText('Password')).toBeNull();
-    expect(screen.getByText('Deck synchronization connected')).toBeVisible();
-    expect(screen.getByRole('status')).toHaveTextContent('Account connected');
-    expect(JSON.stringify(window.localStorage)).not.toContain('private-password');
-  });
-
-  test('a server error leaves a readable explanation and does not invent a connected state', async () => {
-    vi.mocked(api.signInLeague).mockRejectedValue(new Error('The League sign-in service is unavailable.'));
-    render(<AccountConnection account={null} agentAccount={null} onChanged={vi.fn()} />);
-    fireEvent.change(screen.getByLabelText('Email or username'), { target: { value: 'player' } });
-    fireEvent.change(screen.getByLabelText('Password'), { target: { value: 'private-password' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Connect my account' }));
-    expect(await screen.findByRole('alert')).toHaveTextContent('unavailable');
-    expect(screen.queryByText('Deck synchronization connected')).toBeNull();
-  });
-  test('a successful sign-in with a failed refresh stays connected without asking for the password again', async () => {
-    vi.mocked(api.signInLeague).mockResolvedValue(account);
-    render(<AccountConnection account={null} agentAccount={null} onChanged={vi.fn().mockRejectedValue(new Error('refresh unavailable'))} />);
-    fireEvent.change(screen.getByLabelText('Email or username'),{target:{value:'player'}});
-    fireEvent.change(screen.getByLabelText('Password'),{target:{value:'private-password'}});
-    fireEvent.click(screen.getByRole('button',{name:'Connect my account'}));
-    expect(await screen.findByText('Deck synchronization connected')).toBeVisible();
-    expect(await screen.findByText(/account change succeeded/)).toBeVisible();
-    expect(screen.queryByRole('alert')).toBeNull();
-    expect(api.signInLeague).toHaveBeenCalledOnce();
-    expect(screen.getByRole('link',{name:'Open DeepDeck League ↗'})).toHaveAttribute('href','https://deepdeckleague.com');
-  });
 });
 
 describe('Deck synchronization', () => {
   async function openEditor() {
     render(<DeckWorkshop downloaded={[summary]} account={account} openSettings={vi.fn()} onImported={vi.fn()} openAssistant={vi.fn()} />);
-    fireEvent.click(screen.getByRole('button', { name: 'Open deck' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'My Tempo' }));
     await screen.findByLabelText('Deck name');
   }
 
@@ -123,18 +84,42 @@ describe('Deck synchronization', () => {
     await waitFor(() => expect(api.syncDeckWorkspace).toHaveBeenLastCalledWith(deck.id, 'sync', true,1));
   });
 
+  test('a conflict shows what differs and can be combined line by line', async () => {
+    vi.mocked(api.syncDeckWorkspace).mockRejectedValueOnce(new api.ApiError('The site draft changed.', 409));
+    vi.mocked(api.loadDeckSiteCopy).mockResolvedValue({ name: 'Site Tempo', description: deck.description, format: 'legacy', cards: [{ ...deck.cards[0], quantity: 56 }, { name: 'Brainstorm', quantity: 4, section: 'main', tags: ['draw'] }] });
+    vi.mocked(api.saveDeckWorkspace).mockImplementation(async (_, payload) => ({ ...structuredClone(deck), ...payload, version: 2 }) as DeckWorkspace);
+    await openEditor();
+    fireEvent.click(screen.getByRole('button', { name: 'Publish for League' }));
+    fireEvent.click(await screen.findByRole('radio', { name: 'Brainstorm (Main deck): keep the site, 4×' }));
+    expect(screen.getByRole('radio', { name: 'Deck name: keep this computer, My Tempo' })).toBeChecked();
+    fireEvent.click(screen.getByRole('radio', { name: 'Island (Main deck): keep the site, 56×' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Combine my choices' }));
+    await waitFor(() => expect(api.saveDeckWorkspace).toHaveBeenCalledWith(deck.id, expect.objectContaining({ name: 'My Tempo', expectedVersion: 1, cards: [{ ...deck.cards[0], quantity: 56 }, { name: 'Brainstorm', quantity: 4, section: 'main', tags: ['draw'] }] })));
+    await waitFor(() => expect(api.syncDeckWorkspace).toHaveBeenLastCalledWith(deck.id, 'publish', true, 2));
+  });
+
+  test('a conflict can still be settled when the site copy cannot be read', async () => {
+    vi.mocked(api.syncDeckWorkspace).mockRejectedValueOnce(new api.ApiError('The site draft changed.', 409));
+    vi.mocked(api.loadDeckSiteCopy).mockRejectedValue(new Error('offline'));
+    await openEditor();
+    fireEvent.click(screen.getByRole('button', { name: 'Save to site' }));
+    expect(await screen.findByText(/could not be compared: offline/)).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Use site version' })).toBeEnabled();
+    expect(screen.queryByRole('button', { name: 'Combine my choices' })).toBeNull();
+  });
+
   test('returning to the library saves edited deck details first', async () => {
     await openEditor();
     fireEvent.change(screen.getByLabelText('Game plan'), { target: { value: 'Protect the combo pieces' } });
     fireEvent.click(screen.getByRole('button', { name: '← Library' }));
     await waitFor(() => expect(api.saveDeckWorkspace).toHaveBeenCalledWith(deck.id, { name: deck.name, description: 'Protect the combo pieces', expectedVersion:1 }));
-    await screen.findByText('Your deck workshop');
+    await screen.findByRole('heading', { name: 'Decks' });
   });
 
   test('a background deck refresh does not erase text being edited', async () => {
     const props = { downloaded: [summary], account, openSettings: vi.fn(), onImported: vi.fn(), openAssistant: vi.fn() };
     const view = render(<DeckWorkshop {...props} revisionKey={0} />);
-    fireEvent.click(screen.getByRole('button', { name: 'Open deck' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'My Tempo' }));
     await screen.findByLabelText('Deck name');
     fireEvent.change(screen.getByLabelText('Deck name'), { target: { value: 'My unsent edit' } });
     vi.mocked(api.loadDeckWorkspace).mockResolvedValue({ ...structuredClone(deck), version: 2 });
@@ -162,7 +147,7 @@ describe('Deck synchronization', () => {
     vi.mocked(api.loadDeckWorkspace).mockResolvedValue(initial);
     const props={downloaded:[summary],account,openSettings:vi.fn(),onImported:vi.fn(),openAssistant:vi.fn()};
     const view=render(<DeckWorkshop {...props} revisionKey={0}/>);
-    fireEvent.click(screen.getByRole('button',{name:'Open deck'}));
+    fireEvent.click(await screen.findByRole('button',{name:'My Tempo'}));
     expect(await screen.findByLabelText('Tags (comma separated)')).toHaveValue('tempo');
     vi.mocked(api.loadDeckWorkspace).mockResolvedValue({...initial,version:2,tags:['combo'],collections:['new pool']});
     view.rerender(<DeckWorkshop {...props} revisionKey={1}/>);
@@ -174,7 +159,7 @@ describe('Deck synchronization', () => {
   test('reapplying a dirty name preserves copilot descriptions and does not resend old cards', async () => {
     const props={downloaded:[summary],account,openSettings:vi.fn(),onImported:vi.fn(),openAssistant:vi.fn()};
     const view=render(<DeckWorkshop {...props} revisionKey={0}/>);
-    fireEvent.click(screen.getByRole('button',{name:'Open deck'}));await screen.findByLabelText('Deck name');
+    fireEvent.click(await screen.findByRole('button',{name:'My Tempo'}));await screen.findByLabelText('Deck name');
     fireEvent.change(screen.getByLabelText('Deck name'),{target:{value:'My draft name'}});
     const remote={...structuredClone(deck),version:2,description:'Copilot plan',cards:[{...deck.cards[0],quantity:58}]};
     vi.mocked(api.loadDeckWorkspace).mockResolvedValue(remote);
@@ -191,7 +176,7 @@ describe('Deck synchronization', () => {
     const changed=vi.fn();
     const props={downloaded:[summary],account,openSettings:vi.fn(),onImported:vi.fn(),openAssistant:vi.fn(),onDirtyChange:changed};
     const view=render(<DeckWorkshop {...props} revisionKey={0}/>);
-    fireEvent.click(screen.getByRole('button',{name:'Open deck'}));await screen.findByLabelText('Deck name');
+    fireEvent.click(await screen.findByRole('button',{name:'My Tempo'}));await screen.findByLabelText('Deck name');
     fireEvent.change(screen.getByLabelText('Tags for Island'),{target:{value:'land, ComboPiece'}});
     expect(changed).toHaveBeenLastCalledWith(true);
     const remote={...structuredClone(deck),version:2,cards:[{...deck.cards[0],quantity:57}]};
@@ -229,7 +214,7 @@ describe('Deck synchronization', () => {
   test('a new chat-created deck opens when clean, but cannot replace an unsent deck draft',async()=>{
     const props={downloaded:[summary],account,openSettings:vi.fn(),onImported:vi.fn(),openAssistant:vi.fn()};
     const view=render(<DeckWorkshop {...props} revisionKey={0}/>);
-    fireEvent.click(screen.getByRole('button',{name:'Open deck'}));await screen.findByLabelText('Deck name');
+    fireEvent.click(await screen.findByRole('button',{name:'My Tempo'}));await screen.findByLabelText('Deck name');
     fireEvent.change(screen.getByLabelText('Deck name'),{target:{value:'Must keep this draft'}});
     const created={...structuredClone(deck),id:'localdeck-abcdefabcdef',name:'Chat-created deck'};
     window.localStorage.setItem('deepdeck.activeDeckId',created.id);
@@ -262,7 +247,7 @@ describe('Deck synchronization', () => {
     fireEvent.click(screen.getByRole('button',{name:'+ Add combo note'}));
     fireEvent.change(screen.getByLabelText('Study cards · one copy per line'),{target:{value:'Island'}});
     fireEvent.click(screen.getByRole('button',{name:'Apply study note to draft'}));
-    fireEvent.click(screen.getByRole('button',{name:'＋'}));
+    fireEvent.click(screen.getByRole('button',{name:'Add one Island'}));
     await waitFor(()=>expect(api.saveDeckWorkspace).toHaveBeenCalledOnce());
     expect(vi.mocked(api.saveDeckWorkspace).mock.calls[0][1]).not.toHaveProperty('combos');
     await screen.findByText('Card updated.');
@@ -275,7 +260,7 @@ describe('Deck synchronization', () => {
   test('study conflict reapply preserves unrelated notes added by the copilot',async()=>{
     const props={downloaded:[summary],account,openSettings:vi.fn(),onImported:vi.fn(),openAssistant:vi.fn()};
     const view=render(<DeckWorkshop {...props} revisionKey={0}/>);
-    fireEvent.click(screen.getByRole('button',{name:'Open deck'}));await screen.findByLabelText('Deck name');
+    fireEvent.click(await screen.findByRole('button',{name:'My Tempo'}));await screen.findByLabelText('Deck name');
     fireEvent.click(screen.getByRole('button',{name:'+ Add combo note'}));
     fireEvent.change(screen.getByLabelText('Study note name'),{target:{value:'Our plan'}});
     fireEvent.change(screen.getByLabelText('Study cards · one copy per line'),{target:{value:'Island'}});
@@ -291,7 +276,7 @@ describe('Deck synchronization', () => {
   test('a late older read cannot roll back a successfully saved local deck',async()=>{
     const props={downloaded:[summary],account,openSettings:vi.fn(),onImported:vi.fn(),openAssistant:vi.fn()};
     const view=render(<DeckWorkshop {...props} revisionKey={0}/>);
-    fireEvent.click(screen.getByRole('button',{name:'Open deck'}));await screen.findByLabelText('Deck name');
+    fireEvent.click(await screen.findByRole('button',{name:'My Tempo'}));await screen.findByLabelText('Deck name');
     vi.mocked(api.saveDeckWorkspace).mockResolvedValue({...structuredClone(deck),version:2,name:'Saved new name'});
     fireEvent.change(screen.getByLabelText('Deck name'),{target:{value:'Saved new name'}});
     fireEvent.click(screen.getByRole('button',{name:'Save deck'}));await screen.findByText('Deck details saved.');
@@ -312,24 +297,21 @@ test('the API boundary gives imported cards without tags an empty tag list, so t
     vi.mocked(api.loadDeckWorkspace).mockResolvedValue(loaded);
   } finally { vi.unstubAllGlobals(); }
   render(<DeckWorkshop downloaded={[summary]} account={account} openSettings={vi.fn()} onImported={vi.fn()} openAssistant={vi.fn()} />);
-  fireEvent.click(screen.getByRole('button', { name: 'Open deck' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'My Tempo' }));
   expect(await screen.findByLabelText('Tags for Island')).toHaveValue('');
 });
 
-test('a local deck saved under the wrong format can be moved to another format', async () => {
+test('a deck saved under the wrong format is moved to another format from the editor', async () => {
   render(<DeckWorkshop downloaded={[summary]} account={account} openSettings={vi.fn()} onImported={vi.fn()} openAssistant={vi.fn()} />);
-  const change = screen.getByRole('button', { name: 'Change format' });
-  expect(change).toBeDisabled();
-  fireEvent.change(screen.getByLabelText('Deck format'), { target: { value: 'commander' } });
-  fireEvent.click(change);
-  await waitFor(() => expect(api.saveDeckWorkspace).toHaveBeenCalledWith(deck.id, { format: 'commander', expectedVersion: 1 }));
+  fireEvent.click(await screen.findByRole('button', { name: 'My Tempo' }));
+  fireEvent.change(await screen.findByLabelText('Deck format'), { target: { value: 'commander' } });
+  await waitFor(() => expect(api.saveDeckWorkspace).toHaveBeenCalledWith(deck.id, expect.objectContaining({ format: 'commander', expectedVersion: 1 })));
 });
 
-test('collapsing a format folder is announced and remembered', () => {
+test('the Decks view and layout are remembered', async () => {
   const { unmount } = render(<DeckWorkshop downloaded={[summary]} account={account} openSettings={vi.fn()} onImported={vi.fn()} openAssistant={vi.fn()} />);
-  fireEvent.click(screen.getByTitle('Collapse Legacy'));
-  expect(screen.getByTitle('Expand Legacy')).toHaveAttribute('aria-expanded', 'false');
+  fireEvent.click(await screen.findByRole('radio', { name: 'List' }));
   unmount();
   render(<DeckWorkshop downloaded={[summary]} account={account} openSettings={vi.fn()} onImported={vi.fn()} openAssistant={vi.fn()} />);
-  expect(screen.getByTitle('Expand Legacy')).toHaveAttribute('aria-expanded', 'false');
+  expect(await screen.findByRole('radio', { name: 'List' })).toHaveAttribute('aria-checked', 'true');
 });

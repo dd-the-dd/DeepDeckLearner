@@ -51,11 +51,11 @@ test('live seats pair the job decks with the session players in seat order', () 
 
 test('the context is keyed by player id, with the favourite seat and the event seats', () => {
   const context = buildMatchContext({ ...response(), event: { label: 'Legacy Challenge', stage: 'Grand final', score: '1-0', seats: [
-    { deckVersionId: 'aggro', pilot: { label: 'Alpha', kind: 'ai' }, record: { wins: 3, losses: 1 } },
+    { deckVersionId: 'aggro', pilot: { label: 'Alpha', kind: 'ai' }, record: { wins: 3, losses: 1, draws: 1 }, rank: 2 },
     { deckVersionId: 'reanimator', pilot: null, record: null },
   ] } }, seats);
   expect(Object.keys(context!.players)).toEqual(['batch-seat-1', 'local-human']);
-  expect(context!.players['batch-seat-1']).toMatchObject({ deckName: 'Aggro', pilot: { label: 'Alpha', kind: 'ai' }, record: { wins: 3, losses: 1 }, rating: null });
+  expect(context!.players['batch-seat-1']).toMatchObject({ deckName: 'Aggro', pilot: { label: 'Alpha', kind: 'ai' }, record: { wins: 3, losses: 1, draws: 1 }, rank: 2, rating: null });
   expect(context!.players['local-human'].pilot).toEqual({ label: 'AI', kind: 'ai' });
   expect(context!.favourite).toEqual({ playerId: 'local-human', winRate: 0.62, samples: 40, source: 'results' });
   expect(context!.event).toEqual({ label: 'Legacy Challenge', stage: 'Grand final', score: '1-0' });

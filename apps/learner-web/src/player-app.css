@@ -235,6 +235,12 @@
 .competition-match.projected { border-style:dashed; }
 .slot-badge { display:inline-block; margin-left:6px; padding:1px 6px; border-radius:999px; font-size:10px; font-weight:600; line-height:1.4; letter-spacing:.02em; vertical-align:1px; white-space:nowrap; }
 .slot-badge.qualified { background:#2f7d4f; color:#fff; }
+.slot-badge.disqualified { border:1px solid var(--dd-muted); color:var(--dd-muted); }
+.competition-standings button.standing-disqualify, .competition-match button.match-end { margin-left:8px; min-height:0 !important; padding:3px 8px !important; font-size:11px; font-weight:500; }
+.competition-match button.match-end { margin:8px 0 0; }
+.confirm-panel.end-match-panel label { display:grid; grid-template-columns:16px 1fr; gap:8px; align-items:center; margin:6px 0; font-size:12px; }
+.confirm-panel.end-match-panel input[type=radio] { appearance:auto; width:16px; min-width:0; height:16px; min-height:0; margin:0; padding:0; box-shadow:none; }
+.confirm-panel.end-match-panel p { font-size:12px; }
 .slot-badge.projected { border:1px dashed var(--dd-muted); color:var(--dd-muted); font-weight:500; }
 .projection-note { color:var(--dd-muted); font-style:italic; }
 .competition-match { position:relative; padding:10px 12px; border:1px solid var(--dd-line); border-radius:6px; background:var(--dd-card); }
@@ -650,47 +656,15 @@ button { color: inherit; }
 .deck-workshop-v2 .prominent-search > span { color:var(--dd-slate);font-size:18px; }
 .inline-success { border:1px solid #b9cdbd;border-radius:5px;background:#edf4ed;padding:10px 13px;color:var(--dd-green);font-size: 12px; }
 
-.deck-editor-shell { display:grid;gap:16px; }
-.deck-editor-header { display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:18px;border:1px solid var(--dd-line);border-radius:8px;background:linear-gradient(120deg,#fbf7f1,#eee4d7);padding:17px 20px; }
-.deck-editor-header h2 { margin:4px 0 2px;font:400 25px 'Libre Caslon Display',Georgia,serif; }
-.deck-editor-header p { margin:0;color:var(--dd-muted);font-size: 11px; }
-.deck-editor-actions { display:flex;gap:8px; }
-.deck-agent-handoff { display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:16px;margin:16px 0;padding:16px 20px;border:1px solid var(--dd-line);border-left:3px solid var(--dd-burgundy);border-radius:7px;background:var(--dd-card); }
-.deck-agent-handoff > div { flex:1 1 280px;min-width:0; }
-.deck-agent-handoff strong { color:var(--dd-burgundy);font-size:14px; }
-.deck-agent-handoff p,.deck-agent-handoff small { display:block;margin:6px 0 0;color:var(--dd-muted);font-size:12px;line-height:1.5; }
-.deck-agent-handoff small { color:var(--dd-burgundy); }
-.deck-agent-handoff button { min-height:44px;max-width:100%;padding:10px 14px;border:1px solid var(--dd-burgundy);border-radius:5px;background:var(--dd-burgundy);color:#fff;font-size:12px;cursor:pointer; }
-.deck-agent-handoff button:disabled { opacity:.5;cursor:not-allowed; }
-.deck-editor-layout { display:grid;grid-template-columns:270px minmax(0,1fr);align-items:start;gap:16px; }
-.deck-editor-meta,.deck-card-editor { padding:18px; }
-.deck-editor-meta { display:grid;gap:16px;position:sticky;top:16px; }
-.deck-editor-meta label { display:grid;gap:6px;color:#5e5d59;font-size: 12px;font-weight:750; }
-.deck-editor-meta input,.deck-editor-meta textarea { width:100%;border:1px solid #cfc3b6;border-radius:4px;background:#fffdfa;padding:9px;color:var(--dd-ink);font-size: 13px;resize:vertical; }
-.deck-health { display:grid;gap:6px;border-top:1px solid var(--dd-line);padding-top:14px; }
-.deck-health span { display:flex;align-items:center;gap:7px;color:var(--dd-burgundy);font-size: 12px;font-weight:750; }
-.deck-health i { width:7px;height:7px;border-radius:50%;background:var(--dd-gold); }.deck-health i.ready { background:var(--dd-green); }
 .deck-playbook-status { display:grid;gap:6px;border-top:1px solid var(--dd-line);padding-top:14px; }
 .deck-playbook-status strong { color:var(--dd-burgundy);font-size:12px;font-weight:750; }
 .deck-playbook-status.compact { border-top:0;padding-top:0; }
 .deck-playbook-status small[data-state="rules"], .deck-playbook-status small[data-state="code"] { color:var(--dd-burgundy); }
 .deck-playbook-status button { justify-self:start; }
-.deck-health small { color:var(--dd-muted);font-size: 11px;line-height:1.45; }
-.deck-card-editor { min-width:0; }
-.deck-zone-tabs { display:flex;gap:4px;border-bottom:1px solid var(--dd-line);overflow:auto; }
-.deck-zone-tabs button { display:flex;align-items:center;gap:7px;border:0;border-bottom:3px solid transparent;background:transparent;padding:8px 10px;color:#74706b;font-size: 12px;font-weight:750;cursor:pointer;white-space:nowrap; }
-.deck-zone-tabs button.active { border-bottom-color:var(--dd-burgundy);color:var(--dd-burgundy); }
-.deck-zone-tabs span { display:grid;min-width:18px;height:18px;place-items:center;border-radius:10px;background:#ebe2d7;font-size: 11px; }
 .deck-card-search { position:relative;display:grid;grid-template-columns:auto 1fr auto;align-items:center;gap:8px;margin:15px 0;border:1px solid #c7b9ab;border-radius:6px;background:#fff;padding:5px 6px 5px 11px; }
 .deck-card-search > span { color:var(--dd-burgundy);font-size:17px; }.deck-card-search > input { min-width:0;border:0;outline:0;padding:7px 2px;font-size: 13px; }.deck-card-search > button { border:0;border-radius:4px;background:var(--dd-slate);padding:8px 13px;color:#fff;font-size: 12px;font-weight:700; }
 .card-suggestions { position:absolute;z-index:4;inset:calc(100% + 4px) 0 auto;display:grid;border:1px solid #cbbdb0;border-radius:5px;background:#fff;box-shadow:0 12px 25px rgba(43,36,31,.14);overflow:hidden; }
 .card-suggestions button { border:0;border-bottom:1px solid #ece4dc;background:#fff;padding:8px 12px;color:var(--dd-ink);font-size: 12px;text-align:left;cursor:pointer; }.card-suggestions button:hover { background:#f4ede4; }
-.deck-card-list { display:grid;gap:5px; }
-.deck-card-list article { display:grid;grid-template-columns:44px minmax(170px,1fr) 112px auto auto;align-items:center;gap:10px;border:1px solid #ddd2c6;border-radius:5px;background:#fbf8f4;padding:7px; }
-.card-mini-art { width:44px;height:52px;border-radius:3px;background:linear-gradient(145deg,#506775,#273d48);overflow:hidden;display:grid;place-items:center;color:#efd2a8;font:400 16px Georgia,serif; }.card-mini-art img { width:100%;height:100%;object-fit:cover; }
-.deck-card-copy { display:grid;min-width:0;gap:3px; }.deck-card-copy strong { overflow:hidden;font:400 14px 'Libre Caslon Display',Georgia,serif;text-overflow:ellipsis;white-space:nowrap; }.deck-card-copy small { overflow:hidden;color:var(--dd-muted);font-size: 11px;text-overflow:ellipsis;white-space:nowrap; }.deck-card-copy input { min-width:0;border:0;border-bottom:1px dashed #cdbfb2;background:transparent;padding:3px 0;color:#6d6761;font-size: 11px;outline:0; }
-.deck-card-list select { min-width:0;border:1px solid #d1c5b9;border-radius:4px;background:#fff;padding:6px;font-size: 11px; }
-.quantity-stepper { display:flex;align-items:center;border:1px solid #d0c4b8;border-radius:4px;background:#fff;overflow:hidden; }.quantity-stepper button { width:25px;height:27px;border:0;background:#f2ebe3;color:var(--dd-burgundy);cursor:pointer; }.quantity-stepper strong { min-width:25px;font-size: 12px;text-align:center; }
 .remove-card { width:24px;height:24px;border:0;border-radius:50%;background:transparent;color:#9b7778;font-size:15px;cursor:pointer; }.remove-card:hover { background:#f2e2e2;color:var(--dd-red); }
 
 /* Agent Studio simplification */
@@ -800,10 +774,8 @@ button { color: inherit; }
 .league-run-error p {margin:0 0 10px;color:var(--dd-burgundy);}
 .league-run-error button {min-height:44px;padding:8px 12px;border:1px solid var(--dd-line);border-radius:5px;background:white;color:var(--dd-burgundy);cursor:pointer;}
 .league-access-help p,.league-agent-status {margin:0;font-size:12px;line-height:1.5;}
-.league-access-actions,.league-account-links {display:flex;gap:10px;flex-wrap:wrap;align-items:center;}
-.league-access-actions button,.league-access-actions a,.league-account-links a {display:inline-flex;align-items:center;min-height:44px;padding:7px 10px;border:1px solid var(--dd-line);border-radius:6px;background:white;color:var(--dd-burgundy);font-size:12px;}
-.league-account-links {margin-bottom:12px;}
-.league-account-links small {flex:1 1 180px;color:var(--dd-muted);font-size:12px;}
+.league-access-actions {display:flex;gap:10px;flex-wrap:wrap;align-items:center;}
+.league-access-actions button,.league-access-actions a {display:inline-flex;align-items:center;min-height:44px;padding:7px 10px;border:1px solid var(--dd-line);border-radius:6px;background:white;color:var(--dd-burgundy);font-size:12px;}
 .league-capacity > span { color: var(--dd-muted); font-size: 12px; font-weight: 650; }
 .league-capacity > strong { border: 1px solid var(--dd-line); border-radius: 5px; background: #f3ede3; padding: 12px; font-size: 15px; }
 .league-capacity > small { line-height: 1.45; }
@@ -877,13 +849,13 @@ button { color: inherit; }
 .table-launch-page details { color:var(--dd-muted);font-size:12px; }.table-launch-page pre { max-height:200px;white-space:pre-wrap;overflow-wrap:anywhere;overflow:auto;background:var(--dd-paper-deep);padding:12px; }.table-launch-page .inline-error { color:var(--dd-red); }
 
 .deck-sync-bar { display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:16px;border:1px solid var(--dd-line);border-radius:8px;background:#f9f3e8;padding:15px 18px;margin-bottom:18px; }
-.deck-sync-bar > div:first-child { display:flex;align-items:center;gap:10px; }.deck-sync-bar strong,.connected-account strong { display:block;font-size:13px;color:var(--dd-ink); }.deck-sync-bar small,.connected-account small { display:block;margin-top:4px;color:var(--dd-muted);font-size:12px; }
+.deck-sync-bar > div:first-child { display:flex;align-items:center;gap:10px; }.deck-sync-bar strong { display:block;font-size:13px;color:var(--dd-ink); }.deck-sync-bar small { display:block;margin-top:4px;color:var(--dd-muted);font-size:12px; }
 .sync-indicator { flex:none;width:10px;height:10px;border-radius:50%;background:var(--dd-gold); }.sync-indicator.linked { background:var(--dd-green); }
 .sync-buttons,.sync-conflict > div { display:flex;flex-wrap:wrap;gap:8px; }.deck-sync-bar button,.sync-conflict button,.owned-site-decks button { border:1px solid var(--dd-line);border-radius:5px;background:#fffaf2;color:var(--dd-burgundy);padding:9px 12px;font-size:12px;font-weight:750;cursor:pointer; }.deck-sync-bar .primary-action { background:var(--dd-burgundy);color:#fff; }
 .sync-conflict { border:1px solid #c6945e;border-radius:8px;background:#fff3dd;padding:18px;margin-bottom:18px;font-size:13px; }.sync-conflict p { color:var(--dd-muted);line-height:1.5; }
 .owned-site-decks { padding:22px; }.owned-deck-list { display:grid;gap:8px; }.owned-deck-list article { display:flex;align-items:center;justify-content:space-between;gap:12px;border-top:1px solid var(--dd-line);padding:12px 0; }.owned-deck-list strong { font-size:14px; }.owned-deck-list small { display:block;color:var(--dd-muted);font-size:12px;margin-top:4px; }
-.inline-notice { color:var(--dd-muted);font-size:13px;line-height:1.5; }.settings-drawer .account-connection form { display:grid;grid-template-columns:minmax(0,1fr);gap:12px; }.account-connection form > p { margin:0;color:var(--dd-muted);font-size:13px;line-height:1.5; }.settings-drawer .account-checkbox { display:flex;align-items:flex-start;gap:10px;font-weight:500;line-height:1.5; }.settings-drawer .account-checkbox input { flex:none;width:17px;height:17px;min-height:17px;margin-top:2px;padding:0;accent-color:var(--dd-burgundy); }.account-checkbox small { display:block;color:var(--dd-muted);font-size:12px; }.connected-account { display:flex;align-items:center;gap:10px; }.connected-account > div { flex:1;min-width:0; }.account-avatar { display:grid;place-items:center;flex:none;width:34px;height:34px;background:#e0eadf;border-radius:50%;color:var(--dd-green); }
-.settings-drawer { overflow-y:auto; }.settings-drawer > header,.settings-drawer > section { flex-shrink:0; }.settings-drawer .account-connection .primary-action { background:var(--dd-burgundy);color:white; }.deck-workshop-v2 { align-items:start; }.deck-workshop-v2 .deck-library-card { grid-row:auto; }.deck-workshop-sidebar { display:grid;gap:18px;min-width:0; }
+.inline-notice { color:var(--dd-muted);font-size:13px;line-height:1.5; }
+.settings-drawer { overflow-y:auto; }.settings-drawer > header,.settings-drawer > section { flex-shrink:0; }.deck-workshop-v2 { align-items:start; }.deck-workshop-v2 .deck-library-card { grid-row:auto; }.deck-workshop-sidebar { display:grid;gap:18px;min-width:0; }
 .assistant-drawer,.settings-drawer { align-items:stretch; }.assistant-drawer > header,.settings-drawer > header { flex-direction:row; }
 .replay-hub,.insights-hub { min-width:0;grid-template-columns:minmax(0,1fr); }.replay-hub > *,.insights-hub > * { min-width:0; }.replay-toolbar,.insights-controls { flex-wrap:wrap; }.replay-toolbar { gap:10px; }
 .league-server-settings > a { color:var(--dd-burgundy);font-size:14px;font-weight:750;overflow-wrap:anywhere; }.league-server-settings > p { margin:0; }
@@ -912,7 +884,7 @@ button { color: inherit; }
 .assistant-setup input,.assistant-setup select { min-width:0;max-width:100%; }
 .assistant-setup > small { color:var(--dd-muted);line-height:1.5; }
 @media (max-width: 1180px) {
-  .player-nav { width: 82px; }.player-main { margin-left:82px; }.product-mark { justify-content:center;padding:14px; }.product-mark > span:last-child,.player-nav nav button > span,.nav-bottom > button > span,.workspace-health small { display:none; }.player-nav nav button,.nav-bottom > button { grid-template-columns:1fr;justify-items:center;padding:8px; }.workspace-health { justify-items:center;padding-inline:0; }.game-options { grid-template-columns:1fr 1fr; }.seat-grid.seats-4 { grid-template-columns:repeat(2,1fr); }.deck-workshop { grid-template-columns:1fr; }.deck-library-card { grid-row:auto; }.deck-editor-layout { grid-template-columns:220px minmax(0,1fr); }.deck-card-list article { grid-template-columns:40px minmax(140px,1fr) auto auto; }.deck-card-list article > select { grid-column:2; }.remove-card { grid-column:4;grid-row:1; }.player-app .studio-layout { grid-template-columns:1fr; }.player-app .studio-policy,.player-app .studio-create { grid-column:1;grid-row:auto; }.agent-value-strip { grid-template-columns:repeat(3,1fr); }.agent-value-strip > button { grid-column:1/-1;justify-content:center;min-height:45px; }
+  .player-nav { width: 82px; }.player-main { margin-left:82px; }.product-mark { justify-content:center;padding:14px; }.product-mark > span:last-child,.player-nav nav button > span,.nav-bottom > button > span,.workspace-health small { display:none; }.player-nav nav button,.nav-bottom > button { grid-template-columns:1fr;justify-items:center;padding:8px; }.workspace-health { justify-items:center;padding-inline:0; }.game-options { grid-template-columns:1fr 1fr; }.seat-grid.seats-4 { grid-template-columns:repeat(2,1fr); }.deck-workshop { grid-template-columns:1fr; }.deck-library-card { grid-row:auto; }.player-app .studio-layout { grid-template-columns:1fr; }.player-app .studio-policy,.player-app .studio-create { grid-column:1;grid-row:auto; }.agent-value-strip { grid-template-columns:repeat(3,1fr); }.agent-value-strip > button { grid-column:1/-1;justify-content:center;min-height:45px; }
 }
 @media (max-width: 760px) {
   .runtime-setup { align-items:stretch;flex-direction:column; }
@@ -927,7 +899,7 @@ button { color: inherit; }
   .player-nav nav button small { display:none; }
   .player-nav nav button strong { font-size:10px;line-height:1.3;white-space:nowrap; }
   .player-nav nav button > i { inset:auto 30% -5px;width:40%;height:3px; }
-  .player-main { margin:0 0 68px; }.player-header { align-items:flex-start;min-height:0;padding:20px; }.player-header h1 { font-size:29px; }.player-header p,.header-actions .dd-pill { display:none; }.player-content { padding:16px; }.setup-card { grid-template-columns:1fr; }.setup-strip { display:none; }.game-options { grid-template-columns:1fr; }.seat-grid,.seat-grid.seats-4 { grid-template-columns:1fr; }.launch-bar,.deploy-action { align-items:stretch;flex-direction:column; }.deck-workshop { grid-template-columns:1fr; }.workshop-deck-grid { grid-template-columns:1fr; }.deck-editor-header { grid-template-columns:1fr; }.deck-editor-actions { flex-wrap:wrap; }.deck-editor-layout { grid-template-columns:1fr; }.deck-editor-meta { position:static; }.deck-card-list article { grid-template-columns:40px minmax(0,1fr) auto; }.deck-card-list article > select { grid-column:2; }.quantity-stepper { grid-column:3;grid-row:1; }.remove-card { grid-column:3;grid-row:2;justify-self:end; }.feature-heading,.connection-banner { align-items:flex-start;grid-template-columns:1fr;flex-direction:column; }.connection-banner .league-crest { display:none; }.deploy-grid { grid-template-columns:1fr; }.replay-browser { grid-template-columns:1fr; }.replay-browser > aside { max-height:230px; }.replay-stage { min-height:480px; }.insight-kpis { grid-template-columns:repeat(2,1fr); }.insight-grid { grid-template-columns:1fr; }.assistant-fab { right:14px;bottom:80px; }.agent-value-strip { grid-template-columns:1fr; }.agent-value-strip > button { grid-column:auto; }.storage-meter { display:none; }
+  .player-main { margin:0 0 68px; }.player-header { align-items:flex-start;min-height:0;padding:20px; }.player-header h1 { font-size:29px; }.player-header p,.header-actions .dd-pill { display:none; }.player-content { padding:16px; }.setup-card { grid-template-columns:1fr; }.setup-strip { display:none; }.game-options { grid-template-columns:1fr; }.seat-grid,.seat-grid.seats-4 { grid-template-columns:1fr; }.launch-bar,.deploy-action { align-items:stretch;flex-direction:column; }.deck-workshop { grid-template-columns:1fr; }.workshop-deck-grid { grid-template-columns:1fr; }.feature-heading,.connection-banner { align-items:flex-start;grid-template-columns:1fr;flex-direction:column; }.connection-banner .league-crest { display:none; }.deploy-grid { grid-template-columns:1fr; }.replay-browser { grid-template-columns:1fr; }.replay-browser > aside { max-height:230px; }.replay-stage { min-height:480px; }.insight-kpis { grid-template-columns:repeat(2,1fr); }.insight-grid { grid-template-columns:1fr; }.assistant-fab { right:14px;bottom:80px; }.agent-value-strip { grid-template-columns:1fr; }.agent-value-strip > button { grid-column:auto; }.storage-meter { display:none; }
 }
 
 /* Pixi extensions live in the table's dark action column, above its gold button. */

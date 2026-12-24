@@ -24,7 +24,14 @@ from __future__ import annotations
 import copy
 from typing import Any
 
-from .competitions import PLAYOFF_STAGES, advance, playoff_seed, qualifying_stage, standings
+from .competitions import (
+    PLAYOFF_STAGES,
+    advance,
+    playoff_seed,
+    qualifying_stage,
+    standings,
+    withdrawn,
+)
 
 OPEN = {"ready", "playing", "dispatching", "error"}
 DECIDED = {"done", "bye"}
@@ -163,7 +170,8 @@ def clinched_entrants(c: dict[str, Any]) -> set[str]:
         return set()
     stage = qualifying_stage(c["type"])
     cut = int(c["parameters"]["cut"])
-    rows = standings(c, stage)
+    out = withdrawn(c)
+    rows = [row for row in standings(c, stage) if row["id"] not in out]
     remaining = {row["id"]: 0 for row in rows}
     for m in c["matches"]:
         if m["stage"] == stage and m["status"] not in DECIDED | {"skipped"}:

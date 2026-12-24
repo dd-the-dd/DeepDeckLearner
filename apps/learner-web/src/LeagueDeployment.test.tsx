@@ -23,7 +23,7 @@ const agent:api.ProgrammaticAgent={
 let queue:api.LeagueQueue;
 const entry=(id='pilot-1'):api.LeagueQueueEntry=>({id:`entry-${id}`,agentId:id,name:id==='pilot-1'?'Tempo pilot':'Second pilot',format:'legacy',competitionVersionId:competition.versionId,deckVersionIds:[deck.id],lease:{mode:'continuous'},completedMatches:0,elapsedSeconds:0,state:'queued',error:null,turn:null});
 function show(overrides:Partial<React.ComponentProps<typeof LeagueHub>>={}) {
-  return render(<LeagueHub account={account} siteAccount={null} agents={[agent]} competitions={[competition]} jobs={[]} refresh={vi.fn()} openSettings={vi.fn()} {...overrides}/>);
+  return render(<LeagueHub account={account} agents={[agent]} competitions={[competition]} jobs={[]} refresh={vi.fn()} openSettings={vi.fn()} {...overrides}/>);
 }
 /** Deck first: open the Deck field and click the deck's option. */
 async function pickDeck(name:RegExp=/^Tempo/) {
@@ -121,7 +121,7 @@ test('the deck list marks League errors and warnings before anything is sent',as
   const row=(name:string)=>within(list).getByRole('option',{name:new RegExp(`^${name}`)});
   expect(row('Banned')).toHaveAttribute('aria-disabled','true');expect(row('Banned')).toHaveTextContent('⛔ Not legal in Legacy: Too many copies of Brainstorm');
   expect(row('Trimmed')).toHaveAttribute('aria-disabled','true');expect(row('Trimmed')).toHaveTextContent('⛔ Banned in Legacy: Mana Drain');
-  expect(row('Draft')).toHaveAttribute('aria-disabled','true');expect(row('Draft')).toHaveTextContent('⛔ Private: sign in to the League site to publish it');
+  expect(row('Draft')).not.toHaveAttribute('aria-disabled');expect(row('Draft')).toHaveTextContent('⚠ Private: published when it joins');
   expect(row('Orphan')).toHaveAttribute('aria-disabled','true');expect(row('Orphan')).toHaveTextContent('⛔ No agent masters this deck');
   expect(row('Tempo')).not.toHaveAttribute('aria-disabled');expect(row('Tempo')).toHaveTextContent('⚠ Legality not checked yet');
   fireEvent.click(row('Banned'));
@@ -147,7 +147,7 @@ test('sending an unpublished deck publishes it first, then sends its agent',asyn
   const draft={...agent,deckVersionIds:['localdeck-abc'],decks:[{...deck,id:'localdeck-abc'}]};
   let published:()=>void=()=>{};
   vi.mocked(api.syncDeckWorkspace).mockImplementation(()=>new Promise(resolve=>{published=()=>resolve({} as api.DeckWorkspace);}));
-  show({agents:[draft],siteAccount:account});
+  show({agents:[draft]});
   await pickDeck();
   expect(screen.getByText('Publishes the deck, then adds')).toBeInTheDocument();
   await waitFor(()=>expect(screen.getByLabelText('League')).toBeEnabled());
@@ -164,7 +164,7 @@ test('sending an unpublished deck publishes it first, then sends its agent',asyn
 test('a failed publication names the deck, sends nothing and leaves the row retryable',async()=>{
   const draft={...agent,deckVersionIds:['localdeck-abc'],decks:[{...deck,id:'localdeck-abc'}]};
   vi.mocked(api.syncDeckWorkspace).mockRejectedValueOnce(new api.ApiError('The site draft changed since your last sync. Download its changes or explicitly replace it with this local version.',409));
-  show({agents:[draft],siteAccount:account});await choose();
+  show({agents:[draft]});await choose();
   expect(await screen.findByRole('alert')).toHaveTextContent('Tempo could not be published: The site draft changed since your last sync.');
   expect(screen.getByRole('alert')).not.toHaveTextContent('Refresh');
   expect(api.prepareLeagueDecks).not.toHaveBeenCalled();expect(api.appendLeagueQueueEntry).not.toHaveBeenCalled();
@@ -181,18 +181,18 @@ test('only the selected deck is checked and sent, not the agent\'s other decks',
   // The pilot also masters an unpublished draft; sending its published deck never touches it.
   const draft={...deck,id:'localdeck-mill',name:'Mono blue mill'};
   const pilot={...agent,deckVersionIds:['localdeck-mill',deck.id],decks:[draft,deck]};
-  show({agents:[pilot],siteAccount:account});await choose();
+  show({agents:[pilot]});await choose();
   await waitFor(()=>expect(api.appendLeagueQueueEntry).toHaveBeenCalledOnce());
   expect(api.prepareLeagueDecks).toHaveBeenCalledExactlyOnceWith([deck.id]);
   expect(api.syncDeckWorkspace).not.toHaveBeenCalled();
   expect(vi.mocked(api.appendLeagueQueueEntry).mock.calls[0][1].deckVersionIds).toEqual([deck.id]);
 });
-test('API key alone does not authorize publication of private drafts',async()=>{
-  show({agents:[{...agent,deckVersionIds:['localdeck-abc'],decks:[{...deck,id:'localdeck-abc'}]}]});
+test('without an accepted API key a private draft cannot be sent',async()=>{
+  show({account:{...account,valid:false},agents:[{...agent,deckVersionIds:['localdeck-abc'],decks:[{...deck,id:'localdeck-abc'}]}]});
   await waitFor(()=>expect(screen.getByText('Adds automatically')).toBeInTheDocument());
   fireEvent.focus(screen.getByRole('combobox',{name:'Deck'}));
   const draft=within(screen.getByRole('listbox',{name:'Deck choices'})).getByRole('option',{name:/^Tempo/});
-  expect(draft).toHaveAttribute('aria-disabled','true');expect(draft).toHaveTextContent('sign in to the League site');
+  expect(draft).toHaveAttribute('aria-disabled','true');expect(draft).toHaveTextContent('add your League API key to publish it');
   fireEvent.click(draft);
   expect(api.appendLeagueQueueEntry).not.toHaveBeenCalled();expect(api.syncDeckWorkspace).not.toHaveBeenCalled();
 });
@@ -205,7 +205,7 @@ test('missing mastered deck blocks append and publication',async()=>{
 });
 test('deck preparation failure does not append and leaves the row retryable without a refresh',async()=>{
   vi.mocked(api.prepareLeagueDecks).mockRejectedValueOnce(new api.ApiError('Deck changed on site',409));
-  show({siteAccount:account});await choose();
+  show();await choose();
   expect(await screen.findByRole('alert')).toHaveTextContent('Deck changed on site');
   expect(api.appendLeagueQueueEntry).not.toHaveBeenCalled();
   expect(screen.queryByText('Refresh to reconcile')).toBeNull();
