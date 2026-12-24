@@ -18,6 +18,13 @@ COUNTRY_LANGUAGES: dict[str, tuple[str, ...]] = {
     "fi": ("fi", "sv"), "dk": ("da",), "is": ("is",), "ch": ("de", "fr", "it", "rm"),
     "ca": ("en", "fr"),
 }
+COUNTRY_NAMES = {
+    "fr": "France", "be": "Belgium", "it": "Italy", "ie": "Ireland", "de": "Germany",
+    "nl": "Netherlands", "at": "Austria", "pl": "Poland", "ua": "Ukraine", "ee": "Estonia",
+    "lt": "Lithuania", "hu": "Hungary", "ro": "Romania", "co": "Colombia", "jp": "Japan",
+    "se": "Sweden", "no": "Norway", "fi": "Finland", "dk": "Denmark", "is": "Iceland",
+    "ch": "Switzerland", "ca": "Canada",
+}
 LANGUAGE_NAMES = {
     "fr": "French", "nl": "Dutch", "de": "German", "it": "Italian", "ga": "Irish",
     "en": "English", "pl": "Polish", "uk": "Ukrainian", "et": "Estonian", "lt": "Lithuanian",

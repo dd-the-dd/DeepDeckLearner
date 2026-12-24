@@ -28,6 +28,7 @@ from deepdeck_agent import (
 from deepdeck_agent.protocol import DecisionResolvedRequest
 
 from deepdeck_learner import card_images, deck_legality
+from deepdeck_learner.competition_names import seat_title
 from deepdeck_learner.decision_audit import summarize_decisions
 from deepdeck_learner.experience import ReplayStorageError, write_replay
 from deepdeck_learner.local_seats import local_player_ids
@@ -1047,6 +1048,9 @@ async def _one_game(
                 "currentMatchIndex": game_index,
                 "matchup": f"Position · {spec['positionSummary']['name']}"
                 if position is not None
+                # A player at the table must guess what the others brought: people, never decks.
+                else " vs ".join(seat_title(seat) for seat in spec["seats"])
+                if human_ids
                 else f"{len(decks)} players · "
                 + " vs ".join(dict.fromkeys(deck["name"] for deck in decks)),
             }

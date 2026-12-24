@@ -16,9 +16,12 @@ of one competition would share one. The pilot's technical name stays on the entr
 from __future__ import annotations
 
 import hashlib
+import uuid
+from typing import Any
 
 from .competition_name_data import (
     COUNTRY_LANGUAGES,
+    COUNTRY_NAMES,
     FAMILY_FIRST,
     LANGUAGE_NAMES,
     NAMES,
@@ -92,3 +95,31 @@ def entrant_persona(
         englishName=_full_name(first[1], last[1], nickname[1], ("“", "”"), False),
     )
     return persona
+
+
+def seat_title(seat: dict[str, Any]) -> str:
+    """A player as the table's title shows them: the name, then the country."""
+    country = COUNTRY_NAMES.get(str((seat.get("persona") or {}).get("country")))
+    name = str(seat.get("displayName") or seat["name"])
+    return f"{name} ({country})" if country else name
+
+
+def name_table_players(seats: list[dict[str, Any]]) -> None:
+    """Give every unnamed player of a local table a character, as in a tournament.
+
+    The AI's is drawn afresh for each game, never from its deck or agent: a character that came
+    back with the same deck would give the deck away. Yours stays the same from game to game.
+    """
+    taken: set[str] = set()
+    for seat in seats:
+        if seat.get("displayName") or (
+            seat.get("kind") == "human" and seat["name"] != "You"
+        ):
+            continue
+        identity = str(seat["agentId"]) if seat.get("kind") == "human" else uuid.uuid4().hex
+        persona = entrant_persona(identity, None, "table", taken)
+        name = str(persona["name"])
+        taken |= {name.casefold(), str(persona["nickname"]).casefold()}
+        # A random seat picks its agent when the game starts: every candidate wears the character.
+        for option in [seat, *seat.get("agentPool", [])]:
+            option.update(displayName=name, persona=persona)
