@@ -16,8 +16,8 @@ from .deck_edits import check_deck_version
 from .deck_workshop import SCHEMA_VERSION, find_deck, list_decks, store_workspace
 from .league_account import (
     LeagueAccountError,
+    LeagueAuthenticationError,
     LeagueConflictError,
-    account_client,
     deck_sync_client,
     deck_sync_identity,
     platform_url,
@@ -686,7 +686,7 @@ def league_deck_bindings(root: Path, mastered: Any, selected: list[str]) -> dict
 def prepare_league_decks(root: Path, deck_ids: list[str]) -> dict[str, Any]:
     """Explicit deployment preparation; never evict an existing AI deck slot."""
     versions = list(dict.fromkeys(published_deck_version(root, value) for value in deck_ids))
-    with account_client(root) as client:
+    with deck_sync_client(root) as client:
         runtime = request(client, "GET", "runtime-config")
         if not isinstance(runtime, dict) or not isinstance(runtime.get("capabilities"), list):
             raise LeagueAccountError("The League did not confirm its supported capabilities.")
@@ -697,7 +697,16 @@ def prepare_league_decks(root: Path, deck_ids: list[str]) -> dict[str, Any]:
                 "slotManagementAvailable": False,
                 "notice": "This release does not expose personal AI deck slots. Matchmaking validates the selected decks against the competition pool.",
             }
-        pool = request(client, "GET", "me/ai-decks")
+        try:
+            pool = request(client, "GET", "me/ai-decks")
+        except LeagueAuthenticationError:
+            # The League keeps AI deck places to a website sign-in: an account key cannot read them.
+            return {
+                "deckVersionIds": versions,
+                "pool": None,
+                "slotManagementAvailable": False,
+                "notice": "Choose your AI deck places on the League site. Matchmaking validates the selected decks against the competition pool.",
+            }
         if not isinstance(pool, dict) or not isinstance(pool.get("items"), list):
             raise LeagueAccountError("The League did not return your AI deck slots.")
         owned = {str(item.get("deckVersionId")): item for item in pool["items"]}

@@ -16,7 +16,6 @@ import AgentStudio, {type AgentCreationDeck} from "./AgentWorkspace";
 import AgentLeaguePool, {type AgentLeaguePoolProps} from './AgentLeaguePool';
 import PlaySettings, { DEFAULT_PLAY_SETTINGS, playSettingsPayload, type PlaySettingsDraft } from './PlaySettings';
 import ReplayHub from './ReplayLibrary';
-import AccountConnection from "./AccountConnection";
 import AsyncActionButton from "./AsyncActionButton";
 import DeckWorkshop from "./DeckWorkshop";
 import DeckPicker from "./DeckPicker";
@@ -67,7 +66,6 @@ import {
   loadJob,
   loadJobs,
   watchRoute,
-  loadLeagueAccount,
   loadLeagueConnection,
   loadLeagueCapacity,
   loadLlmSettings,
@@ -87,7 +85,6 @@ import {
   type DeckSummary,
   type ExperienceSettings,
   type Job,
-  type LeagueAccount,
   type LeagueConnection,
   type LeagueCapacity,
   type LlmSettings,
@@ -657,26 +654,23 @@ function SettingsDrawer({
   open,
   onClose,
   account,
-  siteAccount,
   connection,
   refresh,
 }: {
   open: boolean;
   onClose: () => void;
   account: AccountStatus | null;
-  siteAccount: LeagueAccount | null;
   connection: LeagueConnection | null;
   refresh: () => void | Promise<void>;
 }) {
   const [message, setMessage] = useState("");
   const [checkingLeague,setCheckingLeague] = useState(false);
-  async function checkLeague() {setCheckingLeague(true);setMessage('');try{await refresh();setMessage('Connection checks refreshed. Review the server, website account and agent key status.');}catch{setMessage('Connection checks could not refresh. Your saved credentials were kept.');}finally{setCheckingLeague(false);}}
+  async function checkLeague() {setCheckingLeague(true);setMessage('');try{await refresh();setMessage('Connection checks refreshed. Review the server and API key status.');}catch{setMessage('Connection checks could not refresh. Your saved credentials were kept.');}finally{setCheckingLeague(false);}}
   return <div className={`settings-layer${open ? " open" : ""}`} aria-hidden={!open}>
     <button type="button" className="assistant-scrim" onClick={onClose} aria-label="Close settings" />
     <aside className="settings-drawer"><header><div><span className="section-kicker">DeepDeck</span><h2>Settings</h2></div><button type="button" onClick={onClose}><Icon name="close" /></button></header>
       <section className="league-server-settings"><div className="settings-title"><Icon name="cloud" /><div><strong>League server</strong><small>{connection?.environment === 'production' ? 'Production · your live account and decks' : connection?.environment === 'staging' ? 'Staging · test environment' : 'Configured server'}</small></div><Pill state={connection?.reachable ? 'ready' : 'warn'}>{connection ? connection.reachable ? 'Reachable' : 'Unavailable' : 'Checking…'}</Pill></div>{connection && <><a href={connection.siteUrl} target="_blank" rel="noreferrer">{new URL(connection.siteUrl).host} ↗</a><Notice>{connection.reason} No automatic switch to staging.</Notice></>}</section>
-      <section><div className="settings-title"><Icon name="cloud" /><div><strong>Connect to League</strong><small>One account API key for MCP and agents</small></div></div><LeagueKeyConnection account={account} siteUrl={connection?.siteUrl||'https://deepdeckleague.com'} onChanged={refresh}/><p className="league-agent-status">Agent matchmaking credential: <strong>{account?.valid?'Ready':account?.configured?'Needs attention':'Not configured'}</strong>. Test MCP separately above.</p><AsyncActionButton type="button" loading={checkingLeague} loadingLabel="Checking League…" onClick={()=>void checkLeague()}>Check League connection</AsyncActionButton></section>
-      <section><details><summary>Website session · advanced deck synchronization</summary><p>This optional session is only needed for website operations that do not yet accept the API key. It is not required to configure MCP.</p><AccountConnection account={siteAccount} agentAccount={account} connection={connection} onChanged={refresh}/></details></section>
+      <section><div className="settings-title"><Icon name="cloud" /><div><strong>Connect to League</strong><small>One account API key for decks, agents and MCP</small></div></div><LeagueKeyConnection account={account} siteUrl={connection?.siteUrl||'https://deepdeckleague.com'} onChanged={refresh}/><p className="league-agent-status">Deck sync and matchmaking: <strong>{account?.valid?'Ready':account?.configured?'Needs attention':'Not configured'}</strong>. Test MCP separately above.</p><AsyncActionButton type="button" loading={checkingLeague} loadingLabel="Checking League…" onClick={()=>void checkLeague()}>Check League connection</AsyncActionButton></section>
       <SoundSettingsSection />
       <LocalDiagnostics />
       <details><summary>Advanced laboratory</summary><p>GPU allocation, neural training, tensor diagnostics, and raw job logs are intentionally hidden from the player experience. The underlying APIs remain available for a future expert mode.</p></details>{message && <p className={message.includes("updated") || message.includes("connected") ? "settings-message success" : "settings-message"}>{message}</p>}
@@ -721,7 +715,6 @@ export default function PlayerApp() {
   const rememberPlayDraft = useCallback((draft: PlayHubDraft) => {playDraft.current = draft;}, []);
   const [status, setStatus] = useState<CapabilityStatus | null>(null);
   const [account, setAccount] = useState<AccountStatus | null>(null);
-  const [siteAccount, setSiteAccount] = useState<LeagueAccount | null>(null);
   const [connection, setConnection] = useState<LeagueConnection | null>(null);
   const [agents, setAgents] = useState<ProgrammaticAgent[]>([]);
   const [agentsLoaded,setAgentsLoaded]=useState(false);
@@ -777,7 +770,6 @@ export default function PlayerApp() {
     const settled = await Promise.allSettled([
       loadStatus().then(setStatus),
       loadAccountStatus().then(setAccount),
-      loadLeagueAccount().then(setSiteAccount),
       loadLeagueConnection().then(setConnection),
       refreshAgents(),
       loadDownloadedDecks().then(setDecks),
@@ -906,9 +898,9 @@ export default function PlayerApp() {
       <div className="player-content">
         {page === "play" && <PlayHub status={status} agents={agents} decks={decks} jobs={jobs} initialDraft={playDraft.current} onDraftChange={rememberPlayDraft} refresh={refresh} refreshDecks={refreshLocalLibrary} openAgents={() => navigate('agents')} preferredAgentId={preferredAgentId} initialBatchSize={batchPreset} onStarted={openJob} onWatch={openWatch} initialCompetition={competitionPreset} onCompetitionCreated={competition => { setCompetitionPreset(false); navigateTo({ page: 'competitions', competitionId: competition.id }); }} />}
         {page === 'competitions' && <CompetitionHistory initialId={route.page === 'competitions' ? route.competitionId : undefined} onSelect={showCompetition} onCreate={() => { if (playDraft.current) playDraft.current = {...playDraft.current, mode: 'competition'}; setCompetitionPreset(true); navigate('play'); }} onWatch={job => {if (job.kind === 'playtest.table') openJob(job); else openWatch(job);}} onReplays={id => { navigateTo(id ? { page: 'replays', replayId: id } : { page: 'replays' }); }} />}
-        {page === "decks" && <DeckWorkshop downloaded={decks} revisionKey={deckRevisionKey} onImported={refreshLocalLibrary} openAssistant={() => openAssistant("deck")} account={account?.valid ? account : siteAccount} openSettings={openSettings} onDirtyChange={setDeckDraftDirty} deckId={route.page === 'decks' ? route.deckId : undefined} onDeckChange={showDeck} onCreateAgent={deck=>{if(navigate('agents')) setAgentCreationDeck({id:deck.id,name:deck.name,format:deck.format});}} />}
+        {page === "decks" && <DeckWorkshop downloaded={decks} revisionKey={deckRevisionKey} onImported={refreshLocalLibrary} openAssistant={() => openAssistant("deck")} account={account} openSettings={openSettings} onDirtyChange={setDeckDraftDirty} deckId={route.page === 'decks' ? route.deckId : undefined} onDeckChange={showDeck} onCreateAgent={deck=>{if(navigate('agents')) setAgentCreationDeck({id:deck.id,name:deck.name,format:deck.format});}} />}
         {page === "agents" && <div className="agent-workshop-shell"><div className="agent-value-strip"><div><Icon name="spark" /><span><strong>A shared strategy</strong><small>Reusable weighted decisions</small></span></div><div><Icon name="cards" /><span><strong>Deck specialists</strong><small>Card and tag rules</small></span></div><div><Icon name="replay" /><span><strong>Saved versions</strong><small>Review and restore strategies</small></span></div><button type="button" onClick={() => openAssistant("agent")}><Icon name="spark" />Open strategy copilot</button></div><AgentStudio initialDeck={agentCreationDeck} onInitialDeckUsed={consumeAgentCreationDeck} refresh={refreshLocalLibrary} revisionKey={agents.map((agent) => `${agent.id}:${agent.revision}`).join("|")} openAssistant={() => openAssistant("agent")} onDirtyChange={setAgentDraftDirty} agentId={route.page === 'agents' ? route.agentId : undefined} onAgentChange={showAgent} openLeague={(agent) => { setPreferredLeagueAgentId(agent.id); go({ page: 'league' }); }} openPlaytest={(agent) => { playDraft.current = agentPlayDraft(playDraft.current, agent); setPreferredAgentId(agent?.id ?? ""); setBatchPreset(0); go({ page: 'play' }); }} /></div>}
-        {page === "league" && <LeagueHub account={account} siteAccount={siteAccount} connection={connection} agents={agents} decks={decks} competitions={competitions} jobs={jobs} refresh={refreshLocalLibrary} openSettings={openSettings} preferredAgentId={preferredLeagueAgentId} capacity={leagueCapacity} />}
+        {page === "league" && <LeagueHub account={account} connection={connection} agents={agents} decks={decks} competitions={competitions} jobs={jobs} refresh={refreshLocalLibrary} openSettings={openSettings} preferredAgentId={preferredLeagueAgentId} capacity={leagueCapacity} />}
         {page === "replays" && <ReplayHub agents={agents} localDecks={decks} agentLibraryReady={agentsLoaded} onRefreshAgents={refreshAgents} settings={experience} onSettingsSaved={acceptExperience} jobs={jobs} activeGames={games} onWatch={openWatch} initialReplayId={route.page === 'replays' ? route.replayId ?? '' : ''} onReplayChange={showReplay} openSettings={openSettings} />}
         {page === "lab" && <PlaybookLab decks={decks} />}
         {page === "insights" && (route.page === 'matchup'
@@ -926,7 +918,7 @@ export default function PlayerApp() {
       window.localStorage.setItem('deepdeck.activeDeckId', id);
       setDeckRevisionKey(key => key + 1);
     }} onConnectLeague={openSettings} onClose={() => setAssistantOpen(false)} onChanged={async (deckId) => { if (deckId || assistant === "deck") setDeckRevisionKey((key) => key + 1); await refreshLocalLibrary(); }} onStarted={openJob} />
-    <SettingsDrawer open={settingsOpen} onClose={closeSettings} account={account} siteAccount={siteAccount} connection={connection} refresh={refresh} />
+    <SettingsDrawer open={settingsOpen} onClose={closeSettings} account={account} connection={connection} refresh={refresh} />
     {watchJob && <LiveMatchViewer key={watchJob.id} initialJob={watchJob} onClose={() => { setWatchJob(null); returnToLab(); void refresh(); }} />}
   </>;
 }

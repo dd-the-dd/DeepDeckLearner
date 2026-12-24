@@ -405,11 +405,10 @@ move card copies between zones or adjust bounded combo, synergy, findability
 and castability relationships in a local draft. The configured model provider
 receives chat and tool results; League credentials are not included in them.
 
-Local deck workspaces live under ignored `.deepdeck/deck-workspaces/`. Settings
-also offers an optional website session under advanced deck synchronization for
-operations that do not yet accept an API key; the password is not saved.
-On Windows, the retained site session is protected with user-bound DPAPI.
-Signing in can optionally create a 90-day agent key. A manually saved key takes
+Local deck workspaces live under ignored `.deepdeck/deck-workspaces/`. Deck
+synchronization and publishing use the League account API key saved in Settings; the
+Learner never asks for an email or password, so accounts opened with Google or GitHub
+work the same way. A manually saved key takes
 precedence over an older environment or `.env` key after restart.
 
 Read-only browser QA: `DEEPDECK_QA_LEAGUE_CONNECTION=1 python scripts/verify_player_app.py`

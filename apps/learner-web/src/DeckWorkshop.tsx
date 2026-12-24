@@ -323,7 +323,7 @@ export default function DeckWorkshop({
   onImported: () => void | Promise<void>;
   openAssistant: () => void;
   revisionKey?: number;
-  /** The account deck sync goes through: the League API key account, else the website session.
+  /** The account deck sync goes through: the owner of the League API key.
    * Sync controls show when it is valid. */
   account: AccountStatus | null;
   openSettings: () => void;

@@ -66,6 +66,8 @@ class Site:
             return httpx.Response(204)
         if path == "runtime-config":
             return httpx.Response(200, json={"data": {"capabilities": self.capabilities}})
+        if path.startswith("me/ai-decks") and self.auth[-1] == "apiKey":
+            return httpx.Response(401, json={"error": {"message": "A DDL session is required"}})
         if path == "me/ai-decks":
             return httpx.Response(200, json={"data": self.ai_pool})
         if path.startswith("me/ai-decks/"):
@@ -402,6 +404,22 @@ def test_prepare_league_activates_owned_selected_decks_but_never_replaces_slots(
     with pytest.raises(league_account.LeagueAccountError, match="places are occupied"):
         deck_sync.prepare_league_decks(tmp_path, [deck["id"]])
     assert site.ai_pool["items"][0]["selected"] is False
+
+
+def test_a_deck_is_published_and_prepared_with_the_api_key_alone(
+    tmp_path: Path, site: Site, monkeypatch
+) -> None:
+    league_account.sign_out(tmp_path)
+    site.auth.clear()
+    monkeypatch.setattr(league_account, "_key_owners", {})
+    monkeypatch.setenv("DEEPDECK_API_KEY", ACCOUNT_KEY)
+    deck = _deck(tmp_path)
+    deck_sync.publish_deck(tmp_path, deck["id"])
+    # The League keeps AI deck places to a website sign-in: they are left as they are.
+    prepared = deck_sync.prepare_league_decks(tmp_path, [deck["id"]])
+    assert prepared["deckVersionIds"] == [VERSION_ID]
+    assert prepared["slotManagementAvailable"] is False
+    assert set(site.auth) == {"apiKey"}
 
 
 def test_production_deployment_does_not_require_a_staging_only_ai_slots_api(

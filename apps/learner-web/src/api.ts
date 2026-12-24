@@ -20,11 +20,6 @@ export type AccountStatus = {
   reason: string;
 };
 
-export type LeagueAccount = AccountStatus & {
-  user?: { id: string; displayName?: string; username?: string; email?: string } | null;
-  agentKeyConfigured?: boolean;
-};
-
 export type LeagueConnection = {
   apiUrl: string;
   siteUrl: string;
@@ -967,23 +962,8 @@ export async function loadAccountStatus(): Promise<AccountStatus> {
   return json<AccountStatus>(await fetch('/api/v1/account/status'));
 }
 
-export async function loadLeagueAccount(): Promise<LeagueAccount> {
-  return json(await fetch('/api/v1/league-account'));
-}
-
 export async function loadLeagueConnection(): Promise<LeagueConnection> {
   return json(await fetch('/api/v1/league-connection'));
-}
-
-export async function signInLeague(identity: string, password: string, createAgentKey: boolean): Promise<LeagueAccount> {
-  return json(await authorizedFetch('/api/v1/league-account/login', {
-    method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ identity, password, createAgentKey }),
-  }));
-}
-
-export async function signOutLeague(): Promise<LeagueAccount> {
-  return json(await authorizedFetch('/api/v1/league-account/logout', { method: 'POST' }));
 }
 
 export async function prepareLeagueDecks(deckVersionIds: string[]): Promise<{ deckVersionIds: string[] }> {
