@@ -9,7 +9,12 @@ from typing import Any
 import pytest
 from deepdeck_agent import Agent
 
+from deepdeck_examples.effect_graph.adversarial import AndOrSearch
+from deepdeck_examples.effect_graph.petri import build_petri_net, initial_marking
 from deepdeck_examples.effect_graph.petri_net import NetTooLarge, PetriNet, Transition
+from deepdeck_examples.effect_graph.search import Step
+from deepdeck_examples.effect_graph.turn_tree import TurnTree
+from deepdeck_examples.effect_graph.win_share import WinShare
 from deepdeck_examples.local_batch import _tree_variant, number_copies, runner_key, seat_variant
 from deepdeck_examples.net_adversary import AdversarialPlannerAgent
 from deepdeck_examples.net_tree import (
@@ -153,3 +158,38 @@ def test_a_net_stops_growing_at_its_most() -> None:
     with pytest.raises(NetTooLarge):
         net.add(Transition("c", "cast"))
     assert len(net.transitions) == 2
+
+
+def small_tree() -> tuple[TurnTree, dict[str, float]]:
+    """My second main phase, with a land and a creature in hand; the land pays for the creature."""
+    swamp = {"name": "Bog", "typeLine": "Basic Land — Swamp", "manaCost": "", "rules": []}
+    bear = {"name": "Bear", "typeLine": "Creature — Bear", "manaCost": "{B}", "power": "2", "toughness": "2", "rules": []}
+    net = build_petri_net([bear] * 10 + [swamp] * 10, [bear] * 10 + [swamp] * 10)
+    tree = TurnTree(WinShare(AndOrSearch(net, "me")), Counter(), [bear, swamp], [bear, swamp])
+    tree.combats, tree.trace = 0, []
+    root = initial_marking(net, active="me", step="main2", life=20)
+    root.update({"hand:me": 2, "hand:me:Bog": 1, "hand:me:Bear": 1})
+    return tree, root
+
+
+DEAL: Any = (Counter(), {"me": ["Bog"] * 5, "opponent": ["Bog"] * 5})
+
+
+@pytest.mark.parametrize("step,empty,plays", [("main2", True, False), ("main1", True, True), ("main2", False, True)])
+def test_passing_is_not_credited_with_the_land_it_leaves_in_hand(step: str, empty: bool, plays: bool) -> None:
+    """After main 1 the second main phase is still to come; with my spell on the stack the step goes on."""
+    tree, root = small_tree()
+    root = {**initial_marking(tree.net, active="me", step=step, life=20), **{p: v for p, v in root.items() if p.startswith("hand:")}}
+    tree.suite(SimpleNamespace(steps=[]), root, DEAL, 1, empty)
+    assert ("play:me:Bog" in [move for side, move, _ in tree.trace if side == "me"]) is plays
+
+
+def test_after_a_land_the_rest_of_the_turn_is_chosen_again(monkeypatch: pytest.MonkeyPatch) -> None:
+    tree, root = small_tree()
+    left: list[dict[str, float]] = []
+    monkeypatch.setattr(tree, "tours", lambda m, *_: (left.append(m), (0.0, 0))[1])
+    land = [Step("play:me:Bog")]
+    cast = next(t.id for t in tree.net.transitions.values() if t.kind == "cast" and t.side == "me" and t.card == "Bear")
+    mana = next(t.id for t in tree.net.transitions.values() if t.kind == "mana" and t.side == "me" and t.card == "Bog")
+    tree.suite(SimpleNamespace(steps=[*land, Step(mana), Step(cast)]), root, DEAL, 1)
+    assert left[0]["bf:me:Bog"] == 1 and left[0]["hand:me:Bear"] == 1

@@ -109,9 +109,9 @@ strict = true
 packages = ["deepdeck_examples", "deepdeck_learner"]
 
 [[tool.mypy.overrides]]
-# Optional training libraries ship version-specific stubs. Keep their internals
-# outside this Python 3.10 application check (NumPy now uses Python 3.12 syntax).
-module = ["torch", "torch.*", "numpy", "numpy.*", "scipy", "scipy.*"]
+# These libraries ship version-specific stubs. Keep their internals
+# outside this Python 3.10 application check (NumPy and rpds use Python 3.12 syntax).
+module = ["torch", "torch.*", "numpy", "numpy.*", "scipy", "scipy.*", "rpds", "rpds.*"]
 follow_imports = "skip"
 follow_imports_for_stubs = true
 

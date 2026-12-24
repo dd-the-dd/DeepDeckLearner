@@ -447,11 +447,15 @@ class TurnTree(_Base):
         if s.actif and s.e.where(m)[0]==q: m=s.fenetre(s.autre(q),m,root); m=s.fenetre(q,m,root)
         return _Base.combat(s,q,m,root,ordre)
     def depart(s,l): return l
-    def suite(s,line: Any,root: Any,tirage: Any,tours: int) -> tuple[float, int]:
-        """Rejoue mon coup depuis la racine, avec les reponses possibles, puis les tours suivants."""
+    def suite(s,line: Any,root: Any,tirage: Any,tours: int,quitte: bool=True) -> tuple[float, int]:
+        """Rejoue mon coup depuis la racine, avec les reponses possibles, puis les tours suivants.
+
+        Only what the move commits to is replayed: after a land the rest of the turn is chosen again, as the agent
+        will; and passing leaves the step (`quitte`: nothing is on the stack), or it would be credited with the plays
+        it gives up."""
         s.root=root; m=dict(root); cartes,ordre=tirage; ordre={k:list(v) for k,v in ordre.items()}
         for p,n in cartes.items(): m[p]=m.get(p,0)+n
-        m=s.pioche(m,ordre); mv=[]
+        m=s.pioche(m,ordre); mv=[]; depart=s.e.where(m); agi=False
         for x in line.steps:
             t=s.net.transitions[x.transition]
             if t.kind in("draw","trigger"): continue                # deja faits, avec la carte tiree
@@ -462,14 +466,18 @@ class TurnTree(_Base):
                     if not s.net.enabled(y,s.net.transitions[z.transition]): bon=False; break
                     y=s.net.fire(y,z.transition)
                 if not bon or not s.net.enabled(y,t): break
-                m=s.pioche(s.sien("me",m,s.annonce("me",m,(*mv,x),root)),ordre); mv=[]; continue
+                m=s.pioche(s.sien("me",m,s.annonce("me",m,(*mv,x),root)),ordre); mv=[]; agi=True; continue
             bon=True
             for z in(*mv,*[x]*max(1,getattr(x,"times",1) or 1)):
                 if not s.net.enabled(m,s.net.transitions[z.transition]): bon=False; break
                 m=s.sien("me",m,s.net.fire(m,z.transition))
             mv=[]
             if not bon: break
+            agi=agi or t.kind in PLAYS or t.kind=="attack"
             if t.kind!="attack": m=s.pioche(s.net.settle(m),ordre)
+            if t.kind=="land": break
+        if quitte and not agi and s.e.where(m)==depart and s.e.result(m,"me") is None:
+            n=s.passe(m); m=m if n is None else n
         return s.tours(m,root,ordre,tours)
     def melange(s,m: Any,tirage: Any) -> tuple[dict[str, float], dict[str, list[str]]]:
         """La position avec les cartes cachees de ce tirage."""
