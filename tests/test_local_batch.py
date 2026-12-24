@@ -977,6 +977,31 @@ async def test_local_decision_pacing_includes_computation_without_imposing_tiny_
     assert recorder.frames[0]["agentDecision"]["status"] == "returned"
 
 
+@pytest.mark.asyncio
+async def test_against_a_person_the_ai_shows_each_step_of_its_own_turn(monkeypatch) -> None:
+    from unittest.mock import AsyncMock
+
+    sleep = AsyncMock()
+    monkeypatch.setattr(local_batch.asyncio, "sleep", sleep)
+    agent = RecordingAgent(Agent(), DecisionRecorder(), table_hold_ms=1_200)
+
+    async def held(active: int, stack: list, deadline: float | None = None) -> float:
+        sleep.reset_mock()
+        raw = {"kind": "priority", "options": [{"id": "pass", "kind": "passPriority"}]}
+        if deadline is not None:
+            raw["deadlineUnixMs"] = int((local_batch.time.time() + deadline) * 1000)
+        players = [{"id": "p1", "life": 20}, {"id": "p2", "life": 20}]
+        game = Game({"players": players, "activePlayer": active, "stack": stack}, "p1")
+        await agent.make_decision(Decision("d", "p1", raw, game))
+        return sleep.await_args.args[0] if sleep.await_args else 0.0
+
+    assert await held(0, [{"id": "spell"}]) == pytest.approx(1.2, abs=0.1)
+    assert await held(0, [{"id": "spell"}]) == 0  # Nothing new to see.
+    assert await held(1, [{"id": "other"}]) == 0  # The person's own turn is never slowed.
+    assert await held(0, []) == pytest.approx(1.2, abs=0.1)
+    assert await held(0, [{"id": "late"}], deadline=0.4) <= 0.2  # The clock comes first.
+
+
 def test_programmatic_statistics_include_local_batch_results(tmp_path: Path) -> None:
     _deck(tmp_path, "tempo-v1", "Tempo")
     agent = create_agent(
