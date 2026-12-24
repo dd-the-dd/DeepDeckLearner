@@ -542,10 +542,13 @@ class NetPlannerAgent(Agent):
         if plan.get("fallback"):
             return await self._fall_back(decision, plan["fallback"], plan["result"])
         finish = decision.first("finishAttackers" if decision.kind == "attackers" else "finishBlockers")
-        for index, (attacker, blocker) in enumerate(plan["todo"]):
-            action = self._declare(decision, attacker, blocker, plan["listed"])
+        taken: dict[str, int] = plan.setdefault("taken", {})  # the attackers blocked so far, by block
+        for index, (attacker, blocker, block) in enumerate(plan["todo"]):
+            action = self._declare(decision, attacker, blocker, plan["listed"], taken, block)
             if action is not None:
                 plan["todo"].pop(index)
+                if action.attacker_id:
+                    taken[action.attacker_id] = block
                 self._explain(decision, action.label or action.id, plan["net"], plan["result"])
                 return decision.choose(action)
         if finish is None:
@@ -556,25 +559,43 @@ class NetPlannerAgent(Agent):
 
     async def _combat_plan(self, decision: Decision) -> dict[str, Any]:
         """The declarations of this combat from the plan's steps before its first pass:
-        `(attacker kind's card, None)` per attacker, `(attacker's card, blocker's card)` per blocker."""
+        `(attacker kind's card, None, 0)` per attacker, `(attacker's card, blocker's card, block)` per
+        blocker (`block_declarations`)."""
         net, result = self._search(decision)
         if result.status != "found":
             return {"fallback": result.status, "result": result}
-        todo: list[tuple[str | None, str | None]] = []
+        todo: list[tuple[str | None, str | None, int]] = []
+        blocks: list[Step] = []
         for step in result.plan:
             t = net.transitions[step.transition]
             if t.kind == "pass":
                 break
             if t.kind == "attack" and t.side == "me":
                 card = self._kind_card(net, "me", t.id.split(":", 2)[2])
-                todo += [(card, None)] * step.times
+                todo += [(card, None, 0)] * step.times
             elif t.kind == "block" and t.side == "me":
-                p, a, _, names = block_parts(t)
-                attacker = self._kind_card(net, p, a)
-                for b in names:
-                    todo += [(attacker, self._kind_card(net, "me", b))] * step.times
+                blocks.append(step)
+        todo += self.block_declarations(net, blocks)
         listed = {face for info in net.kinds.values() if info.get("cardCopy") for face in _names(str(info["card"]))}
         return {"net": net, "result": result, "todo": todo, "listed": listed}
+
+    @classmethod
+    def block_declarations(cls, net: PetriNet, steps: Sequence[Step]) -> list[tuple[str | None, str | None, int]]:
+        """`(attacker's card, blocker's card, block)` per blocker. The number of the block says which blockers
+        share an attacker: two attackers of one name (two tokens) are blocked apart unless the net joins them."""
+        todo: list[tuple[str | None, str | None, int]] = []
+        last: dict[tuple[str, str], int] = {}
+        count = 0
+        for step in steps:
+            t = net.transitions[step.transition]
+            p, a, _, names = block_parts(t)
+            joins = not any(place.startswith("atk:") for place, _ in t.inputs) and (p, a) in last
+            for _ in range(step.times):
+                if not joins:
+                    count += 1
+                    last[p, a] = count
+                todo += [(cls._kind_card(net, p, a), cls._kind_card(net, "me", b), last[p, a]) for b in names]
+        return todo
 
     @staticmethod
     def _kind_card(net: PetriNet, side: str, kind: str) -> str | None:
@@ -585,9 +606,10 @@ class NetPlannerAgent(Agent):
 
     @staticmethod
     def _declare(decision: Decision, attacker: str | None, blocker: str | None,
-                 listed: set[str]) -> Action | None:
+                 listed: set[str], taken: Mapping[str, int] | None = None, block: int = 0) -> Action | None:
         """A legal declaration of this attacker (and blocker): a named card by name, a token or
-        unlisted creature as any creature whose card no list names."""
+        unlisted creature as any creature whose card no list names. `taken`: the attackers blocked
+        already, by block: `block` goes on with its own, or takes one that no other has."""
 
         def fits(name: str | None, wanted: str | None) -> bool:
             if wanted is not None:
@@ -600,7 +622,11 @@ class NetPlannerAgent(Agent):
             players = [a for a in options if any("player" in str(v) for v in (a.raw.get("targets") or {}).values())]
             chosen = players or options
             return chosen[0] if chosen else None
+        begun = block in (taken or {}).values()
         for action in decision.actions_of("declareBlocker"):
+            of = (taken or {}).get(action.attacker_id or "")
+            if of != block if begun else of is not None:
+                continue
             attacking = decision.game.card(action.attacker_id) if action.attacker_id else None
             if fits(getattr(decision.card_for(action), "name", None), blocker) and \
                     fits(getattr(attacking, "name", None), attacker):

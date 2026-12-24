@@ -73,7 +73,7 @@ from deepdeck_agent.decisions import Action
 from deepdeck_agent.protocol import DecisionResolvedRequest
 
 from .effect_graph import netkernel
-from .effect_graph.adversarial import AndOrSearch, block_parts
+from .effect_graph.adversarial import AndOrSearch
 from .effect_graph.comparator import hidden_keys
 from .effect_graph.components import ARBITERS, EVALUATORS
 from .effect_graph.deck_lines import DeckLines, Potential
@@ -925,15 +925,15 @@ class NetValueAgent(Agent):
                       reason: str) -> dict[str, Any]:
         """The combat the planner declares, from the net's attack or block steps."""
         planner = self.planner
-        todo: list[tuple[str | None, str | None]] = []
+        todo: list[tuple[str | None, str | None, int]] = []
+        blocks: list[Step] = []
         for step in steps:
             t = net.transitions[step.transition]
             if t.kind == "attack":
-                todo += [(planner._kind_card(net, "me", t.id.split(":", 2)[2]), None)] * step.times
+                todo += [(planner._kind_card(net, "me", t.id.split(":", 2)[2]), None, 0)] * step.times
             elif t.kind == "block":
-                p, a, _, names = block_parts(t)
-                todo += [(planner._kind_card(net, p, a), planner._kind_card(net, "me", b))
-                         for b in names] * step.times
+                blocks.append(step)
+        todo += planner.block_declarations(net, blocks)
         listed = {face for info in net.kinds.values() if info.get("cardCopy") for face in _names(str(info["card"]))}
         return {"key": key, "model": MODEL, "net": net, "todo": todo, "listed": listed,
                 "result": SearchResult("found", list(steps)), "choice": choice, "reason": reason}
