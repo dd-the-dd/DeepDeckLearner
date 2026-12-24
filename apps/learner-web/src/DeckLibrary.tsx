@@ -79,7 +79,7 @@ export default function DeckLibrary({ league, leagueError, loading = false, conn
   const [layout, setLayout] = useState<Layout>(prefs.layout);
   const [sort, setSort] = useState<SortKey>(prefs.sort);
   const [direction, setDirection] = useState<SortDirection>(prefs.direction);
-  const [folder, setFolder] = useState<string | null>(null);
+  const [openedFolder, setFolder] = useState<string | null>(null);
   const [query, setQuery] = useState('');
   const [filters, setFilters] = useState<RowFilters>(NO_FILTERS);
   const [picked, setPicked] = useState<Set<string>>(new Set());
@@ -102,6 +102,8 @@ export default function DeckLibrary({ league, leagueError, loading = false, conn
   const { rows: sourceRows, folders } = useMemo(() => libraryRows({ league: connected ? league : null, workspaces, downloaded }), [connected, league, workspaces, downloaded]);
   const allRows = useMemo(() => sourceRows.map((row) => (stamped[row.key] ? { ...row, tags: stamped[row.key] } : row)), [sourceRows, stamped]);
   const folderById = useMemo(() => new Map(folders.map((item) => [item.id, item])), [folders]);
+  // A folder that is gone from the listing shows the top level, never an empty page.
+  const folder = openedFolder && folderById.has(openedFolder) ? openedFolder : null;
   const folderName = (row: LibraryRow) => (row.folderId ? folderById.get(row.folderId)?.name ?? '' : 'My decks');
   const searching = Boolean(query.trim());
   // The page mirrors the League library; other downloaded lists appear on request or in a search.

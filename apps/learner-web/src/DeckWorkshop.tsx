@@ -8,6 +8,7 @@ import DeckStudies, {type StudyDraft} from './DeckStudies';
 import { DeckPlaybookPanel } from './DeckPlaybookStatus';
 import DeckKeyCards from './DeckKeyCards';
 import DeckLibrary from './DeckLibrary';
+import { saveLeagueLibrary, savedLeagueLibrary } from './saved-league-library';
 import DeckReader from './DeckReader';
 import DeckCards, { DeckCardPreview, DeckCurve } from './DeckCards';
 import DeckConflict from './DeckConflict';
@@ -348,13 +349,21 @@ export default function DeckWorkshop({
   const [serverError, setServerError] = useState('');
   /** Another player's deck, opened to read. */
   const [reading, setReading] = useState<DeckSummary | null>(null);
-  const [league, setLeague] = useState<LeagueLibrary | null>(null);
+  // The last listing shows at once; the League is read again behind it.
+  const [league, setLeagueState] = useState<LeagueLibrary | null>(savedLeagueLibrary);
+  const setLeague = (value: LeagueLibrary | null) => { saveLeagueLibrary(value); setLeagueState(value); };
   const [leagueError, setLeagueError] = useState('');
 
+  /** The newest read wins: an older one never brings back what was just changed. */
+  const leagueRead = useRef(0);
+
   async function refreshLeague() {
-    if (!account?.valid) { setLeague(null); setLeagueError(''); return; }
-    try { setLeague(await loadDeckLibrary()); setLeagueError(''); }
-    catch (reason) { setLeagueError(reason instanceof Error ? `Your League decks could not be loaded: ${reason.message}` : 'Your League decks could not be loaded.'); }
+    if (!account) return;
+    // Only a refused key empties the list. `valid: null` is a League that did not answer in time.
+    if (account.valid === false) { ++leagueRead.current; setLeague(null); setLeagueError(''); return; }
+    const read = ++leagueRead.current;
+    try { const value = await loadDeckLibrary(); if (read === leagueRead.current) { setLeague(value); setLeagueError(''); } }
+    catch (reason) { if (read === leagueRead.current) setLeagueError(reason instanceof Error ? `Your League decks could not be loaded: ${reason.message}` : 'Your League decks could not be loaded.'); }
   }
 
   async function refreshServer() {
@@ -364,7 +373,7 @@ export default function DeckWorkshop({
     finally { setServerLoading(false); }
   }
 
-  useEffect(() => { if (account?.valid) void refreshServer(); else setServerDecks([]); void refreshLeague(); }, [account?.valid]);
+  useEffect(() => { if (account?.valid) void refreshServer(); else if (account?.valid === false) setServerDecks([]); if (account?.valid !== null || !league) void refreshLeague(); }, [account?.valid]);
 
   async function openServerDeck(workspace: ServerDeckWorkspace) {
     setBusy(workspace.id); setServerError('');
@@ -463,7 +472,7 @@ export default function DeckWorkshop({
     </section>
     <section className="feature-card deck-library-card">
       <header className="feature-heading"><div><span className="section-kicker">Your League decks</span><h2>Decks</h2><p>Your decks as the League files them: tags, folders, rating and key cards. Pull the decks you need to this computer, then teach an agent to pilot them.</p></div><div className="deck-library-actions">{account?.valid && <DeckSyncAll onSynced={async () => { await refresh(); await refreshServer(); await refreshLeague(); }} />}<AsyncActionButton className="primary-action" loading={busy === 'new'} loadingLabel="Creating…" onClick={() => void createNew()}>＋ New deck</AsyncActionButton></div></header>
-      <DeckLibrary league={league} leagueError={leagueError} loading={!leagueError && (account === null || Boolean(account.valid && !league))} connected={Boolean(account?.valid)} workspaces={workspaces} downloaded={library} onOpenLocal={openLocal} onOpenDownloaded={(deck) => { setError(''); setReading(deck); }} onCreate={() => void createNew()} onChanged={async () => { await refresh(); await refreshLeague(); }} />
+      <DeckLibrary league={league} leagueError={leagueError} loading={!leagueError && !league && account?.valid !== false} connected={account?.valid === true || (account?.valid !== false && Boolean(league))} workspaces={workspaces} downloaded={library} onOpenLocal={openLocal} onOpenDownloaded={(deck) => { setError(''); setReading(deck); }} onCreate={() => void createNew()} onChanged={async () => { await refresh(); await refreshLeague(); }} />
     </section>
     <details className="feature-card owned-site-decks deck-workshop-strip"><summary><span className="section-kicker">Your League account</span><strong>My site decks</strong><small>{account?.valid ? `${serverDecks.length} on the site` : 'Not connected'}</small></summary><section>
       <header className="feature-heading"><div><span className="section-kicker">Your League account</span><h2>My site decks</h2><p>Continue a deck you started on the site, with its tags and sideboard.</p></div>{account?.valid ? <button type="button" disabled={serverLoading} onClick={() => void refreshServer()}>{serverLoading ? 'Refreshing…' : 'Refresh'}</button> : <button className="secondary-action" type="button" onClick={openSettings}>Connect my account</button>}</header>
