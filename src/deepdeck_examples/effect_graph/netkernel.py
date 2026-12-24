@@ -24,6 +24,7 @@ import warnings
 from collections.abc import Mapping
 from typing import Any
 
+from .pace import breathe
 from .petri import COLORS, Expr, Least, Lin, PetriNet, Unless
 
 try:  # the compiled kernel is optional
@@ -44,9 +45,11 @@ def available() -> bool:
     return _netkernel is not None
 
 
-def _wanted() -> bool:
+def _wanted(wanted: bool = False) -> bool:
     global _warned
     if not ENABLED:
+        if wanted:
+            return _netkernel is not None  # (asked for by one agent: no warning when it is not built)
         return False
     if _netkernel is None:
         if not _warned:
@@ -136,6 +139,7 @@ def build_net_kernel(net: PetriNet) -> Any:
         "side_pool", "side_col", "maxf", "fired_place", "urgent", "in_dup", "in_twice", "u_list", "u_prio", "always")}
     sides: dict[str, int] = {}
     for t in tobjs:
+        breathe()
         for key, place_key, expr_key, items in (("in0", "in_place", "in_expr", t.inputs),
                                                 ("rd0", "rd_place", "rd_expr", t.reads),
                                                 ("ou0", "ou_place", "ou_expr", t.outputs)):
@@ -208,10 +212,11 @@ KEY: Any = None
 """`search.marking_key` compiled: set by `attach` once the flag is on."""
 
 
-def attach(net: PetriNet) -> Any:
-    """`net.kernel` when the flag is on and the kernel is built (None otherwise)."""
+def attach(net: PetriNet, wanted: bool = False) -> Any:
+    """`net.kernel` when the flag is on (or this net's user wants it: `wanted`) and the kernel is
+    built (None otherwise)."""
     global KEY
-    if not _wanted():
+    if not _wanted(wanted):
         return None
     KEY = _netkernel.marking_key
     current = getattr(net, "kernel", None)

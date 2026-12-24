@@ -1,0 +1,138 @@
+"""Opening hands weighed on the net, for Playbook v5: keep, take a mulligan, and what to put on the bottom.
+
+A hand is worth what the net makes of it: its first turns are played out on several orders of the library
+(`turn_tree`), against an opponent of whom nothing is known, and the positions reached are averaged. A mulligan
+to n cards is worth the mean of random hands of seven whose best-looking n cards are kept (`prepare`, before the game).
+A mulligan is taken only when the hand is worth clearly less (`clearly_worse`): in this evaluation one card fewer costs
+about 0.02, less than the spread of a few playouts, and comparing the bare means threw half of the hands away.
+Nothing here knows what a land or a combo is.
+
+Exact: the cards left and their copies. Estimated: everything else, by sampling. Every hand is read as if I played
+first, the mulligan's hands too, so the comparison is fair but the extra card of the player who draws is left out."""
+
+from __future__ import annotations
+
+import math
+import random
+import statistics
+import time
+from collections import Counter
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
+from itertools import combinations
+from typing import Any
+
+HAND = 7
+SMALLEST = 5
+"""A hand of this size is kept whatever it is worth: smaller ones win too rarely to tell them apart."""
+TURNS = 6
+"""Turns played out, the two players' together: three of mine."""
+PLAYOUTS, LEAST = 24, 4
+DOUBT = 2.0
+"""The standard errors by which a hand must be worse than the mulligan to be given up."""
+SHORTLIST = 3
+"""The ways to choose the bottom that are played out; the others are only read as they stand."""
+
+
+@dataclass(frozen=True)
+class Worth:
+    """An average, and its standard error."""
+
+    mean: float
+    error: float
+    playouts: int
+
+    @classmethod
+    def of(cls, values: Sequence[float]) -> Worth:
+        spread = statistics.stdev(values) if len(values) > 1 else 1.0
+        return cls(statistics.mean(values), spread / math.sqrt(len(values)), len(values))
+
+
+def clearly_worse(hand: Worth, mulligan: Worth) -> bool:
+    return hand.mean + DOUBT * math.hypot(hand.error, mulligan.error) < mulligan.mean
+
+
+class OpeningHands:
+    """The hands of one deck, on the net of that deck alone. `position`: the marking of a first turn with any hand,
+    whose cards are replaced; `tree`: the playouts on that net (`TurnTree`)."""
+
+    def __init__(self, tree: Any, position: Mapping[str, float], deck: Mapping[str, int], *, seed: int = 11) -> None:
+        self.tree = tree
+        self.deck = Counter({name: int(n) for name, n in deck.items() if n > 0})
+        self.after: dict[int, Worth] = {}
+        """By number of cards kept: what a mulligan to it is worth."""
+        self._bare = {p: v for p, v in position.items() if not p.startswith(("hand:me", "lib:me"))}
+        self._seed = seed
+        self._played: tuple[str, ...] | None = None
+        """The hand the tree's tables are for."""
+        self._cards = [name for name, n in sorted(self.deck.items()) for _ in range(n)]
+
+    def marking(self, hand: Sequence[str]) -> dict[str, float]:
+        """The first turn with this hand, every other card of the deck in the library."""
+        held = Counter(hand)
+        left = len(self._cards) - len(hand)
+        out = {**self._bare, "hand:me": float(len(hand)), "lib:me": float(left)}
+        if "libSize:me" in out:
+            out["libSize:me"] = float(left)
+        out.update({f"hand:me:{name}": float(n) for name, n in held.items()})
+        out.update({f"lib:me:{name}": float(n) for name, n in (self.deck - held).items()})
+        return out
+
+    def _play(self, hand: Sequence[str], bottom: Sequence[str], n: int) -> float:
+        """The hand played out on the n-th order of the library (the same for every hand that has these cards)."""
+        order = list((self.deck - Counter(hand) - Counter(bottom)).elements())
+        order.sort()
+        random.Random(1000 * self._seed + n).shuffle(order)
+        root = self._root(hand)
+        return float(self.tree.tours(dict(root), root, {"me": order, "opponent": []}, TURNS)[0])
+
+    def _read(self, hand: Sequence[str]) -> float:
+        """The hand as it stands, nothing played."""
+        root = self._root(hand)
+        return float(self.tree.note(root, root, "me"))
+
+    def _root(self, hand: Sequence[str]) -> dict[str, float]:
+        root = self.marking(hand)
+        if self._played != (key := tuple(sorted(hand))):
+            self.tree.notes.clear()  # (the values are counted from the first turn of one hand)
+            self.tree.coups.clear()
+            self.tree.root, self._played = root, key
+        return root
+
+    def splits(self, cards: Sequence[str], size: int, most: int = SHORTLIST) -> list[tuple[list[str], list[str]]]:
+        """The best-looking ways to keep `size` of these cards: (kept, put on the bottom)."""
+        if size >= len(cards):
+            return [(list(cards), [])]
+        found: dict[tuple[str, ...], tuple[list[str], list[str]]] = {}
+        for out in combinations(range(len(cards)), len(cards) - size):
+            kept = [c for i, c in enumerate(cards) if i not in out]
+            found.setdefault(tuple(sorted(kept)), (kept, [cards[i] for i in out]))
+        ranked = sorted(found.items(), key=lambda item: (-self._read(item[1][0]), item[0]))
+        return [split for _, split in ranked[:most]]
+
+    def weigh(self, cards: Sequence[str], size: int, *, seconds: float, playouts: int = PLAYOUTS,
+              now: Callable[[], float] = time.perf_counter) -> tuple[Worth, list[str]] | None:
+        """(what these cards are worth with `size` of them kept, the cards to put on the bottom); None when the time was too short to say."""
+        until = now() + seconds
+        ways = self.splits(cards, size)
+        got: list[list[float]] = [[] for _ in ways]
+        for n in range(playouts):
+            for (kept, bottom), values in zip(ways, got, strict=True):
+                if now() >= until:
+                    break
+                values.append(self._play(kept, bottom, n))
+        done = [(Worth.of(v), way[1]) for v, way in zip(got, ways, strict=True) if len(v) == len(got[0]) and v]
+        if not done or done[0][0].playouts < min(LEAST, playouts):
+            return None
+        return max(done, key=lambda x: x[0].mean)
+
+    def prepare(self, seconds: float, now: Callable[[], float] = time.perf_counter) -> None:
+        """What a mulligan to each size is worth: random hands, each played out once."""
+        rng = random.Random(self._seed)
+        for size, part in ((HAND - 1, 0.6), (HAND - 2, 0.4)):
+            until, values = now() + part * seconds, list[float]()
+            while now() < until and len(values) < 100:
+                kept, bottom = self.splits(rng.sample(self._cards, HAND), size, 1)[0]
+                values.append(self._play(kept, bottom, len(values)))
+            if len(values) >= LEAST:
+                self.after[size] = Worth.of(values)

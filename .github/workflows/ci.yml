@@ -33,6 +33,10 @@ jobs:
       # the optional net kernel, so its tests compare it with the Python net (off by default)
       - run: python -m pip install -e ".[netkernel]" && python scripts/build_netkernel.py
       - run: pytest
+      # the proof search's other block order (off by default): the search's own tests under it
+      - run: pytest tests/test_net_adversary.py tests/test_effect_graph_block_order.py
+        env:
+          DEEPDECK_BLOCK_ORDER: best-first
 
   frontend:
     runs-on: ubuntu-latest

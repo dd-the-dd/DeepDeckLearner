@@ -68,9 +68,24 @@ def enable_cast_equity(agent: Agent, enabled: bool) -> Agent:
 def enable_net_planner(agent: Agent, enabled: bool | str) -> Agent:
     """The "Playbook v3" variant (True or "v3"): a search in the card effect net picks the action,
     the agent as its fallback (`net_planner.py`); "v3.1": the same against an opponent who answers
-    (`net_adversary.py`)."""
+    (`net_adversary.py`); "v3.2": the line with the best expected win share (`net_value.py`);
+    "v4": the same search, its lines valued by who wins first; "v5-<known|discover>-<seconds>s": v3.2's
+    moves followed over the next turns (`net_tree.py`)."""
     if not enabled:
         return agent
+    if enabled == "v3.2":
+        from .net_value import NetValueAgent
+
+        return NetValueAgent(agent)
+    if enabled == "v4":
+        from .net_value import FirstToWinAgent
+
+        return FirstToWinAgent(agent)
+    if isinstance(enabled, str) and enabled.startswith("v5-"):
+        from .net_tree import TurnTreeAgent
+
+        _, knows, seconds = enabled.split("-")
+        return TurnTreeAgent(agent, seconds=float(seconds.rstrip("s")), knows=knows)
     if enabled == "v3.1":
         from .net_adversary import AdversarialPlannerAgent
 
@@ -89,7 +104,7 @@ def load_programmatic_agent(
 ) -> tuple[Agent, dict[str, Any]]:
     """`shared_playbooks`: see `attach_playbook` (None: the policy decides). `cast_equity`:
     see `enable_cast_equity` (off by default: the plain pilot and the Playbook variant).
-    `net_planner`: see `enable_net_planner` (Playbook v3 and v3.1)."""
+    `net_planner`: see `enable_net_planner` (Playbook v3, v3.1 and v3.2)."""
     if policy_path.is_dir():
         policy_path = policy_path / "agent.json"
     policy = json.loads(policy_path.read_text(encoding="utf-8"))

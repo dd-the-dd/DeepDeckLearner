@@ -45,6 +45,7 @@ from .configuration import (
     programmatic_config,
     random_config,
 )
+from .deadlines import pass_deadlines
 from .forge_reference import ForgeReferenceProfile, build_forge_reference_agent
 from .oracle_checkpoint_agent import OracleCheckpointAgent, is_oracle_checkpoint
 from .programmatic import load_programmatic_agent
@@ -280,17 +281,17 @@ def _league_playbooks(spec_path: Path | None, ensure: Any = None) -> tuple[list[
     return folders or None, variant != "v1"
 
 
-LEAGUE_PLAYBOOK_VARIANTS = frozenset({"v1", "v2", "v3", "v3.1"})
+LEAGUE_PLAYBOOK_VARIANTS = frozenset({"v1", "v2", "v3", "v3.1", "v3.2", "v4"})
 """The Playbook variants a League worker runs (the Learner's `play_settings.playbook_variant`)."""
 
 
 def _league_net_planner(spec_path: Path | None) -> bool | str:
-    """Playbook v3 and v3.1 wrap the pilot in a search of the card effect net
+    """Playbook v3, v3.1 and v3.2 wrap the pilot in a search of the card effect net
     (`programmatic.enable_net_planner`); the other variants do not."""
     if spec_path is None:
         return False
     variant = json.loads(spec_path.read_text(encoding="utf-8")).get("variant")
-    return variant if variant in {"v3", "v3.1"} else False
+    return variant if variant in {"v3", "v3.1", "v3.2", "v4"} else False
 
 
 def _agent_and_config(arguments: argparse.Namespace) -> tuple[Agent, AgentConfig]:
@@ -512,7 +513,8 @@ async def run(arguments: argparse.Namespace) -> None:
             platform_url=league_platform_url(), agent_url=league_agent_url()
         )
     )
-    runner = AgentRunner(agent=agent, config=config, target=target, speed=arguments.speed)
+    runner = pass_deadlines(
+        AgentRunner(agent=agent, config=config, target=target, speed=arguments.speed), agent)
     logging.getLogger(__name__).info(
         "connecting %s to %s as %s",
         config.name,

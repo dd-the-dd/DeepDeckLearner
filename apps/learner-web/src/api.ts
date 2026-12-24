@@ -1,3 +1,4 @@
+import type { PlaybookChoice } from './playbook-variant';
 import { assistantEvent, type AssistantReply } from './assistant-stream';
 import { LiveSocket, livePoll } from './live-socket';
 import type { MatchupGraph, MatchupReport } from './matchup-report';
@@ -86,7 +87,7 @@ export type Job = {
     replayId?: string | null;
     recordingStatus?: 'complete' | 'completed' | 'gameOver' | 'error' | 'timeout' | 'interrupted';
     agents?: string[];
-    seats?: Array<{agentId: string; name?: string; playbook?: boolean | 'v2' | 'v3.1'}>;
+    seats?: Array<{agentId: string; name?: string; playbook?: PlaybookChoice}>;
     competitionId?: string | null;
     competitionMatchId?: string | null;
     /** Playbook seats: the worker prepares each deck's shared playbook before the first game. */
@@ -263,7 +264,7 @@ export type LeagueLease = {mode:'continuous'} | {mode:'matches';matches:number} 
 export type LeagueQueueEntry = {
   id:string;agentId:string;name:string;format:string;competitionVersionId:string;deckVersionIds:string[];lease:LeagueLease;
   /** The pilot's Playbook variant (true: Playbook, 'v2': Playbook v2, 'v3.1': Playbook v3.1); absent for the plain pilot. */
-  playbook?:boolean|'v2'|'v3.1';
+  playbook?:PlaybookChoice;
   completedMatches:number;elapsedSeconds:number;state:'queued'|'playing'|'blocked'|'done';error:string|null;
   turn:{dispatchId:string;sequence:number;jobId:string|null;createdAt:string}|null;
 };
@@ -714,7 +715,7 @@ export async function loadJobs(view: 'all' | 'player' = 'all'): Promise<Job[]> {
 }
 
 export type LocalCompetitionKind = 'single' | 'double' | 'round_robin' | 'round_robin_cut' | 'swiss' | 'swiss_cut' | 'loss_limit' | 'groups_cut' | 'random_season' | 'random_season_cut';
-export type CompetitionEntrant = { id: string; name: string; seed: number; agent_id: string; deck_id: string; player_id?: string; agentName?: string; pilotName?: string; kind?: 'human' | 'agent'; playbook?: boolean | 'v2' | 'v3.1';
+export type CompetitionEntrant = { id: string; name: string; seed: number; agent_id: string; deck_id: string; player_id?: string; agentName?: string; pilotName?: string; kind?: 'human' | 'agent'; playbook?: PlaybookChoice;
   /** Drawn once from the tournament seed when the competition started. */
   randomAgent?: boolean; randomDeck?: boolean; deckName?: string;
   /** Removed by the organizer: ranks last, and every match left goes to the opponent. */

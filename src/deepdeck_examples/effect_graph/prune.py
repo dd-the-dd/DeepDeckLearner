@@ -30,6 +30,7 @@ import copy
 from collections import defaultdict
 from collections.abc import Iterable, Mapping
 
+from .pace import breathe
 from .petri import PetriNet, Transition
 
 
@@ -70,6 +71,7 @@ def closure(net: PetriNet, marked: Iterable[str]) -> tuple[set[str], set[str]]:
     waiting: dict[str, list[str]] = defaultdict(list)
     ready: list[str] = []
     for tid, t in net.transitions.items():
+        breathe()
         needs = _needs(t)
         missing[tid] = len(needs)
         for place in needs:
@@ -132,20 +134,29 @@ class Pruned:
     """A net pruned for some positions: the pruned net, the full net's transition count it was
     pruned from, and the closed set of places it may reach."""
 
-    def __init__(self, base: PetriNet, markings: Iterable[Mapping[str, float]]) -> None:
+    def __init__(self, base: PetriNet, markings: Iterable[Mapping[str, float]], *, strangers: bool = False) -> None:
         self.base = base
         self.size = len(base.transitions)
         live, self.reached = closure(base, seeds(base, markings))
         self.net = pruned(base, live)
         self.dropped = self.size - len(live)
+        self._felt: set[str] | None = None
+        """With `strangers`: every place some move of the full net needs or moves tokens from. A place
+        outside it (a card the net does not know, in play) enables nothing, so `covers` allows it."""
+        if strangers:
+            self._felt = {place for t in base.transitions.values() for place in _needs(t)}
+            self._felt |= {source for t in base.transitions.values() for source, _ in t.transfers}
 
     def covers(self, marking: Mapping[str, float]) -> bool:
         """The full net has not grown and every seed of `marking` is inside the closed place set:
         nothing outside the pruned net can fire from it."""
-        return len(self.base.transitions) == self.size and seeds(self.base, [marking]) <= self.reached
+        if len(self.base.transitions) != self.size:
+            return False
+        outside = seeds(self.base, [marking]) - self.reached
+        return not outside or self._felt is not None and self._felt.isdisjoint(outside)
 
 
-def prune(net: PetriNet, markings: Iterable[Mapping[str, float]]) -> Pruned:
+def prune(net: PetriNet, markings: Iterable[Mapping[str, float]], *, strangers: bool = False) -> Pruned:
     """The net with the transitions none of `markings` (one search root, or every snapshot of a
     game for the decoder) can ever fire dropped."""
-    return Pruned(net, markings)
+    return Pruned(net, markings, strangers=strangers)

@@ -14,8 +14,8 @@ const specialists = agents.filter(a => a.id !== 'p');
 
 test('one list: format order, library order inside a format, variants after their pilot', () => {
   expect(agentChoices(specialists, { format: ['commander', 'legacy'] }).map(c => c.value)).toEqual([
-    'k', 'k::playbook', 'k::playbook-v2', 'k::playbook-v3.1', 'a', 'a::playbook', 'a::playbook-v2', 'a::playbook-v3.1',
-    'g', 'g::playbook', 'g::playbook-v2', 'g::playbook-v3.1',
+    'k', 'k::playbook', 'k::playbook-v2', 'k::playbook-v3.1', 'k::playbook-v3.2', 'k::playbook-v5-known-10s', 'k::playbook-v5-discover-10s', 'a', 'a::playbook', 'a::playbook-v2', 'a::playbook-v3.1', 'a::playbook-v3.2', 'a::playbook-v5-known-10s', 'a::playbook-v5-discover-10s',
+    'g', 'g::playbook', 'g::playbook-v2', 'g::playbook-v3.1', 'g::playbook-v3.2', 'g::playbook-v5-known-10s', 'g::playbook-v5-discover-10s',
   ]);
   expect(agentChoices(specialists, { format: 'legacy', variants: false }).map(c => c.label)).toEqual(['Tempo · r2', 'Gone · r1 · unavailable']);
 });
@@ -45,7 +45,7 @@ test('the same library gives every context the same agents; contexts only disabl
 
 test('the shared list offers Playbook v3.1 on every general pilot, for any deck it masters', () => {
   const legacy = agentChoices(agents, { format: 'legacy' });
-  expect(legacy.map(c => c.value)).toEqual(['p', 'p::playbook', 'p::playbook-v2', 'p::playbook-v3.1']);
+  expect(legacy.map(c => c.value)).toEqual(['p', 'p::playbook', 'p::playbook-v2', 'p::playbook-v3.1', 'p::playbook-v3.2', 'p::playbook-v5-known-10s', 'p::playbook-v5-discover-10s']);
   expect(legacy.find(c => c.playbook === 'v3.1')).toMatchObject({ agent: agents[2], disabled: false, label: 'Legacy pilot · Playbook v3.1 · r3' });
   expect(agentChoices(agents, { format: 'legacy', masters: 'd' }).some(c => c.value === 'p::playbook-v3.1')).toBe(true);
 });

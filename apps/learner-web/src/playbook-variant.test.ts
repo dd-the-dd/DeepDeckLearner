@@ -34,3 +34,9 @@ test('status and progress labels', () => {
   expect(playbookProgressLabel(job({ state: 'fallback', note: 'Playing without a playbook for Lands.' }))).toBe('Playing without a playbook for Lands.');
   expect(playbookProgressLabel({ details: null } as Job)).toBe('');
 });
+
+test('a Playbook v5 option keeps what it knows and its time', () => {
+  for (const playbook of ['v5-known-0.4s', 'v5-discover-20s'] as const) {
+    expect(parseAgentOption(agentOptionValue(pilot.id, playbook))).toEqual({ agentId: pilot.id, playbook });
+  }
+});

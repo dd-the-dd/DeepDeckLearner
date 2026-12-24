@@ -226,14 +226,15 @@ DISCARD_GAIN_CAP = 600.0
 
 
 def _chosen_instance_ids(value: object) -> list[str]:
-    """Instance ids in a chosen-object value: "id", {"instanceId"} or {"card": {"instanceId"}}."""
+    """Instance ids in a chosen-object value: "id", {"instanceId"}, or that under "card" or
+    "permanent"."""
     items = value if isinstance(value, list) else [value]
     found: list[str] = []
     for item in items:
         if isinstance(item, str):
             found.append(item)
         elif isinstance(item, Mapping):
-            inner = item.get("card", item)
+            inner = item.get("card", item.get("permanent", item))
             if isinstance(inner, Mapping) and isinstance(inner.get("instanceId"), str):
                 found.append(str(inner["instanceId"]))
     return found
@@ -245,6 +246,17 @@ def activation_discards(decision: Decision, action: Action) -> list[Card]:
     A `discardCard` cost naming a chosen object (`activationCostCard0`) is
     paid with the cards the action's decisions bind to that id.
     """
+    return _cost_cards(decision, action, "discardCard", "card")
+
+
+def sacrificed_as_cost(decision: Decision, action: Action) -> list[Card]:
+    """Permanents an activation or a cast sacrifices as its cost, read from the source's IR (a
+    `sacrificePermanent` cost naming a chosen object; a source that sacrifices itself names none)."""
+    return _cost_cards(decision, action, "sacrificePermanent", "permanent")
+
+
+def _cost_cards(decision: Decision, action: Action, kind: str, paid: str) -> list[Card]:
+    """The cards the action's decisions bind to its source's costs of `kind` (its `paid` object)."""
     source = decision.card_for(action)
     choices = action.raw.get("decisions")
     if source is None or not isinstance(choices, dict):
@@ -256,10 +268,12 @@ def activation_discards(decision: Decision, action: Action) -> list[Card]:
         rules = [rule] if isinstance(rule, Mapping) else []
     cards: list[Card] = []
     for rule in rules:
-        for cost in rule.get("costs") or []:
-            if not isinstance(cost, Mapping) or cost.get("kind") != "discardCard":
+        declaration = rule.get("declaration")
+        additional = declaration.get("additionalCosts") if isinstance(declaration, Mapping) else None
+        for cost in [*(rule.get("costs") or []), *(additional or [])]:
+            if not isinstance(cost, Mapping) or cost.get("kind") != kind:
                 continue
-            chosen = cost.get("card")
+            chosen = cost.get(paid)
             if not isinstance(chosen, Mapping) or chosen.get("kind") != "chosenObject":
                 continue
             for instance_id in _chosen_instance_ids(choices.get(str(chosen.get("id")))):
@@ -643,6 +657,43 @@ class ForgeReferenceAgent(Agent):
             raise LookupError(f"selected action {selected.action_id!r} is not legal")
         return action
 
+    def _apply_paid_cards(
+        self, decision: Decision, score: ActionScore, valuer: ZoneValuer | None
+    ) -> ActionScore:
+        """Price the cards an action pays as its cost: those it discards, those it sacrifices."""
+        return self._apply_sacrifice_cost(
+            decision, self._apply_discard_cost(decision, score, valuer), valuer
+        )
+
+    def _apply_sacrifice_cost(
+        self, decision: Decision, score: ActionScore, valuer: ZoneValuer | None
+    ) -> ActionScore:
+        """Price the permanents an action sacrifices as its cost, as `_apply_discard_cost` does a
+        discard: by what our plan loses without them (`ZoneValuer.sacrifice_cost`), so two offers
+        that differ only in the sacrifice are told apart. A cast has no floor to pay: what it does
+        is scored with it."""
+        action = _action_by_id(decision, score.action_id)
+        if valuer is None or action is None or action.kind not in {"activateAbility", "castSpell"}:
+            return score
+        paid = sacrificed_as_cost(decision, action)
+        if not paid:
+            return score
+        cost = sum(valuer.sacrifice_cost(card) for card in paid)
+        if cost > 0:
+            floor = DISCARD_FLOOR if action.kind == "activateAbility" else 0.0
+            raw = -(floor + EQUITY_POINTS * cost)
+            reason = "The sacrifice costs what our plan loses without the permanent."
+        else:
+            raw = min(DISCARD_GAIN_CAP, EQUITY_POINTS * -cost)
+            reason = "The sacrifice puts a card where it is worth more (graveyard)."
+        addition = ScoreContribution("resource_preservation", raw, 1.0, reason)
+        return ActionScore(
+            score.action_id,
+            score.total + addition.score,
+            (*score.contributions, addition),
+            score.tags,
+        )
+
     def _apply_discard_cost(
         self, decision: Decision, score: ActionScore, valuer: ZoneValuer | None
     ) -> ActionScore:
@@ -699,7 +750,7 @@ class ForgeReferenceAgent(Agent):
 
         scores = [
             with_casts(
-                self._apply_discard_cost(
+                self._apply_paid_cards(
                     decision,
                     self._apply_preferences(decision, graph.score_priority(decision, action)),
                     valuer,
@@ -725,7 +776,7 @@ class ForgeReferenceAgent(Agent):
             reference_graph = WeightedDecisionGraph(self._base_policy_for(decision))
             reference = reference_graph.choose(decision, [
                 with_casts(
-                    self._apply_discard_cost(
+                    self._apply_paid_cards(
                         decision,
                         self._apply_preferences(
                             decision, reference_graph.score_priority(decision, action)

@@ -717,7 +717,8 @@ v1 says which resources a card touches. v2 makes the graph *executable*: a marki
 place) can be read from a live decision, transitions fire, and a relaxed reachability over the
 net estimates how far `Victory(me)` is. It is the base of Playbook v3 and the heuristic of the
 planned A* (later AO\*/expectimax) over cloned Engine states. Code:
-`src/deepdeck_examples/effect_graph/petri.py` (the net, its semantics, the marking) and
+`src/deepdeck_examples/effect_graph/petri.py` (the net, its semantics, the marking; it re-exports the
+`petri_*.py` modules, one per rule family, listed in its docstring) and
 `relaxed.py` (h). The net is read from the v1 graph (`build_effect_graph`, `walker.py`): no IR
 reading is forked, except three fields v1 does not keep (activation costs such as tap and
 sacrifice itself, mana colours, the statics' modifiers). No card is named in the code.
@@ -1015,7 +1016,9 @@ the opponent's min nodes (AO\*), and the unclassified shapes these positions use
 
 ## Playbook v3.1: AND-OR search against the opponent's answers
 
-Code: `src/deepdeck_examples/effect_graph/adversarial.py` (the search) and
+Code: `src/deepdeck_examples/effect_graph/adversarial.py` (the search's front door: its docstring
+maps the modules behind it, from `mover.py` and `proof_tree.py` up to `proof_search.py` and
+`expectimax.py`) and
 `src/deepdeck_examples/net_adversary.py` (the agent, on top of Playbook v3). Seat variant
 `playbook: "v3.1"` ("Playbook v3.1"; `playbook-v3.1` in local batches; `main-pilot-v31` in
 `scripts/science_bench.py`).
@@ -1327,17 +1330,40 @@ biases. On replayed states, the vetoes dropped from 27 to 1 in 42 decisions.
 
 ### Compiled search (optional)
 
-`python scripts/build_mypyc.py` compiles `relaxed.py`, `search.py` and `adversarial.py` with
-mypyc, in place. It needs the dev extra (mypy) and a C compiler (MSVC Build Tools on Windows).
+`python scripts/build_mypyc.py` compiles `relaxed.py`, `search.py` and the adversarial search's
+modules (`adversarial.py` and those it re-exports, the script's `MODULES`) with mypyc, in place. It needs the dev extra (mypy) and a C compiler (MSVC Build Tools on Windows).
 Python then loads the compiled modules instead of the sources; `--clean` removes them. Without
 them, everything runs as plain Python, as in CI. The package warns when a compiled module is
 older than its source: rebuild after editing one.
 
 On the bench positions' nets, offline, the results are the same: the same h on the recorded
 markings, and the same tree at a fixed node budget. In CPU time, a relaxed evaluation runs
-×1.8–2.0 faster and the proof search ×1.35–1.65. `petri.py` stays in Python. Its net builder
+×1.8–2.0 faster and the proof search ×1.35–1.65. `petri.py` and its `petri_*.py` modules stay in Python. The net builder
 picks an arc and then drops it by identity (`arc is not own`), and mypyc copies small tuples,
 so that test would fail.
+
+### Search components (`effect_graph/components.py`)
+
+Each moving part of the v3.1 search is a named `typing.Protocol`, with a registry from a name to
+a factory. The defaults reproduce today's wiring exactly; `tests/test_search_golden.py` pins
+today's verdicts, node counts, lines and values on small positions so a refactor cannot drift.
+
+| Part | Computes (units) | Default | Today's code | Heuristic it uses |
+|---|---|---|---|---|
+| `Heuristic` | h of one side (actions to its `Victory`, passes included; `inf` out of reach), the relaxed plan, the plan's landmarks | `relaxed` (`py-relaxed`, `kernel-relaxed` pin one implementation) | `relaxed.Relaxation`, one per side, read through `AndOrSearch.h` / `landmarks_at` | itself: the delete relaxation with firing budgets, in Python or the compiled kernel (`DEEPDECK_NET_KERNEL`) |
+| `Search` | a verdict (`proven`, `disproven`, `unproven`, `budget`) and the proof tree, for a node and time budget | `pn-andor` | `adversarial.AndOrSearch.prove` | my h (proof numbers, landmarks that filter replies, K of a loop step without pumps); their h (their plan, `threatened`) |
+| `Evaluator` | the expectimax's leaf, P(win) in [0, 1] | `race-v1` | `adversarial.Expectimax.win_probability` | both h as clocks (h / passes per round, never faster than the board's damage), `equity.race_equity`, plus `card_value` × cards up |
+| `MovePolicy` | the Engine action when nothing is proven | `playbook-v2` | `ForgeReferenceAgent` with `CastScorer` | no net h: `CastScorer` uses `equity.race_equity` on `ZoneValuer`'s own clocks |
+| `Arbiter` | whose move is played: proof, policy or expectimax | `veto-margin` (0.05) | `AdversarialPlannerAgent._overrides` / `_hidden_risk` | none: it compares the evaluator's P(win) |
+
+The expectimax that serves the evaluator also reads my h: it orders my moves by it, prunes a
+move after which it is infinite, and ranks the opponent's hidden-hand answers by it.
+
+A second `Evaluator`, `win-share-v1` (`effect_graph/win_share.py`, not a default), uses no h: it
+plays my attack against their best block and their swing back on the net, and reads each side's
+share of the win (damage ÷ life, capped at 1; the opponent's share negative). Playbook v3.2
+(`net_value.py`, seat variant `playbook: "v3.2"`) plays the line with the best expected value
+of it over the opponent's scenarios: see [net-value-agent.md](net-value-agent.md).
 
 ## Hypothesis verifier (`effect_graph/hypothesis_verifier.py`)
 

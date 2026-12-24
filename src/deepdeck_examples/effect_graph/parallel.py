@@ -125,7 +125,9 @@ def _encode(root: Node) -> tuple[list[tuple[Any, ...]], list[tuple[int, Any, int
         rows.append((dict(node.marking), node.mine, node.blocks_ok, node.after, node.pn, node.dn, node.evaluated,
                      node.h_me, node.terminal, node.outcomes is not None,
                      children if node.children is not None and node.terminal is None else None,
-                     node.some_blocks, node.imported, node.source))
+                     node.some_blocks, node.imported, node.source,
+                     [(tuple((s.transition, s.times) for s in steps), tuple((s.transition, s.times) for s in passes))
+                      for steps, passes in node.covered or []], node.covered_count))
     return rows, imports
 
 
@@ -133,8 +135,12 @@ def _decoded(rows: list[tuple[Any, ...]]) -> Node:
     nodes = [Node(marking, mine, blocks_ok=blocks_ok, after=after, pn=pn, dn=dn, evaluated=evaluated, h_me=h_me,
                   terminal=terminal, some_blocks=some_blocks, imported=imported, source=source)
              for marking, mine, blocks_ok, after, pn, dn, evaluated, h_me, terminal, _, _, some_blocks, imported,
-             source in rows]
+             source, _, _ in rows]
     for node, row in zip(nodes, rows, strict=True):
+        if row[14]:
+            node.covered = [(tuple(Step(t, n) for t, n in steps), tuple(Step(t, n) for t, n in passes))
+                            for steps, passes in row[14]]
+        node.covered_count = row[15]
         children = row[10]
         if children is not None:
             node.children = [(tuple(Step(t, n) for t, n in steps), nodes[i]) for steps, i in children]
@@ -198,6 +204,9 @@ def _worker(conn: Connection, stop: Any, kernel: bool, table: tuple[str, int, in
         search.loop_k_max = int(job.get("loop_k_max", search.loop_k_max))
         loops = job.get("loop_budget")
         search.loop_budget = loops if isinstance(loops, LoopBudget) else None
+        # the block answers as the parent's search has them (a block's value stays the marking's
+        # own: an evaluator is not sent)
+        search.block_order = str(job.get("block_order", search.block_order))
         now = time.time()
         # the wait since the parent sent the job (a net loading, a late search before it) is
         # spent: the search gets what is left until the job's deadline
@@ -333,7 +342,8 @@ class ParallelProver:
                    "shuffle": k if self.mode == "portfolio" and k > 0 else None, "generation": generation,
                    "memory_mb": self.memory_mb or default_memory_mb(self.workers),
                    "accelerate": search.accelerate, "loop_k_max": search.loop_k_max,
-                   "loop_budget": search.loop_budget}  # a frozen dataclass: pickled whole
+                   "loop_budget": search.loop_budget,  # a frozen dataclass: pickled whole
+                   "block_order": search.block_order}
             conn.send(("prove", job))
         replies: dict[int, dict[str, Any]] = {}
         gone: set[int] = set()

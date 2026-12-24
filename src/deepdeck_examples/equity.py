@@ -32,7 +32,15 @@ from typing import Any
 from deepdeck_agent import Card, Game
 
 from .rule_language import zone_bonus
-from .strategic_graph import PolicyPattern, card_tags, card_text, mana_value
+from .strategic_graph import (
+    PolicyPattern,
+    available_colors,
+    card_mana_cost,
+    card_tags,
+    card_text,
+    mana_value,
+    produced_colors,
+)
 
 RACE_SCALE = 4.0
 """Turns of margin that make a race about 76% decided; boards are static here, so keep it wide."""
@@ -308,15 +316,46 @@ class ZoneValuer:
         """Equity lost by discarding (negative when the graveyard is the better zone)."""
         return self.in_hand(card) - self.in_graveyard(card)
 
+    def sacrifice_cost(self, card: Card) -> float:
+        """Equity lost by sacrificing a permanent of ours: what our plan loses without it, its
+        attacks and its mana, less what the card is worth in the graveyard (a token goes nowhere)."""
+        value = 0.0
+        if card.is_type("Creature"):
+            slower = self.our_damage - max(0, card.power)
+            value += self.base - self._equity(slower, self.their_damage, self.opponent_life)
+        if _makes_mana(card):
+            value += self._mana_lost(card)
+        if value <= 0:  # nothing the race sees: the least a card of its cost is worth
+            value = 0.01 + 0.004 * mana_value(card)
+        token = bool(card.raw.get("isToken")) or "token" in str(card.definition.get("typeLine", "")).casefold()
+        return value - (0.0 if token else self.in_graveyard(card))
+
+    def _mana_lost(self, card: Card) -> float:
+        """What a mana source in play is worth: a source more to a board without it, and the cards in
+        hand that need a color no other source of ours makes."""
+        others = [c for c in self.game.me.battlefield if c.id != card.id and _makes_mana(c)]
+        held = sum(c.is_type("Land") for c in self.game.me.hand)
+        left = frozenset().union(*map(_colors_made, others)) if others else frozenset()
+        gone = _colors_made(card) - left
+        stranded = [
+            c for c in self.game.me.hand
+            if not c.is_type("Land") and gone & set(re.findall(r"[WUBRG]", card_mana_cost(c).upper()))
+        ]
+        return self._source_value(len(others) + held) + sum(self._in_hand(c) for c in stranded)
+
     # -- helpers ------------------------------------------------------------
 
     def _land_value(self) -> float:
+        return self._source_value(self.lands)
+
+    def _source_value(self, sources: int) -> float:
+        """What one more mana source is worth beside `sources` of them."""
         spells = [c for c in self.game.me.hand if not c.is_type("Land")]
         needed = max((min(4, mana_value(c)) for c in spells), default=3)
-        short = needed - self.lands
+        short = needed - sources
         if short > 0:
             return 0.06 + 0.02 * short
-        return 0.03 if self.lands < 5 else 0.005
+        return 0.03 if sources < 5 else 0.005
 
     def _reanimation_value(self, delay: float) -> float:
         targets = [
@@ -349,6 +388,17 @@ class ZoneValuer:
         return self.plan.top_reveal and any(
             all(p in _text(c) for p in TOP_REVEAL) for c in self.game.me.battlefield
         )
+
+
+def _colors_made(card: Card) -> frozenset[str]:
+    return available_colors(card) | produced_colors(card)
+
+
+def _makes_mana(card: Card) -> bool:
+    """A land, or a permanent whose rules add mana (colorless too)."""
+    return card.is_type("Land") or bool(produced_colors(card)) or any(
+        str(node.get("kind", "")).casefold() == "addmana" for node in _ir_nodes(card.rules)
+    )
 
 
 def _ir_nodes(value: Any) -> Iterable[Mapping[str, Any]]:

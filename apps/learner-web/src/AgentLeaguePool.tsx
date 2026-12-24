@@ -3,7 +3,7 @@ import AgentPicker from './AgentPicker';
 import DeckPicker from './DeckPicker';
 import {defaultAgentChoice,mastersDeck} from './agent-choices';
 import {deckIssues,isLocalDraft,issueText,type DeckIssue} from './deck-readiness';
-import {formatAgents,type PlaybookChoice} from './playbook-variant';
+import {formatAgents,isTree,type PlaybookChoice} from './playbook-variant';
 import LeagueCapacityHelp from './LeagueCapacityHelp';
 import {
   ApiError,appendLeagueQueueEntry,controlLeagueQueue,loadLeagueQueue,prepareLeagueDecks,
@@ -205,7 +205,7 @@ export default function AgentLeaguePool({account,connection,agents,decks=[],comp
       <div className="agent-pool-row agent-pool-columns" role="row"><span role="columnheader">Deck</span><span role="columnheader">Agent</span><span role="columnheader">League</span><span role="columnheader">Status</span><span role="columnheader" className="sr-only">Actions</span></div>
       <div className="agent-pool-row agent-pool-add" role="row">
         <span role="cell"><DeckPicker variant="compact" label="" ariaLabel="Deck" placeholder="+ Choose a deck" decks={leagueDecks} value={deckId} issues={issuesOf} onChange={chooseDeck}/></span>
-        <span role="cell"><AgentPicker label="" ariaLabel="Agent" placeholder={deck?'Choose its pilot':'Choose a deck first'} disabled={locked||!account?.valid||!deck} agents={agents} masters={deckId||undefined} agentId={agentId} playbook={playbook} disabledReason={poolNote} onChange={choice=>chooseAgent(choice.agentId,choice.playbook)}/></span>
+        <span role="cell"><AgentPicker label="" ariaLabel="Agent" placeholder={deck?'Choose its pilot':'Choose a deck first'} disabled={locked||!account?.valid||!deck} agents={agents} masters={deckId||undefined} agentId={agentId} playbook={playbook} disabledReason={(agent,variant)=>isTree(variant)?'local tables only':poolNote(agent)} onChange={choice=>chooseAgent(choice.agentId,choice.playbook)}/></span>
         <label role="cell"><span className="sr-only">League</span><select aria-label="League" disabled={locked||!account?.valid||!agent} value={leagueId} onChange={event=>chooseLeague(event.target.value)}><option value="">Choose a League</option>{eligible.map(item=><option key={item.versionId} value={item.versionId}>{item.name} · {item.timeControl}</option>)}</select></label>
         <span role="cell" className="agent-pool-add-status">{busy?progress||'Saving…':reconcile?'Refresh to reconcile':localDrafts.length?'Publishes the deck, then adds':'Adds automatically'}</span><span role="cell"/>
       </div>

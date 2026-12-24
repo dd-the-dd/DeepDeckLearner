@@ -266,7 +266,7 @@ def test_carry_tree_alone_falls_back_on_a_budget_and_resumes_the_next_search() -
 
 
 def test_a_full_evaluation_cache_starts_over_without_losing_the_new_entry(monkeypatch: Any) -> None:
-    monkeypatch.setattr("deepdeck_examples.effect_graph.adversarial.H_CACHE", 2)
+    monkeypatch.setattr("deepdeck_examples.effect_graph.search_state.H_CACHE", 2)
     net, marking = position(["Wurm"])
     search = AndOrSearch(net, "me")
     for life in (3, 4, 5, 6):
@@ -712,6 +712,17 @@ def test_the_engine_option_sacrifices_the_permanent_the_plan_sacrifices() -> Non
     decision_ = _fling_decision(fling, [("b2", "o1")])
     assert agent._matching(decision_, net, step) == []
     assert agent.counters["line.sacrificeMismatch"] == 1
+
+
+def test_a_move_is_the_engine_action_that_pays_with_the_same_permanent() -> None:
+    from deepdeck_examples.effect_graph.search import Step
+
+    fling = _fling()
+    net = build_petri_net([fling, WURM, OX, MOUNTAIN], [BEAR])
+    agent = AdversarialPlannerAgent(Stub())
+    decision_ = _fling_decision(fling, [("b2", "o1"), ("b2", "w1")])
+    same = [a.id for a in decision_.actions if agent._same(net, [Step("cast:me:Fling@Bear~Wurm")], decision_, a)]
+    assert same == ["cast-b2-w1"]
 
 
 def test_of_two_copies_the_engine_option_sacrifices_the_one_in_the_planned_state() -> None:

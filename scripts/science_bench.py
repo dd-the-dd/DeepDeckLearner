@@ -98,6 +98,11 @@ VARIANTS: dict[str, Callable[[], Agent]] = {
     "main-pilot-v3": lambda: _main_pilot_v3(),
     # Playbook v3.1: AND-OR search (proof numbers, then minimax veto) against the opponent's answers.
     "main-pilot-v31": lambda: _main_pilot_v31(),
+    # Playbook v3.2: the line with the best expected win share. DEEPDECK_NET_VALUE_<OPTION>=0 or 1 sets one
+    # of its switches for a run (`net_value.OPTIONS`); give each run its own --label.
+    "main-pilot-v32": lambda: _main_pilot_v32(),
+    # Playbook v4: v3.2's search, its lines valued by who wins first.
+    "main-pilot-v4": lambda: _main_pilot_v4(),
 }
 """Subject-seat agents. An experiment adds its variant here (and its switch in the agent)."""
 
@@ -164,6 +169,8 @@ class Auditor(Agent):
         self._brainstorm: dict[str, Any] | None = None
         self.snapshots: list[dict[str, Any]] = []
         """One per turn (the first decision seen in it): both sides' hand, battlefield and graveyard."""
+        self.weighed: list[dict[str, Any]] = []
+        """What each decision did, for an agent that says so (`NetValueAgent.decision_record`), by its place in `trace`."""
         self.states: list[dict[str, Any]] | None = None
         """With `--dump-states`: every decision as the agent received it (card text stripped), timed."""
 
@@ -197,6 +204,9 @@ class Auditor(Agent):
         started = time.perf_counter()
         response = await self.delegate.make_decision(decision)
         self.seconds += time.perf_counter() - started
+        record = getattr(self.delegate, "decision_record", None)
+        if callable(record) and (weighed := record()) is not None:
+            self.weighed.append({"at": len(self.trace), **weighed})
         if self.states is not None:
             self.states.append({"playerId": decision.player_id, "decision": _light(decision.raw),
                                 "observation": _light(decision.game.raw), "receivedAt": started,
@@ -323,6 +333,18 @@ def _main_pilot_v31() -> Agent:
     from deepdeck_examples.net_adversary import AdversarialPlannerAgent
 
     return AdversarialPlannerAgent(_main_pilot_v2())
+
+
+def _main_pilot_v32() -> Agent:
+    from deepdeck_examples.net_value import NetValueAgent
+
+    return NetValueAgent(_main_pilot_v2())
+
+
+def _main_pilot_v4() -> Agent:
+    from deepdeck_examples.net_value import FirstToWinAgent
+
+    return FirstToWinAgent(_main_pilot_v2())
 
 
 def _main_pilot_v3() -> Agent:
@@ -454,7 +476,9 @@ async def _play(spec: dict[str, Any]) -> dict[str, Any]:
         # The Engine's share of a decision step: wall time less both agents' thinking, per decision.
         "engineMsPerStep": round(1000 * (wall - subject.seconds - opponent.seconds) / max(1, steps), 1),
         "fallbacks": [subject.fallbacks, opponent.fallbacks],
-        **({"netPlanner": subject.delegate.summary()} if type(subject.delegate).__name__ in ("NetPlannerAgent", "AdversarialPlannerAgent") else {}),
+        **({"netPlanner": subject.delegate.summary()} if type(subject.delegate).__name__ in ("NetPlannerAgent", "AdversarialPlannerAgent",
+                                                                                              "NetValueAgent", "FirstToWinAgent") else {}),
+        **({"weighed": subject.weighed} if subject.weighed else {}),
         **({"combat": subject.combat} if subject.shadow is not None else {}),
         "seconds": round(time.monotonic() - started, 1),
     }
@@ -608,6 +632,26 @@ def card_kpis(rows: list[dict[str, Any]], lands: frozenset[str] = frozenset()) -
     return kpi
 
 
+def weighed_kpis(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    """What the decisions that say so did (`Auditor.weighed`): how many of each outcome by decision kind,
+    the first words of the moves an override chose and replaced, and the time by phase."""
+    did: dict[str, Counter[str]] = defaultdict(Counter)
+    swaps: Counter[str] = Counter()
+    phases: Counter[str] = Counter()
+    ms: dict[str, list[float]] = defaultdict(list)
+    for item in (w for row in rows for w in row.get("weighed", [])):
+        did[item["kind"]].update(["decisions", *item["did"]])
+        phases.update(item["phases"])
+        ms["planned" if "planned" in item["did"] else "other"].append(item["ms"])
+        if "override" in item["did"] and item.get("best") and item.get("policy"):
+            swaps[f"{item['policy'][0][:40]} -> {item['best'][0][0][:40]}"] += 1
+    if not did:
+        return {}
+    return {"did": {kind: dict(c.most_common()) for kind, c in did.items()}, "overrides": swaps.most_common(20),
+            "medianMs": {how: sorted(v)[len(v) // 2] for how, v in ms.items()},
+            "totalMsByPhase": {k: round(v) for k, v in phases.most_common()}}
+
+
 def report(arguments: argparse.Namespace) -> None:
     work: Path = arguments.work.resolve()
     rows = load(work, arguments.variant, arguments.label)
@@ -631,6 +675,8 @@ def report(arguments: argparse.Namespace) -> None:
     cards = json.loads((work / "cache" / "cards" / f"{BENCH['subject']['id']}.json").read_text("utf-8"))
     lands = frozenset(c["name"] for c in cards if "Land" in (c.get("typeLine") or ""))
     out["cards"] = card_kpis(ok, lands)
+    if weighed := weighed_kpis(ok):
+        out["weighed"] = weighed
     if arguments.against:
         base = {(r["opponent"], r["index"]): r for r in load(work, arguments.against, arguments.against_label)
                 if "error" not in r}

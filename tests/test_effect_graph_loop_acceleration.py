@@ -255,3 +255,13 @@ def test_a_drain_loop_on_their_life_lost_is_accelerated() -> None:
     watched = _drain_net(watched=True)  # a move of theirs reads it: no pump
     start = initial_marking(watched, active="me", step="main1", life=60)
     assert _search(watched)._pump_delta(start, _play(watched, start, "drain")) is None
+
+
+def test_a_loop_budget_survives_pickling() -> None:
+    """The portfolio workers receive the budget through a pipe (compiled, it is a frozen native class)."""
+    import pickle
+
+    from deepdeck_examples.effect_graph.adversarial import LoopBudget
+
+    budget = LoopBudget(window=7, decisions=40, shortcut=1000, unoffered=frozenset({"loop:x"}))
+    assert pickle.loads(pickle.dumps(budget)) == budget

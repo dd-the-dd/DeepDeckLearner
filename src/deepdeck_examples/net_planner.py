@@ -37,6 +37,7 @@ from .effect_graph.petri import (
     known_library_depth,
     marking_from_decision,
 )
+from .effect_graph.relaxed import Relaxation
 from .effect_graph.search import NetSearch, SearchResult, Step
 from .phase_clock import PhaseClock
 
@@ -184,6 +185,10 @@ class NetPlannerAgent(Agent):
         self._deck: list[Mapping[str, Any]] = []
         self._rules: dict[str, Mapping[str, Any]] = {}
         self._nets: dict[frozenset[str], tuple[PetriNet, NetSearch]] = {}
+        self.light = False
+        """Build the nets without the relaxed heuristic's tables and read each decision's position once:
+        for an agent that uses the planner as a bridge to the Engine and never runs its searches
+        (Playbook v3.2, `net_value.py`)."""
         self._known_depth = 0
         """The deepest known library top a decision of this game has shown (`known_library_depth`):
         it only grows, so the net is not rebuilt each time fewer cards are known."""
@@ -344,19 +349,32 @@ class NetPlannerAgent(Agent):
         """The net of my list, my tokens in play, and the opponents' cards seen so far (their rules
         read from my list when I play the same card; otherwise the visible body only). Rebuilt
         when a new card shows, or more cards on top of a library are known than it keeps."""
+        key, mine, seen = self._listed(decision.game.raw, decision.player_id)
+        if key not in self._nets:
+            with self.clock.phase("buildNet"):
+                self._nets[key] = self._built(self._deck, mine, seen, self._known_depth)
+            self.clock.note("buildNet", "built")
+        elif "buildNet" not in self.clock.notes:
+            self.clock.note("buildNet", "hit")
+        return self._nets[key]
+
+    def _listed(self, raw: Mapping[str, Any], player_id: str) -> tuple[
+            frozenset[str], list[Mapping[str, Any]], list[Mapping[str, Any]]]:
+        """What the net of an observation is built from: (its key, my tokens in play, the opponents'
+        cards seen)."""
         seen: dict[str, Mapping[str, Any]] = {}
         mine: dict[str, Mapping[str, Any]] = {}
-        for player in decision.game.raw.get("players") or []:
+        for player in raw.get("players") or []:
             if not isinstance(player, Mapping):
                 continue
-            if str(player.get("id")) == decision.player_id:
+            if str(player.get("id")) == player_id:
                 for card in player.get("battlefield") or []:
                     definition = card.get("definition") if isinstance(card, Mapping) else None
                     if not isinstance(definition, Mapping) or not definition.get("name"):
                         continue
                     if definition.get("isToken") or card.get("isToken"):
                         mine.setdefault(str(definition["name"]), {**definition, "isToken": True})
-                    elif str(card.get("owner") or decision.player_id) != decision.player_id:
+                    elif str(card.get("owner") or player_id) != player_id:
                         # an opponent's card I control (a gain of control): its rules stay on its
                         # owner's side, read from my list when I play it too
                         name = _fold(str(definition["name"]))
@@ -368,16 +386,16 @@ class NetPlannerAgent(Agent):
                     if isinstance(definition, Mapping) and definition.get("name"):
                         name = _fold(str(definition["name"]))
                         seen.setdefault(name, self._rules.get(name, definition))
-        self._known_depth = max(self._known_depth, known_library_depth(decision.game.raw))
+        self._known_depth = max(self._known_depth, known_library_depth(raw))
         key = frozenset(seen) | frozenset(f"token:{name}" for name in mine) | {f"knownDepth:{self._known_depth}"}
-        if key not in self._nets:
-            with self.clock.phase("buildNet"):
-                net = build_petri_net([*self._deck, *mine.values()], list(seen.values()), known_depth=self._known_depth)
-                self._nets[key] = (net, NetSearch(net, "me"))
-            self.clock.note("buildNet", "built")
-        elif "buildNet" not in self.clock.notes:
-            self.clock.note("buildNet", "hit")
-        return self._nets[key]
+        return key, list(mine.values()), list(seen.values())
+
+    def _built(self, deck: Sequence[Mapping[str, Any]], mine: Sequence[Mapping[str, Any]],
+               seen: Sequence[Mapping[str, Any]], known_depth: int,
+               most: int | None = None) -> tuple[PetriNet, NetSearch]:
+        """The net of those cards. It reads no state of the agent's but `light`: another thread may ask."""
+        net = build_petri_net([*deck, *mine], list(seen), known_depth=known_depth, most=most)
+        return net, NetSearch(net, "me", relaxation=Relaxation(net, "me", compiled=False) if self.light else None)
 
     def _reason(self, net: PetriNet, chosen: str, result: SearchResult) -> str:
         shown = [net.transitions[s.transition].label + (f" x{s.times}" if s.times > 1 else "")
@@ -525,10 +543,13 @@ class NetPlannerAgent(Agent):
         if plan.get("fallback"):
             return await self._fall_back(decision, plan["fallback"], plan["result"])
         finish = decision.first("finishAttackers" if decision.kind == "attackers" else "finishBlockers")
-        for index, (attacker, blocker) in enumerate(plan["todo"]):
-            action = self._declare(decision, attacker, blocker, plan["listed"])
+        taken: dict[str, int] = plan.setdefault("taken", {})  # the attackers blocked so far, by block
+        for index, (attacker, blocker, block) in enumerate(plan["todo"]):
+            action = self._declare(decision, attacker, blocker, plan["listed"], taken, block)
             if action is not None:
                 plan["todo"].pop(index)
+                if action.attacker_id:
+                    taken[action.attacker_id] = block
                 self._explain(decision, action.label or action.id, plan["net"], plan["result"])
                 return decision.choose(action)
         if finish is None:
@@ -539,25 +560,43 @@ class NetPlannerAgent(Agent):
 
     async def _combat_plan(self, decision: Decision) -> dict[str, Any]:
         """The declarations of this combat from the plan's steps before its first pass:
-        `(attacker kind's card, None)` per attacker, `(attacker's card, blocker's card)` per blocker."""
+        `(attacker kind's card, None, 0)` per attacker, `(attacker's card, blocker's card, block)` per
+        blocker (`block_declarations`)."""
         net, result = self._search(decision)
         if result.status != "found":
             return {"fallback": result.status, "result": result}
-        todo: list[tuple[str | None, str | None]] = []
+        todo: list[tuple[str | None, str | None, int]] = []
+        blocks: list[Step] = []
         for step in result.plan:
             t = net.transitions[step.transition]
             if t.kind == "pass":
                 break
             if t.kind == "attack" and t.side == "me":
                 card = self._kind_card(net, "me", t.id.split(":", 2)[2])
-                todo += [(card, None)] * step.times
+                todo += [(card, None, 0)] * step.times
             elif t.kind == "block" and t.side == "me":
-                p, a, _, names = block_parts(t)
-                attacker = self._kind_card(net, p, a)
-                for b in names:
-                    todo += [(attacker, self._kind_card(net, "me", b))] * step.times
+                blocks.append(step)
+        todo += self.block_declarations(net, blocks)
         listed = {face for info in net.kinds.values() if info.get("cardCopy") for face in _names(str(info["card"]))}
         return {"net": net, "result": result, "todo": todo, "listed": listed}
+
+    @classmethod
+    def block_declarations(cls, net: PetriNet, steps: Sequence[Step]) -> list[tuple[str | None, str | None, int]]:
+        """`(attacker's card, blocker's card, block)` per blocker. The number of the block says which blockers
+        share an attacker: two attackers of one name (two tokens) are blocked apart unless the net joins them."""
+        todo: list[tuple[str | None, str | None, int]] = []
+        last: dict[tuple[str, str], int] = {}
+        count = 0
+        for step in steps:
+            t = net.transitions[step.transition]
+            p, a, _, names = block_parts(t)
+            joins = not any(place.startswith("atk:") for place, _ in t.inputs) and (p, a) in last
+            for _ in range(step.times):
+                if not joins:
+                    count += 1
+                    last[p, a] = count
+                todo += [(cls._kind_card(net, p, a), cls._kind_card(net, "me", b), last[p, a]) for b in names]
+        return todo
 
     @staticmethod
     def _kind_card(net: PetriNet, side: str, kind: str) -> str | None:
@@ -568,9 +607,10 @@ class NetPlannerAgent(Agent):
 
     @staticmethod
     def _declare(decision: Decision, attacker: str | None, blocker: str | None,
-                 listed: set[str]) -> Action | None:
+                 listed: set[str], taken: Mapping[str, int] | None = None, block: int = 0) -> Action | None:
         """A legal declaration of this attacker (and blocker): a named card by name, a token or
-        unlisted creature as any creature whose card no list names."""
+        unlisted creature as any creature whose card no list names. `taken`: the attackers blocked
+        already, by block: `block` goes on with its own, or takes one that no other has."""
 
         def fits(name: str | None, wanted: str | None) -> bool:
             if wanted is not None:
@@ -583,7 +623,19 @@ class NetPlannerAgent(Agent):
             players = [a for a in options if any("player" in str(v) for v in (a.raw.get("targets") or {}).values())]
             chosen = players or options
             return chosen[0] if chosen else None
-        for action in decision.actions_of("declareBlocker"):
+        begun = block in (taken or {}).values()
+
+        def power(action: Action) -> float:
+            card = decision.game.card(action.attacker_id) if action.attacker_id else None
+            return float(getattr(card, "power", 0) or 0)
+
+        # The net gives the creatures it cannot name one power, their average: any of them is the one it blocks,
+        # and what gets through is the least when that is the strongest.
+        choices = decision.actions_of("declareBlocker")
+        for action in sorted(choices, key=power, reverse=True) if attacker is None else choices:
+            of = (taken or {}).get(action.attacker_id or "")
+            if of != block if begun else of is not None:
+                continue
             attacking = decision.game.card(action.attacker_id) if action.attacker_id else None
             if fits(getattr(decision.card_for(action), "name", None), blocker) and \
                     fits(getattr(attacking, "name", None), attacker):

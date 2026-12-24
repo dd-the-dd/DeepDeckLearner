@@ -4,6 +4,7 @@ import argparse
 import asyncio
 import contextlib
 import json
+import os
 import random
 import time
 from collections.abc import Callable, Sequence
@@ -32,7 +33,7 @@ from deepdeck_learner.competition_names import seat_title
 from deepdeck_learner.decision_audit import summarize_decisions
 from deepdeck_learner.experience import ReplayStorageError, write_replay
 from deepdeck_learner.local_seats import local_player_ids
-from deepdeck_learner.play_settings import game_seed
+from deepdeck_learner.play_settings import TREE_VARIANTS, game_seed
 from deepdeck_learner.replay_summary import replay_match_summary
 from deepdeck_learner.statistics_metrics import ProfileCollector
 from deepdeck_learner.statistics_store import (
@@ -43,6 +44,7 @@ from deepdeck_learner.statistics_store import (
 )
 
 from .configuration import programmatic_config
+from .deadlines import pass_deadlines
 from .programmatic import attach_playbook, load_programmatic_agent
 
 TERMINAL_STATUSES = frozenset(
@@ -290,22 +292,59 @@ def _runner(
             formats=tuple(dict.fromkeys((*config.formats, *extra_formats))),
             decks=DeckPolicy.all(),
         )
-    return AgentRunner(
+    return pass_deadlines(AgentRunner(
         agent=agent,
         config=config,
         target=ServerTarget.local(engine_url),
         speed=speed,
-    )
+    ), agent)
 
 
 def seat_variant(seat: dict[str, Any]) -> str | None:
     """A seat's `playbook` field: True is the Playbook variant (as stored before v2 existed),
     "v2" Playbook v2 (the same shared playbook, plus the cast scorer), "v3" Playbook v3 (a search
     in the card effect net, Playbook v2 as its fallback), "v3.1" Playbook v3.1 (v3 against an
-    opponent who answers); else the plain pilot."""
-    if seat.get("playbook") in ("v2", "v3", "v3.1"):
+    opponent who answers), "v3.2" Playbook v3.2 (the line with the best expected win share), "v4"
+    Playbook v4 (the same search, valued by who wins first), "v5-..." Playbook v5 (`net_tree`); else
+    the plain pilot."""
+    if seat.get("playbook") in ("v2", "v3", "v3.1", "v3.2", "v4", *TREE_VARIANTS):
         return f"playbook-{seat['playbook']}"
     return "playbook" if seat.get("playbook") else None
+
+
+def _tree_variant(variant: str | None) -> str | None:
+    """The Playbook v5 setting of a `seat_variant` ("v5-known-10s"); None for another variant."""
+    return variant.removeprefix("playbook-") if variant and variant.startswith("playbook-v5-") else None
+
+
+def _deck_library(root: Path, game_format: str, engine_url: str) -> list[Any]:
+    """The saved decks of a format, for Playbook v5 to guess the opponent's from. The cards of a deck get
+    their rules when it is first guessed."""
+    from deepdeck_learner.card_models import (
+        CardModelError,
+        card_identifier,
+        compile_oracle_rules,
+        enrich_card_characteristics,
+    )
+
+    from .net_tree import deck_list
+
+    def with_rules(cards: Sequence[Any]) -> list[Any]:
+        # (the saved decks have no printed power: its creatures would be read as harmless)
+        with contextlib.suppress(CardModelError):
+            cards = enrich_card_characteristics(root, [dict(c) for c in cards])
+        rules = compile_oracle_rules(root, engine_url, [dict(c) for c in cards])
+        return [{**c, "rules": rules.get(card_identifier(c), c.get("rules") or [])} for c in cards]
+
+    decks = []
+    for path in sorted((root / ".deepdeck" / "decks").glob("*.json")):
+        try:
+            saved = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if isinstance(saved, dict) and saved.get("format") == game_format and saved.get("cards"):
+            decks.append(deck_list(path.stem, saved["cards"], counted=True, load=with_rules))
+    return decks
 
 
 def _variant_field(seat: dict[str, Any]) -> dict[str, str]:
@@ -314,9 +353,32 @@ def _variant_field(seat: dict[str, Any]) -> dict[str, str]:
 
 
 def runner_key(seat: dict[str, Any]) -> str:
-    """One runner per agent, and another per Playbook variant (a mirror can seat each)."""
+    """One runner per agent, and another per Playbook variant (a mirror can seat each); a variant that keeps
+    the net of its deck has one per seat (`number_copies`)."""
     variant = seat_variant(seat)
-    return f"{seat['agentId']}#{variant}" if variant else str(seat["agentId"])
+    copy = f"@{seat['runnerCopy']}" if seat.get("runnerCopy") else ""
+    return f"{seat['agentId']}#{variant}{copy}" if variant else str(seat["agentId"])
+
+
+NET_VARIANTS = {"playbook-v3": "v3", "playbook-v3.1": "v3.1", "playbook-v3.2": "v3.2", "playbook-v4": "v4"}
+
+
+def _net_planner(variant: str | None) -> str | None:
+    return NET_VARIANTS.get(variant or "") or _tree_variant(variant)
+
+
+def number_copies(seats: Sequence[dict[str, Any]]) -> None:
+    """Seats of one net agent at the same setting get an agent each: it holds the net of one deck, so one
+    agent in two seats played the second with the first one's cards."""
+    taken: dict[str, int] = {}
+    for seat in seats:
+        seat.pop("runnerCopy", None)
+        if seat.get("kind") == "human" or not _net_planner(seat_variant(seat)):
+            continue
+        key = runner_key(seat)
+        taken[key] = taken.get(key, 0) + 1
+        if taken[key] > 1:
+            seat["runnerCopy"] = taken[key]
 
 
 def prepare_playbooks(
@@ -842,7 +904,7 @@ def _save_replay(
             ],
             "agentVersions": list(
                 {
-                    runner_key(seat): {
+                    runner_key({**seat, "runnerCopy": None}): {
                         "agentId": seat["agentId"],
                         "name": seat["name"],
                         "revision": seat.get("policyRevision"),
@@ -1285,6 +1347,7 @@ async def run(arguments: argparse.Namespace) -> None:
 
     async def connect_selected(match_spec: dict[str, Any]) -> None:
         missing = []
+        number_copies(match_spec["seats"])
         for seat in match_spec["seats"]:
             if seat.get("kind") == "human":
                 continue
@@ -1308,16 +1371,21 @@ async def run(arguments: argparse.Namespace) -> None:
                 policy_path,
                 arguments.engine_url,
                 recorder,
-                namespace=f"{batch_id}.{variant}" if variant else batch_id,
-                speed=transport_speed,
+                namespace=f"{batch_id}.{variant}{'.seat' + str(seat['runnerCopy']) if seat.get('runnerCopy') else ''}"
+                if variant else batch_id,
+                # Playbook v5 may think for 20 seconds, v3.2 and v4 for a turn's time when they are given one:
+                # the Engine waits 30 at this rhythm.
+                speed=PlaySpeed.SECONDS_10 if _tree_variant(variant) or variant in ("playbook-v3.2", "playbook-v4")
+                and os.environ.get("DEEPDECK_NET_VALUE_TURN_MS") else transport_speed,
                 decision_interval_ms=local_interval_ms,
                 table_hold_ms=HUMAN_TABLE_HOLD_MS
                 if any(item.get("kind") == "human" for item in match_spec["seats"])
                 else 0,
                 # No folder ready: the variant falls back to the plain pilot.
                 shared_playbooks=[Path(str(f)) for f in folders] if folders else None,
-                cast_equity=variant in ("playbook-v2", "playbook-v3", "playbook-v3.1"),
-                net_planner={"playbook-v3": "v3", "playbook-v3.1": "v3.1"}.get(variant or "", False),
+                cast_equity=variant in ("playbook-v2", "playbook-v3", "playbook-v3.1", "playbook-v3.2",
+                                         "playbook-v4") or bool(_tree_variant(variant)),
+                net_planner=_net_planner(variant) or False,
                 on_agent=keep if variant else None,
                 extra_formats=("free",) if match_spec.get("position") is not None else (),
             )
@@ -1345,6 +1413,7 @@ async def run(arguments: argparse.Namespace) -> None:
 
     try:
         playbooks: dict[str, dict[str, Any]] = {}
+        library: list[Any] | None = None
         randomizer = random.Random(int(spec["seed"]))
         completed: list[dict[str, Any]] = []
         interrupted_game: dict[str, Any] | None = None
@@ -1370,6 +1439,15 @@ async def run(arguments: argparse.Namespace) -> None:
                         prepare_playbooks, root, match_spec, drawn["decks"], cache=playbooks
                     )
                 await connect_selected(match_spec)
+                if drawn and match_spec.get("position") is None:
+                    if library is None and any("-discover-" in str(seat.get("playbook")) for seat in match_spec["seats"]):
+                        library = await asyncio.to_thread(_deck_library, root, str(match_spec["format"]),
+                                                          arguments.engine_url)
+                    ids = local_player_ids(seat.get("kind", "agent") for seat in match_spec["seats"])
+                    lists = {p: deck["cards"] for p, deck in zip(ids, drawn["decks"], strict=True)}
+                    for pilot, _, _ in pilots.values():
+                        if callable(face := getattr(pilot, "face", None)):
+                            face(lists, library or [])
                 result = await _one_game(
                     client, root, batch_id, game_index, match_spec, runners, randomizer, recorder,
                     **drawn,
