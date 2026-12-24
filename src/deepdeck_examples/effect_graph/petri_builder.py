@@ -10,6 +10,7 @@ from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from typing import Any
 
+from .graph import other
 from .petri_build_stack import StackBuilder
 from .petri_ir import (
     _animation,
@@ -29,13 +30,37 @@ from .petri_kinds import (
     in_play_places,
     register_kind,
 )
-from .petri_net import BIG_GUARD, Lin, PetriNet, Transition, merge_duplicates
+from .petri_net import BIG_GUARD, Least, Lin, PetriNet, Transition, merge_duplicates
 from .petri_turn import add_control_net
 from .petri_zones import COMBAT_ZONES
 
 
 class NetBuilder(StackBuilder):
     """Compiles two decklists (with their Engine `rules`) into a `PetriNet`, through the v1 graph."""
+
+    def graveyards_exiled(self) -> None:
+        """A whole graveyard exiled ("exile all graveyards", "exile target player's graveyard"): every card of it
+        leaves, however many there are, on the move that resolves the ability."""
+        for t in self.net.transitions.values():
+            if t.side is None or t.card is None or t.kind not in {"activate", "trigger", "cast", "resolve"}:
+                continue
+            rules = (self.definitions.get(t.side, {}).get(t.card) or {}).get("rules") or []
+            players = _graveyards_exiled(rules, t)
+            read = next((arc for arc in t.inputs if arc[0] == f"gy:{t.side}" and isinstance(arc[1], Least)), None)
+            if players and read is not None:
+                # the graph reads the effect as one card of my graveyard exiled (a cost's arc is no `Least`)
+                t.inputs.remove(read)
+                one = next((arc for arc in t.outputs if arc[0] == f"exile:{t.side}"), None)
+                if one is not None:
+                    t.outputs.remove(one)
+            for player in players:
+                sides = {"eachPlayer": ("me", "opponent"), "controllerOf": (t.side,),
+                         "opponentsOf": (other(t.side),)}.get(player) or (t.provenance.get("targetPlayer") or other(t.side),)
+                for q in sides:
+                    held = [p for p in self.net.places if p.startswith(f"gy:{q}:")]
+                    t.resets += [p for p in held if p not in t.resets]
+                    if (move := (f"gy:{q}", f"exile:{q}")) not in t.transfers and all(p in self.net.places for p in move):
+                        t.transfers.append(move)
 
     def combat_is_over(self) -> None:
         """Drop the moves that can never be made: a sorcery on an attacking or a blocking creature."""
@@ -242,10 +267,29 @@ class NetBuilder(StackBuilder):
             # what a player gave up by its own plays, for a reading several turns long (`turn_tree`): no move reads it
             for own in ("paid", "drew"):
                 self.net.place(f"{own}:{side}", "rule", side)
+        self.graveyards_exiled()
         self.combat_is_over()
         merge_duplicates(self.net)
         self.net.builder_base_kinds = self.base_kinds
         return self.net
+
+
+def _graveyards_exiled(rules: Sequence[Any], t: Transition) -> list[str]:
+    """Whose graveyards the ability this move resolves exiles whole: the kinds of player its rule names."""
+    spell = t.kind in {"cast", "resolve"}
+    if spell and (t.provenance.get("held") and t.kind == "cast" or t.provenance.get("ability") is not None):
+        return []  # (a spell that waits on the stack does it as it resolves)
+    found = []
+    for index, rule in enumerate(rules):
+        if not isinstance(rule, Mapping) or (rule.get("kind") != "spellAbility" if spell else
+                                             str(t.provenance.get("ability")) != str(index)):
+            continue
+        for effect in rule.get("effects") or []:
+            cards = effect.get("cards") if isinstance(effect, Mapping) and effect.get("kind") == "moveCards" else None
+            zone = cards.get("zone") or {} if isinstance(cards, Mapping) and cards.get("kind") == "cardsInZone" else {}
+            if zone.get("kind") == "graveyard" and not cards.get("where") and (effect.get("to") or {}).get("kind") == "exile":
+                found.append(str((zone.get("players") or zone.get("player") or {}).get("kind")))
+    return found
 
 
 def _never_in_a_main_phase(t: Transition) -> bool:
