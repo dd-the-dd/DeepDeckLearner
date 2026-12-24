@@ -20,7 +20,10 @@ An experiment: on 26 recorded positions finished in the Engine, it was level wit
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import json
 import math
+import os
 import random
 import statistics
 import threading
@@ -55,6 +58,7 @@ PREPARE_SECONDS = 100.0
 GUESSES = 2
 SURE = 0.25
 """A deck is guessed from this probability on (the decks that share its list counted with it)."""
+TRACE = "DEEPDECK_AGENT_TRACE"
 OPEN_STEPS = {"upkeep", "draw", "precombatMain", "postcombatMain", "end", "endStep"}
 
 
@@ -274,6 +278,7 @@ class TurnTreeAgent(NetValueAgent):
 
     async def make_decision(self, decision: Decision) -> DecisionResponse:
         self.tree = self._at = None
+        began = time.perf_counter()
         try:
             self._learn(decision.game.raw, decision.player_id)
         except Exception as error:  # noqa: BLE001 - the cards seen are enough to play
@@ -287,7 +292,22 @@ class TurnTreeAgent(NetValueAgent):
             base = self._explanation or {}
             plan = base.get("netPlan")
             self._explanation = {**base, "netPlan": {**(plan if isinstance(plan, dict) else {}), "tree": self.tree}}
+        self._trace(decision, response, time.perf_counter() - began)
         return response
+
+    def _trace(self, decision: Decision, response: DecisionResponse, seconds: float) -> None:
+        """One line per decision in the file `DEEPDECK_AGENT_TRACE` names, to follow a game as it is played."""
+        path = os.environ.get(TRACE)
+        if not path:
+            return
+        told = self._explanation or {}
+        plan = told.get("netPlan")
+        line = {"turn": decision.game.turn, "step": decision.game.step, "kind": decision.kind, "seconds": round(seconds, 2),
+                "did": next((a.label or a.id for a in decision.actions if a.id == response.action_id), response.action_id),
+                "reason": told.get("reason"), "fallback": plan.get("fallback") if isinstance(plan, dict) else None,
+                "tree": self.tree, "errors": list(self.value_errors), "counters": dict(self.value_counters)}
+        with contextlib.suppress(OSError), open(path, "a", encoding="utf-8") as file:
+            file.write(json.dumps(line, ensure_ascii=False, default=str) + "\n")
 
     @staticmethod
     def _seat_names(decision: Decision) -> set[str]:
@@ -332,7 +352,8 @@ class TurnTreeAgent(NetValueAgent):
         moves: dict[str, Line] = {}
         names: dict[str, str] = {}
         own: str | None = None
-        for line in sorted((li for li in choice.lines if li.weighed or li is choice.best), key=Choice.rank, reverse=True):
+        # v3.2 stops at the moves two turns cannot make better than its best one: over four turns they may be
+        for line in sorted(choice.lines, key=lambda li: (li.weighed or li is choice.best, Choice.rank(li)), reverse=True):
             if self._acts(seat.net, line):
                 actions = self.planner._action_for(decision, seat.net, line.steps)
                 if not actions:
@@ -362,7 +383,7 @@ class TurnTreeAgent(NetValueAgent):
         if means is None:
             self.value_counters["tree.short"] += 1
             return again(self._left(), prefer)
-        lines = [replace(moves[k], value=means[k]) for k in kept]
+        lines = [replace(moves[k], value=means[k], weighed=True) for k in kept]
         return replace(choice, lines=lines, best=max(lines, key=Choice.rank))
 
     def _explore(self, tree: TurnTree, prior: dict[str, float], play: Callable[[str, Any], tuple[float, int]],

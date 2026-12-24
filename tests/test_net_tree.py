@@ -8,7 +8,7 @@ from typing import Any
 import pytest
 from deepdeck_agent import Agent
 
-from deepdeck_examples.local_batch import _tree_variant, seat_variant
+from deepdeck_examples.local_batch import _tree_variant, number_copies, runner_key, seat_variant
 from deepdeck_examples.net_tree import TurnTreeAgent, _settled, cards_seen, deck_list, likely
 from deepdeck_examples.programmatic import enable_net_planner
 from deepdeck_learner.play_settings import TREE_VARIANTS, playbook_variant, with_playbook_suffix
@@ -85,3 +85,12 @@ def test_the_next_game_keeps_the_guess_and_the_net() -> None:
     assert planner._deck is deck
     planner._set_deck(cards("Island", "Island"))
     assert planner._deck is not deck
+
+
+@pytest.mark.parametrize(("playbook", "agents"), [("v5-known-10s", 2), ("v3.2", 2), ("v2", 1)])
+def test_two_seats_of_one_net_agent_have_an_agent_each(playbook: str, agents: int) -> None:
+    seats = [{"kind": "agent", "agentId": "a", "playbook": playbook} for _ in range(2)]
+    number_copies(seats)
+    number_copies(seats)
+    assert len({runner_key(seat) for seat in seats}) == agents
+    assert runner_key(seats[0]) == f"a#playbook-{playbook}"

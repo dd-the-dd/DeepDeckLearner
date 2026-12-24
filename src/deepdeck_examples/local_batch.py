@@ -291,9 +291,32 @@ def _variant_field(seat: dict[str, Any]) -> dict[str, str]:
 
 
 def runner_key(seat: dict[str, Any]) -> str:
-    """One runner per agent, and another per Playbook variant (a mirror can seat each)."""
+    """One runner per agent, and another per Playbook variant (a mirror can seat each); a variant that keeps
+    the net of its deck has one per seat (`number_copies`)."""
     variant = seat_variant(seat)
-    return f"{seat['agentId']}#{variant}" if variant else str(seat["agentId"])
+    copy = f"@{seat['runnerCopy']}" if seat.get("runnerCopy") else ""
+    return f"{seat['agentId']}#{variant}{copy}" if variant else str(seat["agentId"])
+
+
+NET_VARIANTS = {"playbook-v3": "v3", "playbook-v3.1": "v3.1", "playbook-v3.2": "v3.2", "playbook-v4": "v4"}
+
+
+def _net_planner(variant: str | None) -> str | None:
+    return NET_VARIANTS.get(variant or "") or _tree_variant(variant)
+
+
+def number_copies(seats: Sequence[dict[str, Any]]) -> None:
+    """Seats of one net agent at the same setting get an agent each: it holds the net of one deck, so one
+    agent in two seats played the second with the first one's cards."""
+    taken: dict[str, int] = {}
+    for seat in seats:
+        seat.pop("runnerCopy", None)
+        if seat.get("kind") == "human" or not _net_planner(seat_variant(seat)):
+            continue
+        key = runner_key(seat)
+        taken[key] = taken.get(key, 0) + 1
+        if taken[key] > 1:
+            seat["runnerCopy"] = taken[key]
 
 
 def prepare_playbooks(
@@ -810,7 +833,7 @@ def _save_replay(
             ],
             "agentVersions": list(
                 {
-                    runner_key(seat): {
+                    runner_key({**seat, "runnerCopy": None}): {
                         "agentId": seat["agentId"],
                         "name": seat["name"],
                         "revision": seat.get("policyRevision"),
@@ -1233,6 +1256,7 @@ async def run(arguments: argparse.Namespace) -> None:
 
     async def connect_selected(match_spec: dict[str, Any]) -> None:
         missing = []
+        number_copies(match_spec["seats"])
         for seat in match_spec["seats"]:
             if seat.get("kind") == "human":
                 continue
@@ -1256,7 +1280,8 @@ async def run(arguments: argparse.Namespace) -> None:
                 policy_path,
                 arguments.engine_url,
                 recorder,
-                namespace=f"{batch_id}.{variant}" if variant else batch_id,
+                namespace=f"{batch_id}.{variant}{'.seat' + str(seat['runnerCopy']) if seat.get('runnerCopy') else ''}"
+                if variant else batch_id,
                 # Playbook v5 may think for 20 seconds: the Engine waits 30 at this rhythm.
                 speed=PlaySpeed.SECONDS_10 if _tree_variant(variant) else transport_speed,
                 decision_interval_ms=local_interval_ms,
@@ -1264,8 +1289,7 @@ async def run(arguments: argparse.Namespace) -> None:
                 shared_playbooks=[Path(str(f)) for f in folders] if folders else None,
                 cast_equity=variant in ("playbook-v2", "playbook-v3", "playbook-v3.1", "playbook-v3.2",
                                          "playbook-v4") or bool(_tree_variant(variant)),
-                net_planner={"playbook-v3": "v3", "playbook-v3.1": "v3.1",
-                             "playbook-v3.2": "v3.2", "playbook-v4": "v4"}.get(variant or "", _tree_variant(variant) or False),
+                net_planner=_net_planner(variant) or False,
                 on_agent=keep if variant else None,
                 extra_formats=("free",) if match_spec.get("position") is not None else (),
             )
