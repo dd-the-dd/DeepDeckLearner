@@ -1883,7 +1883,8 @@ input:focus {
 
 /* A click was taken: the button gives way at once, then the table says who it waits for. */
 .local-pixi-table.is-waiting, .local-pixi-table.is-waiting * { cursor: progress; }
-.local-pixi-table.is-waiting .pixi-control-primary { opacity: .55; }
+.local-pixi-table.is-waiting .pixi-control-primary,
+.local-pixi-table.is-waiting .pixi-decision-dock button { opacity: .5; }
 
 .table-waiting {
   position: fixed;
