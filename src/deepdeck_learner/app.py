@@ -69,6 +69,7 @@ from .deck_sync import (
     plan_sync_all,
     prepare_league_decks,
     publish_deck,
+    set_sync_excluded,
     site_copy,
     sync_deck,
 )
@@ -1520,6 +1521,24 @@ def create_app(root: Path | None = None) -> FastAPI:
             raise sync_error(error) from error
         adopt(*library_deck_ids(resolved_root))
         return report
+
+    @app.put("/api/v1/deck-workshop/sync-all/excluded")
+    def sync_all_exclude(
+        payload: dict[str, Any], x_deepdeck_token: str | None = Header(default=None)
+    ) -> dict[str, Any]:
+        """Remember on this computer which decks "Sync all" leaves alone."""
+        authorize(x_deepdeck_token)
+        ids, excluded = payload.get("ids"), payload.get("excluded")
+        if (
+            not isinstance(ids, list)
+            or not all(isinstance(value, str) for value in ids)
+            or not isinstance(excluded, bool)
+        ):
+            raise HTTPException(status_code=422, detail="Send the deck ids and excluded.")
+        try:
+            return {"ids": set_sync_excluded(resolved_root, ids, excluded)}
+        except (OSError, ValueError) as error:
+            raise sync_error(error) from error
 
     @app.post("/api/v1/deck-workshop/server-decks/{workspace_id}/import")
     def import_owned_site_deck(

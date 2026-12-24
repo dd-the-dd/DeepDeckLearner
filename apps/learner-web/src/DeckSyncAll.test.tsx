@@ -8,7 +8,7 @@ import type { SyncAllPlan } from './api';
 
 vi.mock('./api', async (importOriginal) => {
   const original = await importOriginal<typeof import('./api')>();
-  return { ...original, loadSyncAllPlan: vi.fn(), applySyncAll: vi.fn(), loadDeckFolders: vi.fn(), loadDeckPlaybookStatus: vi.fn() };
+  return { ...original, loadSyncAllPlan: vi.fn(), applySyncAll: vi.fn(), setSyncExcluded: vi.fn(), loadDeckFolders: vi.fn(), loadDeckPlaybookStatus: vi.fn() };
 });
 
 const plan: SyncAllPlan = {
@@ -24,6 +24,7 @@ const plan: SyncAllPlan = {
 beforeEach(() => {
   vi.clearAllMocks();
   window.localStorage.clear();
+  vi.mocked(api.setSyncExcluded).mockResolvedValue(undefined);
   vi.mocked(api.loadDeckFolders).mockResolvedValue({ similarity: 0.8, formats: [] } as Awaited<ReturnType<typeof api.loadDeckFolders>>);
   vi.mocked(api.loadDeckPlaybookStatus).mockResolvedValue({ deckId: 'x', state: 'missing' } as Awaited<ReturnType<typeof api.loadDeckPlaybookStatus>>);
 });
@@ -44,6 +45,35 @@ test('sync all shows the server plan, writes nothing before confirmation, then s
   await waitFor(() => expect(api.applySyncAll).toHaveBeenCalledWith(plan, { 'localdeck-bbbbbbbbbbbb': 'local' }));
   expect(await screen.findByText(/1 copied to this computer · 2 copied to the League/)).toBeInTheDocument();
   expect(synced).toHaveBeenCalled();
+});
+
+test('an unchecked deck is remembered, left out of the sync, and comes back unchecked', async () => {
+  const [site, local] = plan.items;
+  vi.mocked(api.loadSyncAllPlan).mockResolvedValue({ ...plan, items: [{ ...site, excluded: true }, ...plan.items.slice(1)] });
+  vi.mocked(api.applySyncAll).mockResolvedValue({ toLocal: [], toLeague: [], skipped: [], failed: [] });
+  render(<DeckSyncAll onSynced={vi.fn()} />);
+  fireEvent.click(screen.getByRole('button', { name: /Sync all/ }));
+  // Unchecked at an earlier sync.
+  expect(await screen.findByRole('checkbox', { name: 'Site Reanimator' })).not.toBeChecked();
+  expect(screen.getByText(/0 to this computer · 1 to the League/)).toHaveTextContent('1 unchecked');
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Local Tempo' }));
+  expect(api.setSyncExcluded).toHaveBeenCalledWith([expect.objectContaining({ key: local.key })], true);
+  expect(screen.getByRole('button', { name: 'Confirm sync' })).toBeDisabled();
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Site Reanimator' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Confirm sync' }));
+  await waitFor(() => expect(api.applySyncAll).toHaveBeenCalledOnce());
+  const sent = vi.mocked(api.applySyncAll).mock.calls[0][0].items;
+  expect(sent.filter((item) => item.excluded).map((item) => item.key)).toEqual([local.key]);
+});
+
+test('a choice that could not be saved is put back and explained', async () => {
+  vi.mocked(api.loadSyncAllPlan).mockResolvedValue(plan);
+  vi.mocked(api.setSyncExcluded).mockRejectedValue(new Error('The disk is full.'));
+  render(<DeckSyncAll onSynced={vi.fn()} />);
+  fireEvent.click(screen.getByRole('button', { name: /Sync all/ }));
+  fireEvent.click(await screen.findByRole('checkbox', { name: 'Local Tempo' }));
+  expect(await screen.findByText('The disk is full.')).toBeInTheDocument();
+  expect(screen.getByRole('checkbox', { name: 'Local Tempo' })).toBeChecked();
 });
 
 test('cancelling the sync summary applies nothing', async () => {

@@ -1203,7 +1203,7 @@ export async function deleteDeckWorkspaces(deckIds: string[], options?: { delete
 }
 
 export type SyncAllAction = 'toLocal' | 'toLeague' | 'unchanged' | 'conflict' | 'skip';
-export type SyncAllItem = { key: string; action: SyncAllAction; name: string; format?: string; deckId?: string; workspaceId?: string; siteName?: string; reason?: string };
+export type SyncAllItem = { key: string; action: SyncAllAction; name: string; format?: string; deckId?: string; workspaceId?: string; siteName?: string; reason?: string; excluded?: boolean };
 export type SyncAllPlan = { items: SyncAllItem[]; counts: Record<SyncAllAction, number> };
 export type SyncAllReportItem = { key: string; name: string; reason?: string };
 export type SyncAllReport = { toLocal: SyncAllReportItem[]; toLeague: SyncAllReportItem[]; skipped: SyncAllReportItem[]; failed: SyncAllReportItem[] };
@@ -1216,9 +1216,17 @@ export async function loadSyncAllPlan(): Promise<SyncAllPlan> {
 /** Apply the confirmed plan. The server recomputes it and applies only items whose action is still
  * the one confirmed; a conflict needs a choice ("local" keeps this computer's copy, "league" the site's). */
 export async function applySyncAll(plan: SyncAllPlan, choices: Record<string, 'local' | 'league' | 'skip'>): Promise<SyncAllReport> {
-  const expected = Object.fromEntries(plan.items.map((item) => [item.key, item.action]));
+  const expected = Object.fromEntries(plan.items.filter((item) => !item.excluded).map((item) => [item.key, item.action]));
   return json(await authorizedFetch('/api/v1/deck-workshop/sync-all', {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ choices, expected }),
+  }));
+}
+
+/** Remember on this computer that "Sync all" leaves these decks alone (or no longer does). */
+export async function setSyncExcluded(items: SyncAllItem[], excluded: boolean): Promise<void> {
+  const ids = [...new Set(items.flatMap((item) => [item.key, ...(item.workspaceId ? [item.workspaceId] : [])]))];
+  await json(await authorizedFetch('/api/v1/deck-workshop/sync-all/excluded', {
+    method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ids, excluded }),
   }));
 }
 
