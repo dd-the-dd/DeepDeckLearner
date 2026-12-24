@@ -712,6 +712,8 @@ export type LocalCompetitionKind = 'single' | 'double' | 'round_robin' | 'round_
 export type CompetitionEntrant = { id: string; name: string; seed: number; agent_id: string; deck_id: string; player_id?: string; agentName?: string; pilotName?: string; kind?: 'human' | 'agent'; playbook?: boolean | 'v2' | 'v3.1';
   /** Drawn once from the tournament seed when the competition started. */
   randomAgent?: boolean; randomDeck?: boolean; deckName?: string;
+  /** Removed by the organizer: ranks last, and every match left goes to the opponent. */
+  disqualified?: boolean;
   /** An AI entrant's character: country flag and portrait seed (`competition_names.entrant_persona`). */
   persona?: import('./PlayerPortrait').Persona };
 export type CompetitionMatch = {
@@ -720,6 +722,10 @@ export type CompetitionMatch = {
   winner: string | null; loser: string | null; score: number[] | null; replayId: string | null;
   jobId?: string; rematch?: boolean; attempts: Array<{ replayId?: string; error?: string }>;
   deckNames?: string[];
+  /** Games won so far in the match being played, in player order. */
+  liveScore?: { wins: number[]; gameNumber?: number | null };
+  /** Decided by the organizer: a win without playing it out, or no result at all. */
+  forfeit?: boolean; cancelled?: boolean;
   /** Bracket feeders: a player id, null (empty slot) or the outcome of an earlier match. */
   sources?: Array<string | null | {match: string; outcome: 'winner' | 'loser'}>; resetAfter?: string;
   group?: string; seriesWins?: number[]; seriesGames?: Array<{winner: string; score: number[] | null; replayId?: string | null}>;
@@ -765,6 +771,13 @@ export async function deleteLocalCompetition(id: string, force = false): Promise
 }
 export async function retryCompetitionMatch(id: string, matchId: string): Promise<LocalCompetition> {
   return json<LocalCompetition>(await authorizedFetch(`/api/v1/local-competitions/${encodeURIComponent(id)}/matches/${encodeURIComponent(matchId)}/retry`, { method: 'POST' }));
+}
+/** End a match for good: `winner` advances or scores the win, null records no result (not in playoffs). */
+export async function endCompetitionMatch(id: string, matchId: string, winner: string | null): Promise<LocalCompetition> {
+  return json<LocalCompetition>(await authorizedFetch(`/api/v1/local-competitions/${encodeURIComponent(id)}/matches/${encodeURIComponent(matchId)}/end`, { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({winner}) }));
+}
+export async function disqualifyCompetitionEntrant(id: string, playerId: string): Promise<LocalCompetition> {
+  return json<LocalCompetition>(await authorizedFetch(`/api/v1/local-competitions/${encodeURIComponent(id)}/entrants/${encodeURIComponent(playerId)}/disqualify`, { method: 'POST' }));
 }
 export async function setCompetitionParallelMatches(id: string, parallelMatches: number): Promise<LocalCompetition> {
   return json<LocalCompetition>(await authorizedFetch(`/api/v1/local-competitions/${encodeURIComponent(id)}`, { method: 'PATCH', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({parallel_matches: parallelMatches}) }));

@@ -567,6 +567,42 @@ def create_app(root: Path | None = None) -> FastAPI:
         except ValueError as error:
             raise HTTPException(status_code=422, detail=str(error)) from error
 
+    @app.post("/api/v1/local-competitions/{competition_id}/matches/{match_id}/end")
+    def end_local_competition_match(
+        competition_id: str,
+        match_id: str,
+        payload: dict[str, Any],
+        x_deepdeck_token: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        authorize(x_deepdeck_token)
+        winner = payload.get("winner")
+        if set(payload) != {"winner"} or not (winner is None or isinstance(winner, str)):
+            raise HTTPException(status_code=422, detail="Send the winner, or null for no result.")
+        try:
+            return local_competitions.end_match(competition_id, match_id, winner)
+        except KeyError as error:
+            raise HTTPException(status_code=404, detail="Competition or match not found.") from error
+        except ValueError as error:
+            raise HTTPException(status_code=422, detail=str(error)) from error
+        except RuntimeError as error:
+            raise HTTPException(status_code=500, detail=str(error)) from error
+
+    @app.post("/api/v1/local-competitions/{competition_id}/entrants/{player_id}/disqualify")
+    def disqualify_local_competition_entrant(
+        competition_id: str, player_id: str, x_deepdeck_token: str | None = Header(default=None)
+    ) -> dict[str, Any]:
+        authorize(x_deepdeck_token)
+        try:
+            return local_competitions.disqualify(competition_id, player_id)
+        except KeyError as error:
+            raise HTTPException(
+                status_code=404, detail="Competition or entrant not found."
+            ) from error
+        except ValueError as error:
+            raise HTTPException(status_code=422, detail=str(error)) from error
+        except RuntimeError as error:
+            raise HTTPException(status_code=500, detail=str(error)) from error
+
     @app.post("/api/v1/local-competitions/{competition_id}/{action}")
     def control_local_competition(
         competition_id: str, action: str, x_deepdeck_token: str | None = Header(default=None)
