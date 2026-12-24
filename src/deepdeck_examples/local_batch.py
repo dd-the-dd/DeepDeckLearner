@@ -973,15 +973,13 @@ async def _one_game(
     idle_seconds = spec.get("humanDecisionTimeoutSeconds")
     if human_ids and idle_seconds is not None:
         payload["humanDecisionTimeoutMs"] = int(idle_seconds) * 1000
+    waiting: dict[str, Any] = {}
     if human_ids:
         # The Engine drops the whole game when the AIs keep a person waiting longer than this
         # (30 s unless asked): a thinking agent needs more over several decisions.
         payload["waitTimeoutMs"] = PERSON_WAIT_MS
-    response = await client.post(
-        "/game/sessions",
-        json=payload,
-        **({"timeout": PERSON_WAIT_MS / 1000 + 10} if human_ids else {}),
-    )
+        waiting["timeout"] = PERSON_WAIT_MS / 1000 + 10
+    response = await client.post("/game/sessions", json=payload, **waiting)
     if response.is_error:
         try:
             detail = response.json().get("error", response.text)
