@@ -475,6 +475,7 @@ async def test_interactive_session_routes_controllers_records_both_sides_and_kee
         )
     payload = json.loads(requests[0].content)
     assert payload["humanPlayerIds"] == ["local-human"]
+    assert payload["waitTimeoutMs"] == 600_000  # A thinking AI never ends the game.
     assert payload["recordAnalytics"] is False
     assert payload["aiControllerByPlayerId"] == {"batch-seat-2": "agent:pilot"}
     assert [request.method for request in requests] == ["POST", "GET"]

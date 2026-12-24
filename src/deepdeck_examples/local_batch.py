@@ -87,6 +87,8 @@ class DecisionRecorder:
 # Against a person, the AI leaves this long between two of its own plays that change the table.
 # Time the person took to answer counts: a click never waits for this pause on top.
 HUMAN_TABLE_HOLD_MS = 900
+# The longest the Engine accepts between two decisions of a person.
+PERSON_WAIT_MS = 600_000
 
 
 def _table_shown(game: Game) -> tuple[Any, ...]:
@@ -971,7 +973,15 @@ async def _one_game(
     idle_seconds = spec.get("humanDecisionTimeoutSeconds")
     if human_ids and idle_seconds is not None:
         payload["humanDecisionTimeoutMs"] = int(idle_seconds) * 1000
-    response = await client.post("/game/sessions", json=payload)
+    if human_ids:
+        # The Engine drops the whole game when the AIs keep a person waiting longer than this
+        # (30 s unless asked): a thinking agent needs more over several decisions.
+        payload["waitTimeoutMs"] = PERSON_WAIT_MS
+    response = await client.post(
+        "/game/sessions",
+        json=payload,
+        **({"timeout": PERSON_WAIT_MS / 1000 + 10} if human_ids else {}),
+    )
     if response.is_error:
         try:
             detail = response.json().get("error", response.text)
