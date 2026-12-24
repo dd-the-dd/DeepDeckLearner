@@ -35,14 +35,35 @@ function renderLibrary(connected = true) {
   return props;
 }
 
-test('rows: the League leads, a linked copy is not listed twice, a deck never sent sits in Only on this computer', () => {
+test('rows: the League leads, a linked copy is not listed twice, a deck never sent sits outside the League folders', () => {
   const { rows, folders } = libraryRows({ league, workspaces, downloaded: [] });
   expect(rows.map((row) => row.name)).toEqual(['Ruby storm', 'Esper control', 'Tempo brew', 'Offline idea']);
   expect(rows[0]).toMatchObject({ leagueId: 'L1', localId: 'localdeck-aaaaaaaaaaaa', here: true, main: 60, rating: 31.2 });
-  expect(rows[3]).toMatchObject({ folderId: 'local:only-here', main: 100, side: 0, keyCards: [{ name: 'Sol Ring' }] });
-  expect(folders.map((folder) => folder.name)).toEqual(['Legacy', 'Storm', 'Only on this computer']);
+  expect(rows[3]).toMatchObject({ folderId: null, main: 100, side: 0, keyCards: [{ name: 'Sol Ring' }] });
+  expect(folders.map((folder) => folder.name)).toEqual(['Legacy', 'Storm']);
   // Offline, the decks here are filed by format.
   expect(libraryRows({ league: null, workspaces, downloaded: [] }).folders.map((folder) => folder.name)).toEqual(['Commander', 'Legacy']);
+});
+
+const download = (id: string, deckId: string, name: string) => ({ id, deckId, name, format: 'legacy', version: 1, colors: [], playableCardCount: 75 });
+
+test('a League deck also downloaded as a list is one deck; other downloads are shown on request', () => {
+  const downloaded = [download('v-old', 'L1', 'Ruby storm'), download('v-other', 'X9', 'Someone else')];
+  render(<DeckLibrary league={league} connected workspaces={workspaces} downloaded={downloaded} onOpenLocal={vi.fn()} onOpenDownloaded={vi.fn()} onCreate={vi.fn()} onChanged={vi.fn(async () => undefined)} />);
+  expect(screen.getAllByRole('button', { name: /^Open folder/ }).map((item) => item.getAttribute('aria-label'))).toEqual(['Open folder Legacy, 2 decks']);
+  expect(screen.queryByText('Someone else')).toBeNull();
+  expect(screen.getByText(/1 downloaded deck not in your League library/)).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'Show' }));
+  expect(screen.getByText('Someone else')).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('radio', { name: 'All decks' }));
+  expect(screen.getAllByRole('button', { name: 'Ruby storm' })).toHaveLength(1);
+});
+
+test('while the League listing loads, the page says so instead of looking empty', () => {
+  render(<DeckLibrary league={null} loading connected={false} workspaces={[]} downloaded={[]} onOpenLocal={vi.fn()} onOpenDownloaded={vi.fn()} onCreate={vi.fn()} onChanged={vi.fn(async () => undefined)} />);
+  expect(screen.getByRole('status')).toHaveTextContent('Loading your League decks');
+  expect(screen.queryByText(/Connect your League account/)).toBeNull();
+  expect(screen.queryByText('Start with an idea')).toBeNull();
 });
 
 test('sorting, filters, tri-state tags and tag series', () => {
@@ -74,6 +95,27 @@ test('folders open, the selection bar tags the whole selection tri-state', async
   expect(within(menu).getByRole('menuitemcheckbox', { name: /contender/ })).toHaveAttribute('aria-checked', 'mixed');
   fireEvent.click(within(menu).getByRole('menuitemcheckbox', { name: /contender/ }));
   await waitFor(() => expect(api.tagDecks).toHaveBeenCalledWith({ leagueIds: ['L2', 'L3'], localIds: [], add: ['contender'], remove: [] }));
+});
+
+test('the stamp puts a tag on each deck clicked, takes it off on a second click, and undoes a failure', async () => {
+  const props = renderLibrary();
+  fireEvent.click(screen.getByRole('radio', { name: 'All decks' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Tag stamp ▾' }));
+  fireEvent.click(within(screen.getByRole('dialog', { name: 'Choose the tag to stamp' })).getByRole('button', { name: 'meta' }));
+  const deck = () => screen.getByRole('checkbox', { name: 'Stamp Ruby storm' });
+  fireEvent.click(screen.getByRole('button', { name: 'Ruby storm' }));
+  expect(deck()).toHaveAttribute('aria-checked', 'true');
+  expect(props.onOpenLocal).not.toHaveBeenCalled();
+  await waitFor(() => expect(api.tagDecks).toHaveBeenLastCalledWith({ leagueIds: ['L1'], localIds: [], add: ['meta'], remove: [] }));
+  fireEvent.click(deck());
+  await waitFor(() => expect(api.tagDecks).toHaveBeenLastCalledWith({ leagueIds: ['L1'], localIds: [], add: [], remove: ['meta'] }));
+  vi.mocked(api.tagDecks).mockRejectedValueOnce(new Error('The League is unavailable.'));
+  fireEvent.click(deck());
+  expect(await screen.findByText(/Ruby storm was not tagged: The League is unavailable/)).toBeInTheDocument();
+  expect(deck()).toHaveAttribute('aria-checked', 'false');
+  fireEvent.click(screen.getByRole('button', { name: 'Done' }));
+  await waitFor(() => expect(props.onChanged).toHaveBeenCalled());
+  expect(screen.getByRole('checkbox', { name: 'Select Ruby storm' })).toBeInTheDocument();
 });
 
 test('every heading sorts the list and a second click reverses it; filters sit under the headings', () => {

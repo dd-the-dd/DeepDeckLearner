@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type FormEvent, type MouseEvent, type ReactNode } from 'react';
 
 import ConfirmPanel from './ConfirmPanel';
 import { DeckPlaybookBadge } from './DeckPlaybookStatus';
@@ -12,7 +12,7 @@ import {
   type DeckLibrary as LeagueLibrary, type DeckSummary, type DeckWorkspaceSummary,
 } from './api';
 import {
-  COLUMNS, DOWNLOADED_FOLDER, DRAFT_TAG, NO_FILTERS, allTags, tagClass, filterRows, firstDirection, folderPath,
+  COLUMNS, DRAFT_TAG, NO_FILTERS, allTags, tagClass, filterRows, firstDirection, folderPath,
   libraryRows, sortRows, tagSeries, tagState, tileKeyCards, type LibraryFolder, type LibraryRow, type RowFilters,
   type SortDirection, type SortKey,
 } from './deck-library';
@@ -23,7 +23,7 @@ import './deck-library.css';
 
 type View = 'folders' | 'all';
 type Layout = 'tiles' | 'list';
-type Menu = 'tags' | 'move' | 'sort' | 'pull' | 'folder' | null;
+type Menu = 'stamp' | 'tags' | 'move' | 'sort' | 'pull' | 'folder' | null;
 const PREFS = 'deepdeck.deckLibrary';
 const folderKey = (id: string) => `folder:${id}`;
 
@@ -60,9 +60,11 @@ const plural = (count: number, word: string) => `${count} ${word}${count === 1 ?
 /** The Decks page library, shaped like the site's: one selection bar, Folders | All decks,
  * Tiles | List, sortable and filterable columns, owner tags and key cards. With a League
  * account the League's decks and folders lead; offline, the decks on this computer by format. */
-export default function DeckLibrary({ league, leagueError, connected, workspaces, downloaded, onOpenLocal, onOpenDownloaded, onCreate, onChanged }: {
+export default function DeckLibrary({ league, leagueError, loading = false, connected, workspaces, downloaded, onOpenLocal, onOpenDownloaded, onCreate, onChanged }: {
   league: LeagueLibrary | null;
   leagueError?: string;
+  /** The League listing is on its way: say so instead of showing an empty or a partial library. */
+  loading?: boolean;
   connected: boolean;
   workspaces: DeckWorkspaceSummary[];
   downloaded: DeckSummary[];
@@ -91,10 +93,20 @@ export default function DeckLibrary({ league, leagueError, connected, workspaces
   const [pullAll, setPullAll] = useState(false);
   useEffect(() => { try { window.localStorage.setItem(PREFS, JSON.stringify({ view, layout, sort, direction })); } catch { /* storage is optional */ } }, [view, layout, sort, direction]);
 
-  const { rows, folders } = useMemo(() => libraryRows({ league: connected ? league : null, workspaces, downloaded }), [connected, league, workspaces, downloaded]);
+  const [showOthers, setShowOthers] = useState(false);
+  /** The tag stamp: each click on a deck puts this tag on it, or takes it off. */
+  const [stamp, setStamp] = useState('');
+  /** Tags just stamped, shown before the League listing is read again. */
+  const [stamped, setStamped] = useState<Record<string, string[]>>({});
+  const stamping = useRef<Promise<unknown>>(Promise.resolve());
+  const { rows: sourceRows, folders } = useMemo(() => libraryRows({ league: connected ? league : null, workspaces, downloaded }), [connected, league, workspaces, downloaded]);
+  const allRows = useMemo(() => sourceRows.map((row) => (stamped[row.key] ? { ...row, tags: stamped[row.key] } : row)), [sourceRows, stamped]);
   const folderById = useMemo(() => new Map(folders.map((item) => [item.id, item])), [folders]);
   const folderName = (row: LibraryRow) => (row.folderId ? folderById.get(row.folderId)?.name ?? '' : 'My decks');
   const searching = Boolean(query.trim());
+  // The page mirrors the League library; other downloaded lists appear on request or in a search.
+  const others = connected ? allRows.filter((row) => row.downloaded).length : 0;
+  const rows = useMemo(() => (connected && !showOthers && !searching ? allRows.filter((row) => !row.downloaded) : allRows), [allRows, connected, showOthers, searching]);
   const flat = view === 'all' || searching;
   const shownFolders: LibraryFolder[] = flat ? [] : folders.filter((item) => item.parentId === folder);
   const shownRows = useMemo(() => {
@@ -149,6 +161,29 @@ export default function DeckLibrary({ league, leagueError, connected, workspaces
       return `${state === 'true' ? 'Removed' : 'Added'} “${tag}” ${state === 'true' ? 'from' : 'on'} ${plural(taggable.length, 'deck')}.`;
     }, false);
   };
+
+  function stampDeck(row: LibraryRow) {
+    if (row.downloaded) { setNotice({ tone: 'warn', text: `${row.name} is not in your League library: it takes no tags.` }); return; }
+    const on = row.tags.includes(stamp);
+    const mark = (tags: string[]) => setStamped((current) => ({ ...current, [row.key]: tags }));
+    const before = row.tags;
+    setNotice(null);
+    mark(on ? before.filter((tag) => tag !== stamp) : [...before, stamp]);
+    // One save after the other, so quick clicks never cross.
+    stamping.current = stamping.current.then(() => tagDecks({ leagueIds: row.leagueId ? [row.leagueId] : [], localIds: !row.leagueId && row.localId ? [row.localId] : [], add: on ? [] : [stamp], remove: on ? [stamp] : [] })).catch((reason: unknown) => {
+      mark(before);
+      setNotice({ tone: 'error', text: `${row.name} was not tagged: ${reason instanceof Error ? reason.message : 'the League did not confirm it.'}` });
+    });
+  }
+  /** While stamping, a click anywhere on a deck stamps it instead of opening or ticking it. */
+  const stampClick = (row: LibraryRow) => (stamp ? (event: MouseEvent) => { event.preventDefault(); event.stopPropagation(); stampDeck(row); } : undefined);
+  const startStamp = (tag: string) => { setStamp(tag); setPicked(new Set()); setMenu(null); setNewName(''); setNotice(null); };
+  async function endStamp() {
+    setStamp('');
+    await stamping.current;
+    await onChanged().catch(() => undefined);
+    setStamped({});
+  }
 
   const moveTo = (target: string | null, label: string) => act(async () => {
     await moveDecksToFolder(pickedRows.flatMap((row) => row.leagueId ? [row.leagueId] : []), target, pickedFolders.map(({ id, name }) => ({ id, name })));
@@ -219,7 +254,7 @@ export default function DeckLibrary({ league, leagueError, connected, workspaces
   return <section className="dl" aria-labelledby="dl-title">
     <header className="dl-head">
       <nav className="dl-crumbs" aria-label="Folder">
-        <h2 id="dl-title">{folder && !flat ? <button type="button" className="dl-link" onClick={() => openFolder(null)}>My decks</button> : <>My decks <small>{rows.length}</small></>}</h2>
+        <h2 id="dl-title">{folder && !flat ? <button type="button" className="dl-link" onClick={() => openFolder(null)}>My decks</button> : <>My decks {!loading && <small>{rows.length}</small>}</>}</h2>
         {!flat && path.map((step, index) => <span key={step.id}><span aria-hidden="true">›</span> {index === path.length - 1 ? <strong aria-current="location">{step.name}</strong> : <button type="button" className="dl-link" onClick={() => openFolder(step.id)}>{step.name}</button>}</span>)}
       </nav>
       <div className="dl-tools">
@@ -236,6 +271,13 @@ export default function DeckLibrary({ league, leagueError, connected, workspaces
             <button type="button" className="dl-primary" disabled={busy || !pullTags.length} onClick={() => void pull()}>Pull {plural(pullMatches.length, 'deck')}</button>
           </div>}
         </div>}
+        <div className="dl-anchor"><button type="button" className="dl-tool" aria-haspopup="dialog" aria-expanded={menu === 'stamp'} aria-pressed={Boolean(stamp)} onClick={() => (stamp ? void endStamp() : setMenu(menu === 'stamp' ? null : 'stamp'))}>{stamp ? 'Stop stamping' : 'Tag stamp ▾'}</button>
+          {menu === 'stamp' && <div className="dl-pop dl-pop-right" role="dialog" aria-label="Choose the tag to stamp">
+            <span className="dl-pop-head">Choose a tag, then click the decks</span>
+            <div className="dl-chips">{tags.map((tag) => <button key={tag} type="button" className={tagClass(tag)} onClick={() => startStamp(tag)}>{tag}</button>)}</div>
+            <form className="dl-new" onSubmit={(e) => { e.preventDefault(); const tag = newName.trim().toLowerCase(); if (tag) startStamp(tag); }}><input value={newName} maxLength={64} placeholder="New tag…" aria-label="New tag to stamp" onChange={(e) => setNewName(e.target.value)} /><button type="submit" className="dl-tool" disabled={!newName.trim()}>Use</button></form>
+          </div>}
+        </div>
         {layout === 'tiles' && <div className="dl-anchor"><button type="button" className="dl-tool dl-sort" aria-haspopup="menu" aria-expanded={menu === 'sort'} onClick={() => setMenu(menu === 'sort' ? null : 'sort')}><span>Sort</span> <strong>{COLUMNS.find((column) => column.key === sort)?.long}</strong> {direction === 'asc' ? '▲' : '▼'}</button>
           {menu === 'sort' && <div className="dl-pop dl-pop-right" role="menu">{columns.map((column) => <button key={column.key} type="button" role="menuitemradio" aria-checked={column.key === sort} className="dl-item" onClick={() => sortBy(column.key)}><span className="dl-mark" aria-hidden="true">{column.key === sort ? '✓' : ''}</span>{column.long}<small>{column.key === sort ? 'again to reverse' : firstDirection(column.key) === 'asc' ? 'A → Z' : 'highest first'}</small></button>)}</div>}
         </div>}
@@ -244,11 +286,12 @@ export default function DeckLibrary({ league, leagueError, connected, workspaces
       </div>
     </header>
     <label className="dl-search"><span aria-hidden="true">⌕</span><input type="search" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search decks, tags, key cards…" aria-label="Search your decks" /></label>
-    {!connected && <Notice>Connect your League account to see your League decks, their folders, ratings and key cards. Until then, the decks on this computer are filed by format.</Notice>}
+    {!connected && !loading && <Notice>Connect your League account to see your League decks, their folders, ratings and key cards. Until then, the decks on this computer are filed by format.</Notice>}
     {leagueError && <Notice tone="error">{leagueError}</Notice>}
+    {loading ? <div className="dl-loading" role="status"><span className="dl-spinner" aria-hidden="true" />Loading your League decks…</div> : <>
     {layout === 'tiles' && <div className="dl-filters" role="group" aria-label="Filters">{tileFilters.map(([key, label]) => <label key={key}>{label}{filterControl(key)}</label>)}</div>}
 
-    <div className={`dl-bar${picked.size ? ' on' : ''}`}>
+    {stamp ? <div className="dl-bar on dl-stamp-bar" role="status"><span>Stamping</span> <TagChip tag={stamp} /> <span className="dl-bar-hint">Click a deck to add this tag, click again to remove it.</span><button type="button" className="dl-clear" onClick={() => void endStamp()}>Done</button></div> : <div className={`dl-bar${picked.size ? ' on' : ''}`}>
       <Tick state={allState} label="Select every deck and folder shown" onChange={toggleAll} disabled={!shownKeys.length} />
       {!picked.size ? <span className="dl-bar-hint">Tick decks or folders, then edit, tag, move or delete them together.</span> : <>
         <strong>{what} selected</strong>
@@ -267,13 +310,13 @@ export default function DeckLibrary({ league, leagueError, connected, workspaces
             <button type="button" role="menuitem" className="dl-item" disabled={busy || folder === null} onClick={() => void moveTo(null, 'My decks')}>Top of My decks{folder === null && <small>here</small>}</button>
             {folders.filter((item) => !item.pseudo && !pickedFolders.some((own) => own.id === item.id)).map((item) => <button key={item.id} type="button" role="menuitem" className="dl-item" style={{ paddingLeft: `${8 + 14 * (folderPath(folders, item.id).length)}px` }} disabled={busy || item.id === folder} onClick={() => void moveTo(item.id, item.name)}><FolderIcon />{item.name}{item.id === folder && <small>here</small>}</button>)}
             <form className="dl-new" onSubmit={(e) => newFolder(e, true)}><input value={newName} maxLength={80} placeholder="New folder…" aria-label="New folder name" onChange={(e) => setNewName(e.target.value)} /><button type="submit" className="dl-tool" disabled={busy || !newName.trim()}>Move</button></form>
-            {pickedRows.some((row) => !row.leagueId) && <small className="dl-pop-note">Decks only on this computer stay in their folder: sync them to the League first.</small>}
+            {pickedRows.some((row) => !row.leagueId) && <small className="dl-pop-note">Decks only on this computer cannot be filed: sync them to the League first.</small>}
           </div>}
         </div>
         <button type="button" className="dl-bar-btn" disabled={busy} onClick={() => { setConfirming(true); setMenu(null); }}>Delete</button>
         <button type="button" className="dl-clear" onClick={() => { setPicked(new Set()); setMenu(null); }}>Clear selection</button>
       </>}
-    </div>
+    </div>}
 
     {confirming && <ConfirmPanel title={`Delete ${what}?`} confirmLabel="Delete" busyLabel="Deleting…" busy={busy} onConfirm={() => void remove()} onCancel={() => setConfirming(false)}>
       <ul>{[...pickedFolders.map((item) => item.name), ...pickedRows.map((row) => row.name)].map((name, index) => <li key={`${name}-${index}`}>{name}</li>)}</ul>
@@ -296,12 +339,12 @@ export default function DeckLibrary({ league, leagueError, connected, workspaces
     </EmptyState>}
 
     {layout === 'tiles' && shownRows.length > 0 && <ul className="dl-tiles">{shownRows.map((row) => {
-      const on = picked.has(row.key);
-      return <li key={row.key} className={on ? 'sel' : ''}>
-        <Tick state={on ? 'true' : 'false'} label={`Select ${row.name}`} onChange={() => toggle(row.key)} />
+      const on = stamp ? row.tags.includes(stamp) : picked.has(row.key);
+      return <li key={row.key} className={`${on ? 'sel' : ''}${stamp ? ' stamping' : ''}`} onClickCapture={stampClick(row)}>
+        <Tick state={on ? 'true' : 'false'} label={stamp ? `Stamp ${row.name}` : `Select ${row.name}`} onChange={() => toggle(row.key)} />
         <KeyCardFan row={row} />
         <div className="dl-info">
-          <div className="dl-title"><button type="button" className="dl-name" onClick={() => { setPicked(new Set([row.key])); void (row.localId ? onOpenLocal(row.localId) : row.downloaded ? onOpenDownloaded(row.downloaded) : undefined); }} disabled={!row.localId && !row.downloaded} title={row.localId || row.downloaded ? 'Open in the deck editor' : 'Tick it and choose Edit to copy it here and open it'}>{row.name}</button>
+          <div className="dl-title"><button type="button" className="dl-name" onClick={() => { setPicked(new Set([row.key])); void (row.localId ? onOpenLocal(row.localId) : row.downloaded ? onOpenDownloaded(row.downloaded) : undefined); }} disabled={!stamp && !row.localId && !row.downloaded} title={row.localId || row.downloaded ? 'Open in the deck editor' : 'Tick it and choose Edit to copy it here and open it'}>{row.name}</button>
             <span className="dl-rating" title={row.rating == null ? 'No official game yet' : `League rating: mu − 3 sigma, from ${plural(row.ratingGames, 'official game')}`}>Rating <strong>{rating(row)}</strong></span></div>
           <div className="dl-meta">
             {flat && row.folderId !== null && <span className="dl-muted"><FolderIcon />{folderName(row)}</span>}
@@ -323,9 +366,9 @@ export default function DeckLibrary({ league, leagueError, connected, workspaces
         <tr className="dl-filter-row"><td />{columns.map((column) => <td key={column.key}>{filterControl(column.key)}</td>)}</tr>
       </thead>
       <tbody>{shownRows.map((row) => {
-        const on = picked.has(row.key);
-        return <tr key={row.key} className={on ? 'sel' : ''}>
-          <td className="dl-col-tick"><Tick state={on ? 'true' : 'false'} label={`Select ${row.name}`} onChange={() => toggle(row.key)} /></td>
+        const on = stamp ? row.tags.includes(stamp) : picked.has(row.key);
+        return <tr key={row.key} className={`${on ? 'sel' : ''}${stamp ? ' stamping' : ''}`} onClickCapture={stampClick(row)}>
+          <td className="dl-col-tick"><Tick state={on ? 'true' : 'false'} label={stamp ? `Stamp ${row.name}` : `Select ${row.name}`} onChange={() => toggle(row.key)} /></td>
           <td className="dl-cell-name">{row.name}{connected && !row.here && <small className="dl-muted"> · League only</small>}</td>
           {flat && <td className="dl-muted">{folderName(row)}</td>}
           <td>{formatLabel(row.format)}</td>
@@ -338,7 +381,8 @@ export default function DeckLibrary({ league, leagueError, connected, workspaces
         </tr>;
       })}</tbody>
     </table></div>}
-    {folder === DOWNLOADED_FOLDER && !flat && <small className="dl-muted">Other players' decks downloaded here. Open one to make your own copy, which you can tag and move.</small>}
+    {others > 0 && !searching && folder === null && <p className="dl-others dl-muted">{plural(others, 'downloaded deck')} not in your League library. <button type="button" className="dl-link" aria-pressed={showOthers} onClick={() => { setShowOthers(!showOthers); setPicked(new Set()); }}>{showOthers ? 'Hide' : 'Show'}</button></p>}
+    </>}
   </section>;
 }
 

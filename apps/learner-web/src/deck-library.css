@@ -118,3 +118,11 @@ button.deck-tag { cursor: pointer; font-size: 13px; padding: 4px 11px; }
 .deck-key-star.on { color: var(--gold); }
 .deck-key-star:disabled { cursor: default; opacity: .4; }
 .deck-key-reset { border: 0; background: none; padding: 0; color: var(--gold); text-decoration: underline; cursor: pointer; }
+.dl-loading { display: flex; align-items: center; justify-content: center; gap: 12px; min-height: 180px; color: var(--muted); font-size: 14px; }
+.dl-spinner { width: 20px; height: 20px; border: 2px solid var(--line); border-top-color: var(--gold); border-radius: 50%; animation: dl-spin .9s linear infinite; }
+.dl-others { margin: 14px 0 0; font-size: 13px; }
+@keyframes dl-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .dl-spinner { animation-duration: 4s; } }
+.dl .stamping, .dl .stamping button { cursor: copy; }
+.dl-stamp-bar { flex-wrap: wrap; }
+.dl-tool[aria-pressed="true"] { border-color: var(--gold); color: var(--gold); }

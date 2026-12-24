@@ -34,6 +34,8 @@ export type LeagueConnection = {
 export type DeckSyncStatus = {
   linked: boolean;
   workspaceId: string | null;
+  /** The League deck this copy belongs to. */
+  deckId?: string | null;
   publishedVersionId: string | null;
   needsUpload: boolean;
   needsPublishing: boolean;

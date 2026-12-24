@@ -112,6 +112,7 @@ def sync_summary(deck: dict[str, Any]) -> dict[str, Any]:
     return {
         "linked": bool(sync.get("workspaceId")),
         "workspaceId": sync.get("workspaceId"),
+        "deckId": sync.get("deckId"),
         "publishedVersionId": sync.get("publishedVersionId"),
         "needsUpload": sync.get("syncedFingerprint") != current,
         "needsPublishing": not sync.get("publishedVersionId")

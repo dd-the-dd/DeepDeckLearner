@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
 import re
 import secrets
@@ -138,6 +139,7 @@ from .playbooks import (
     compile_agent_playbooks,
     save_playbook_overlay,
 )
+from .replaced_downloads import replace_downloads
 from .replay_lock import ReplayStorageBusyError
 from .research import search_cards as research_cards
 from .research import search_decks as research_decks
@@ -1400,6 +1402,19 @@ def create_app(root: Path | None = None) -> FastAPI:
             raise HTTPException(status_code=422, detail=f"{key} must be a list of strings.")
         return value
 
+    def one_copy_per_deck() -> None:
+        """After a copy from the League: the older downloaded lists of these decks step aside."""
+        in_use = {
+            str(entrant.get("deck_id"))
+            for competition in local_competitions.list()
+            if competition.get("status") != "completed"
+            for entrant in competition.get("entrants", [])
+        }
+        try:
+            replace_downloads(resolved_root, in_use)
+        except (OSError, ValueError):
+            logging.getLogger(__name__).exception("Could not replace the downloaded lists.")
+
     @app.get("/api/v1/deck-library")
     def deck_library(
         tag: Annotated[list[str] | None, Query()] = None, match: str = "any"
@@ -1484,6 +1499,7 @@ def create_app(root: Path | None = None) -> FastAPI:
             )
         except (OSError, ValueError) as error:
             raise sync_error(error) from error
+        one_copy_per_deck()
         adopt(*(item["localDeckId"] for item in report["pulled"]))
         return report
 
@@ -1519,6 +1535,7 @@ def create_app(root: Path | None = None) -> FastAPI:
             report = apply_sync_all(resolved_root, choices, expected)
         except (OSError, ValueError) as error:
             raise sync_error(error) from error
+        one_copy_per_deck()
         adopt(*library_deck_ids(resolved_root))
         return report
 
@@ -1549,6 +1566,7 @@ def create_app(root: Path | None = None) -> FastAPI:
             imported = import_server_workspace(resolved_root, workspace_id)
         except (OSError, ValueError) as error:
             raise sync_error(error) from error
+        one_copy_per_deck()
         adopt(imported.get("id"))
         return imported
 
