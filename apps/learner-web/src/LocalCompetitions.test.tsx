@@ -989,12 +989,15 @@ test('disqualifying an entrant is confirmed first, then shown in the standings',
   vi.mocked(api.loadLocalCompetition).mockResolvedValue({...competition, standings});
   vi.mocked(api.disqualifyCompetitionEntrant).mockResolvedValue({...competition, standings, entrants: [competition.entrants[0], {...competition.entrants[1], disqualified: true}]});
   render(<CompetitionHistory initialId="c1" onCreate={vi.fn()} onWatch={vi.fn()} onReplays={vi.fn()}/>);
-  fireEvent.click(await screen.findByRole('button', {name: 'Disqualify Combo pilot'}));
+  const options = await screen.findByRole('button', {name: 'Options for Combo pilot'});
+  expect(screen.queryByRole('button', {name: /Disqualify/})).toBeNull();
+  fireEvent.click(options);
+  fireEvent.click(screen.getByRole('button', {name: 'Disqualify Combo pilot'}));
   expect(api.disqualifyCompetitionEntrant).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole('button', {name: 'Disqualify'}));
   expect(await screen.findByText('Disqualified')).toBeInTheDocument();
   expect(api.disqualifyCompetitionEntrant).toHaveBeenCalledWith('c1', 'p2');
-  expect(screen.queryByRole('button', {name: /^Disqualify /})).toBeNull();
+  expect(screen.queryByRole('button', {name: 'Options for Combo pilot'})).toBeNull();
 });
 
 test('AI names can be read in English everywhere on the page, and the choice is kept', async () => {
