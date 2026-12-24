@@ -29,12 +29,18 @@ from .petri_kinds import (
     in_play_places,
     register_kind,
 )
-from .petri_net import BIG_GUARD, Lin, PetriNet, merge_duplicates
+from .petri_net import BIG_GUARD, Lin, PetriNet, Transition, merge_duplicates
 from .petri_turn import add_control_net
+from .petri_zones import COMBAT_ZONES
 
 
 class NetBuilder(StackBuilder):
     """Compiles two decklists (with their Engine `rules`) into a `PetriNet`, through the v1 graph."""
+
+    def combat_is_over(self) -> None:
+        """Drop the moves that can never be made: a sorcery on an attacking or a blocking creature."""
+        for name in [name for name, t in self.net.transitions.items() if _never_in_a_main_phase(t)]:
+            del self.net.transitions[name]
 
     def build(self) -> PetriNet:
         """Order: card places, statics (they change casts), triggers and abilities, casts, control."""
@@ -232,9 +238,20 @@ class NetBuilder(StackBuilder):
         self.draw_signals()
         self.stack_waits()
         self.draws_atomic()
+        for side in self.net.players:
+            # what a player gave up by its own plays, for a reading several turns long (`turn_tree`): no move reads it
+            for own in ("paid", "drew"):
+                self.net.place(f"{own}:{side}", "rule", side)
+        self.combat_is_over()
         merge_duplicates(self.net)
         self.net.builder_base_kinds = self.base_kinds
         return self.net
+
+
+def _never_in_a_main_phase(t: Transition) -> bool:
+    """A move made only in a main phase that takes a creature from where it is only during a combat."""
+    return any(p.startswith("window:sorcery:") for p, _ in (*t.reads, *t.inputs)) and \
+        any(p.split(":", 1)[0] in COMBAT_ZONES for p, _ in t.inputs)
 
 
 def build_petri_net(deck_a: Sequence[Mapping[str, Any]], deck_b: Sequence[Mapping[str, Any]] = (),

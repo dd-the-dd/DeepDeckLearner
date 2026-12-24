@@ -50,6 +50,10 @@ def _counts_colors_spent(definition: Mapping[str, Any]) -> bool:
                for r in definition.get("rules") or [] if isinstance(r, Mapping))
 
 
+OUT_OF_PLAY = frozenset({"hand", "gy", "lib", "libSeen", "exile", "known", "discarded"})
+"""Places of a card that is not on the battlefield."""
+
+
 class ManaBuilder(EffectsBuilder):
     """Mana costs, payments and mana abilities."""
 
@@ -320,6 +324,15 @@ class ManaBuilder(EffectsBuilder):
         between the two hits of double strike is `struck`."""
         ready = next((arc for arc in t.reads if arc[0] == f"bf:{side}:{name}"), None)
         if ready is None:
+            return [t]
+        if (side, name) in self.net.kinds and (side, name, t.provenance.get("ability")) not in self.holdable and \
+                not any(p.split(":", 2)[1:] == [side, name] and p.split(":", 1)[0] not in OUT_OF_PLAY
+                        for arcs in (t.inputs, t.outputs, t.reads) for p, _ in arcs if p != ready[0]):
+            # the move does nothing to its source, which only has to be in play: one move that looks for it
+            # anywhere (a variant per place made most of a net: places x targets x cards discarded)
+            t.reads = [arc for arc in t.reads if arc is not ready]
+            t.guards.append(self._count_guard(side, name, ">=", 1.0))
+            t.provenance = {**t.provenance, "sourceAnywhere": True}
             return [t]
         zones = [z for z in (*SACRIFICE_ZONES, "struck", "blocking", "blockedKind") if z != "bf"] \
             if (side, name) in self.net.kinds else ["tapped"]

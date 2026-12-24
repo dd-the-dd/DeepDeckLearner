@@ -267,11 +267,19 @@ def _tree_variant(variant: str | None) -> str | None:
 def _deck_library(root: Path, game_format: str, engine_url: str) -> list[Any]:
     """The saved decks of a format, for Playbook v5 to guess the opponent's from. The cards of a deck get
     their rules when it is first guessed."""
-    from deepdeck_learner.card_models import card_identifier, compile_oracle_rules
+    from deepdeck_learner.card_models import (
+        CardModelError,
+        card_identifier,
+        compile_oracle_rules,
+        enrich_card_characteristics,
+    )
 
     from .net_tree import deck_list
 
     def with_rules(cards: Sequence[Any]) -> list[Any]:
+        # (the saved decks have no printed power: its creatures would be read as harmless)
+        with contextlib.suppress(CardModelError):
+            cards = enrich_card_characteristics(root, [dict(c) for c in cards])
         rules = compile_oracle_rules(root, engine_url, [dict(c) for c in cards])
         return [{**c, "rules": rules.get(card_identifier(c), c.get("rules") or [])} for c in cards]
 

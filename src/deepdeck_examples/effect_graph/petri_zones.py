@@ -52,6 +52,8 @@ IN_PLAY_ZONES = (*BATTLEFIELD_ZONES, "struck", "done")
 its combat damage (`done`) an attacker is still on the battlefield, and still attacking."""
 IDLE_ZONES = ("bf", "tapped", "new")
 """Where a creature out of combat is: ready, tapped, or arrived this turn."""
+COMBAT_ZONES = frozenset(IN_PLAY_ZONES) - frozenset(IDLE_ZONES)
+"""Where a creature is only during a combat."""
 SACRIFICE_ZONES = (*IDLE_ZONES, "atk", "done")
 """Where a creature may be sacrificed from: ready, tapped, just arrived, or attacking unblocked
 (before or after its combat damage; it then deals none). A blocked or blocking creature is held by

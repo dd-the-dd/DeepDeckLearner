@@ -24,9 +24,30 @@ class _Base:
     def __init__(s,e,compte): s.e=e; s.net=e.net; s.c=compte; s.notes={}; s.coups={}; s.trace=None; s.coince=None; s.dus=[t for t in s.net.transitions.values() if t.kind in('delve','discard') and not t.urgent]; s.tirs=[t for t in s.net.transitions.values() if t.kind=='draw']
     def note(s,root,m,q):
         k=marking_key(m)
-        if k not in s.notes: s.notes[k]=s.e.signed(root,m,"me")
+        if k not in s.notes: s.notes[k]=s.e.signed(s.racine(root,m),m,"me")
         return s.notes[k] if q=="me" else -s.notes[k]
+    def racine(s,root,m):
+        """D'ou les parts se comptent: la vie que chacun a payee et les cartes qu'il a pigees sont de son fait,
+        pas un progres de l'autre (`WinShare.invested`); elles pesent par ce qu'il lui reste a perdre."""
+        r=root
+        for q in("me","opponent"):
+            vie,pige=m.get(f"paid:{q}",0),m.get(f"drew:{q}",0)
+            if not vie and not pige: continue
+            if r is root: r=dict(root)
+            for p,b in s.e.routes.get(q,()):
+                if p==f"lifeLost:{q}": r[p]=r.get(p,0)+vie
+                elif p in s.e._drawn[q] and s.e._outlasts(m,p,b): r[p]=r.get(p,0)+pige
+        return r
+    @staticmethod
+    def sien(q,avant,apres,plus=None):
+        """`apres`, ou la vie que q vient de perdre par son propre coup est notee comme payee."""
+        v=apres.get(f"lifeLost:{q}",0)-avant.get(f"lifeLost:{q}",0)
+        if plus is not None: v=min(v,plus)
+        return {**apres,f"paid:{q}":apres.get(f"paid:{q}",0)+v} if v>0 else apres
     def tire(s,m,q,ordre):
+        n=s.une_pioche(m,q,ordre)
+        return n if n is None else {**n,f"drew:{q}":n.get(f"drew:{q}",0)+1}
+    def une_pioche(s,m,q,ordre):
         """La carte suivante de l'ordre tire; sans transition de pioche a son nom, une carte que le reseau ne connait pas."""
         L=ordre[q]; i=next((i for i,c in enumerate(L) if m.get(f"lib:{q}:{c}",0)>=1),None); c=L[i] if i is not None else None
         d=s.net.transitions.get(f"draw:{q}:{c}")
@@ -106,7 +127,7 @@ class _Base:
             B+=[x for _,x in seat._natural_block_sets(m,NO_LANDMARKS,seat._blocks)]
         F=[]
         for x in B:
-            z,_=e.fight(q,x,root); F.append(z)
+            z,_=e.fight(q,x,s.racine(root,x)); F.append(z)
         return min(F,key=lambda z:s.note(root,z,q))
     def depart(s,l): return l.position
     def suite(s,line,root,tirage,tours):
@@ -176,7 +197,7 @@ class TurnTree(_Base):
             e=s.e; m=e.net.settle(m); r=e.result(m,"me")
             if r is None:
                 a=e.where(m)[0] or "me"; w=e.block_sets; e.block_sets=2; s.c["lectures"]+=1
-                try: r=e._turn(a,m,root,s.combats,())[0]*(1 if a=="me" else -1)
+                try: r=e._turn(a,m,s.racine(root,m),s.combats,())[0]*(1 if a=="me" else -1)
                 finally: e.block_sets=w
             v=s.notes[k]=r
         return v if q=="me" else -v
@@ -230,7 +251,8 @@ class TurnTree(_Base):
             n=dict(m); n[r]-=1; n[f"hand:{q}"]-=1; ok=True
             for c in a["costs"]:
                 k=c["kind"]
-                if k=="payLife": n[f"lifeLost:{q}"]=n.get(f"lifeLost:{q}",0)+1
+                if k=="payLife":
+                    for p in(f"lifeLost:{q}",f"paid:{q}"): n[p]=n.get(p,0)+1
                 elif k=="exileCard":
                     L=[p for p,v in n.items() if v>=1 and p.startswith(f"hand:{q}:") and matches(s.cartes[q].get(p.split(":",2)[2],{}),c.get("where"))]
                     if not L: ok=False; break
@@ -361,6 +383,30 @@ class TurnTree(_Base):
             s.c["coups au tour de l'autre"]+=1; m=s.annonce(r,m,b[2],root)
         return m
     # -- un tour
+    paires=4
+    def liste(s,seat,m,q,root):
+        """Les coups de q a cette position: [note, transition, etapes, position apres]."""
+        k=marking_key(m); L=s.coups.get(k)
+        if L is None:
+            L=[]
+            for mv,c in seat.all_my_moves.moves(m,greedy_only=True):
+                t=s.net.transitions[mv[-1].transition]
+                if t.kind not in PLAYS or t.id in s.net.aimless: continue
+                if s.net.waiting(c): c=s.net.resolve_held(c)
+                c=s.sien(q,m,c); L.append([s.note(root,c,q)+(.02 if t.kind=="land" else 0),t.id,mv,c])
+            s.coups[k]=L; s.c["positions"]+=1; s.c["coups"]+=len(L)
+        return L
+    def deux_temps(s,seat,m,q,root,L,v0):
+        """Aucun coup ne rapporte seul: le premier de la meilleure paire (se defausser, puis reanimer), ou None."""
+        k=("2",marking_key(m)); r=s.coups.get(k)
+        if r is None:
+            P=[]
+            for x in sorted(L,key=lambda x:(-x[0],x[1]))[:s.paires]:
+                if x[3].get(f"drawReq:{q}",0)>=1: continue           # la suite depend des cartes pigees
+                y=max((y[0] for y in s.liste(seat,x[3],q,root)),default=None)
+                if y is not None and y>v0+.01: P.append((y,x))
+            r=s.coups[k]=[max(P,key=lambda p:p[0]) if P else None]; s.c["deux temps"]+=bool(P)
+        return r[0]
     def tour(s,q,m,root,ordre):
         e=s.e; joues=0; seat=e.seat(q); r=s.autre(q)
         for _ in range(80):
@@ -371,25 +417,17 @@ class TurnTree(_Base):
             m=s.pioche(m,ordre)
             if e.result(m,"me") is not None: return m
             if STEPS[i] in("main1","main2") and joues<5:
-                k=marking_key(m); L=s.coups.get(k)
-                if L is None:
-                    L=[]
-                    for mv,c in seat.all_my_moves.moves(m,greedy_only=True):
-                        t=s.net.transitions[mv[-1].transition]
-                        if t.kind not in PLAYS or t.id in s.net.aimless: continue
-                        if s.net.waiting(c): c=s.net.resolve_held(c)
-                        L.append([s.note(root,c,q)+(.02 if t.kind=="land" else 0),t.id,mv,c])
-                    s.coups[k]=L; s.c["positions"]+=1; s.c["coups"]+=len(L)
-                v0=s.note(root,m,q); B=sorted((x for x in L if x[0]>v0+.001),key=lambda x:(-x[0],x[1])); b=None
+                L=s.liste(seat,m,q,root); v0=s.note(root,m,q); B=sorted((x for x in L if x[0]>v0+.001),key=lambda x:(-x[0],x[1])); b=None
                 for x in B[:4]:                                     # le risque d'etre contre, vu sans la main de l'autre
                     t=s.net.transitions[x[1]]; v=x[0]
                     if s.actif and t.kind=="cast":
                         n,obj=s.paye(m,x[2]); p=s.risque(q,n,t) if n is not None else 0
                         if p: v=(1-p)*v+p*s.note(root,s.contre(n,obj),q)
                     if v>v0+.001 and (b is None or v>b[0]): b=(v,x)
+                if b is None and s.paires: b=s.deux_temps(seat,m,q,root,L,v0)
                 if b:
                     joues+=1; x=b[1]; t=s.net.transitions[x[1]]; s.trace is not None and s.trace.append((q,x[1],round(b[0],3)))
-                    m=s.pioche(x[3] if t.kind=="land" else s.annonce(q,m,x[2],root),ordre); continue
+                    m=s.pioche(x[3] if t.kind=="land" else s.sien(q,m,s.annonce(q,m,x[2],root),x[3].get(f"paid:{q}",0)-m.get(f"paid:{q}",0)),ordre); continue
                 if STEPS[i]=="main2": joues=9
             if i==ATTACKS:
                 p=s.net.transitions.get(f"pass:{q}:declareAttackers"); O=[]
@@ -423,11 +461,11 @@ class TurnTree(_Base):
                     if not s.net.enabled(y,s.net.transitions[z.transition]): bon=False; break
                     y=s.net.fire(y,z.transition)
                 if not bon or not s.net.enabled(y,t): break
-                m=s.pioche(s.annonce("me",m,(*mv,x),root),ordre); mv=[]; continue
+                m=s.pioche(s.sien("me",m,s.annonce("me",m,(*mv,x),root)),ordre); mv=[]; continue
             bon=True
             for z in(*mv,*[x]*max(1,getattr(x,"times",1) or 1)):
                 if not s.net.enabled(m,s.net.transitions[z.transition]): bon=False; break
-                m=s.net.fire(m,z.transition)
+                m=s.sien("me",m,s.net.fire(m,z.transition))
             mv=[]
             if not bon: break
             if t.kind!="attack": m=s.pioche(s.net.settle(m),ordre)

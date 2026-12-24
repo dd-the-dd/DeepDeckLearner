@@ -88,7 +88,7 @@ from .effect_graph.win_share import OutOfTime, WinShare
 from .forge_reference import sacrificed_as_cost
 from .net_adversary import AdversarialPlannerAgent
 from .net_ahead import Ahead, Job
-from .net_planner import PLANNED, _names
+from .net_planner import PLANNED, _acting_card, _names, _same_card
 
 MODEL = "net-value/v1"
 EVALUATOR = "win-share-v1"
@@ -827,11 +827,22 @@ class NetValueAgent(Agent):
             self._explanation = {**base, "netPlan": {"model": MODEL, "fallback": "noLine"}}
             return response
         best = choice.best
+        instead = False
         policy = self._policy = choice.best_of(starts)
+        if policy is None and chosen is not None and chosen.kind == "castSpell":
+            # its card cast another way (another player, another card exiled to pay): no value of a line is that
+            # action's, so what stands is the line, played as it was read
+            card = getattr(decision.card_for(chosen), "name", None)
+            other = choice.best_of(lambda line: self._casts(net, line, card))
+            if other is not None:
+                policy = self._policy = other
+                if not self.arbiter.overrides(_p(best.value), _p(other.value)) and planner._action_for(decision, net, other.steps):
+                    best, policy = other, None
+                    instead = True
         lost = self._paid_loss(decision, seat, chosen, point.marking if point is not None else seat.marking) \
             if policy is None and chosen is not None else 0.0
-        refusing = policy is None and self.arbiter.overrides(_p(best.value), _p(best.value - lost))
-        if refusing:
+        refusing = instead or policy is None and self.arbiter.overrides(_p(best.value), _p(best.value - lost))
+        if refusing and not instead:
             # no line says what the action gives, but what it pays is known: more than the margin
             self.value_counters["unvalued.paid"] += 1
         if policy is None and not refusing:
@@ -842,6 +853,7 @@ class NetValueAgent(Agent):
             return response
         if policy is not None and not self.arbiter.overrides(_p(best.value), _p(policy.value)):
             self.value_counters["kept"] += 1
+            planner._action_for(decision, net, policy.steps)  # (what the spell asks as it resolves follows this line)
             self._keep(seat, choice, policy, origin, refused)
             self._explain(decision, base, was, choice, policy, f"{was}: Playbook v2's action stands, its best line "
                           f"({self._said(policy)}) is within the margin of the best one ({self._said(best)}).")
@@ -869,6 +881,7 @@ class NetValueAgent(Agent):
         self._explain(decision, getattr(self.fallback, "last_decision_explanation", None) or {}, label, choice,
                       policy, f"{label}: the best line is {self._said(best)}; Playbook v2's {was} " + (
                           f"leads to {self._said(policy)}" if policy is not None else
+                          "is another way to cast it, which no line was read for" if instead else
                           f"pays a permanent worth {lost:.0%} for something no line of the net shows"
                       ) + f". {self._scenarios(best)}", override=True)
         return override
@@ -948,6 +961,12 @@ class NetValueAgent(Agent):
         if not self._acts(net, line):
             return chosen.kind == "passPriority"
         return self.planner._same(net, line.steps, decision, chosen)
+
+    def _casts(self, net: PetriNet, line: Line, card: str | None) -> bool:
+        """Does the line start by casting this card, one way or another?"""
+        step = self.planner._action_step(net, line.steps)
+        t = net.transitions[step.transition] if step is not None else None
+        return t is not None and t.kind == "cast" and _same_card(_acting_card(net, t), card)
 
     @staticmethod
     def _declaration(decision: Decision, net: PetriNet, best: Line) -> tuple[Step, ...]:

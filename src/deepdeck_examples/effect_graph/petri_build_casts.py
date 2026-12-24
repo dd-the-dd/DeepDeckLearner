@@ -35,6 +35,9 @@ from .petri_net import Expr, Guard, Lin, Transition, _bind_arcs, _bind_expr, con
 from .petri_turn import life_payable
 from .petri_zones import IDLE_ZONES, instant_window, sorcery_window
 
+EXILING = "~exiling:"
+"""In a cast's name: the card of my hand its alternative cost exiles."""
+
 MAX_CHOSEN = 10
 """The largest number a variant chooses when only its controller's counters bound it."""
 MAX_MODE_SETS = 16
@@ -160,6 +163,9 @@ def _toughness_printed(definition: Mapping[str, Any]) -> float:
 
 
 class CastsBuilder(AttachmentsBuilder):
+    _flashback_sacrifice: tuple[Any] | None = None
+    """The filter of the creature the graveyard cast being built sacrifices, when its cost does."""
+
     """Casts and land plays."""
 
     def casts(self) -> None:
@@ -193,10 +199,14 @@ class CastsBuilder(AttachmentsBuilder):
                     mana = alt.get("mana") or {}
                     cost = "".join(f"{{{c}}}" * n for c, n in (mana.get("pips") or {}).items())
                     cost += f"{{{mana.get('generic')}}}" if mana.get("generic") else ""
-                    variants.append((f"@alt{alt_index}", [(window, const(1))], extra, cost or "{0}"))
                     if alt.get("life"):
-                        variants[-1] = (variants[-1][0], variants[-1][1], variants[-1][2] +
-                                        [("life", const(alt["life"]))], variants[-1][3])
+                        extra += [("life", const(alt["life"]))]
+                    # my hand is known: one cast per card that may pay, so the plan knows which one it keeps
+                    paying = [c for c, d in sorted(self.definitions[side].items())
+                              if c not in self.pieces[side] and c not in self.faces[side]
+                              and self._matches(d, alt["exileFromHand"])] if side == "me" and alt.get("exileFromHand") else [None]
+                    variants += [(f"@alt{alt_index}" + (f"{EXILING}{c}" if c else ""), [(window, const(1))],
+                                  [*extra, *([(f"hand:{side}:{c}", const(1))] if c else [])], cost or "{0}") for c in paying]
                 kicker = _kicker(definition)
                 for suffix, reads, extra, mana_cost in variants:
                     self.cast(side, name, definition, suffix, reads, extra, mana_cost)
@@ -247,10 +257,17 @@ class CastsBuilder(AttachmentsBuilder):
                        ability: Mapping[str, Any], window: str) -> None:
         """Flashback and kin: cast from the graveyard for the keyword's cost; the spell is exiled
         after (back to the graveyard with retrace). Escape's "exile N other cards" and a discard
-        are extra inputs on the graveyard or hand counts."""
+        are extra inputs on the graveyard or hand counts; a creature it sacrifices has a variant per
+        creature (`_flashback_sacrifice`). A cost of several sacrifices is not read: no cast then,
+        rather than one that pays nothing."""
         single = ability.get("cost")
         costs: list[Mapping[str, Any]] = [single] if isinstance(single, Mapping) else []
         costs += [c for c in ability.get("costs") or [] if isinstance(c, Mapping)]
+        costs = [part for c in costs for part in (c.get("costs") or [] if c.get("kind") == "compositeCost" else [c])]
+        given = [c for c in costs if c.get("kind") == "sacrificePermanent"]
+        if len(given) > 1:
+            self.net.unclassified[f"{kind}:sacrifices"] += 1
+            return
         mana_cost: Any = definition.get("manaCost")
         extra: list[tuple[str, Expr]] = []
         for cost in costs:
@@ -260,14 +277,25 @@ class CastsBuilder(AttachmentsBuilder):
                 count = self.quantity(cost.get("count"), side) if cost.get("count") is not None else const(1)
                 extra.append((f"gy:{side}", count))
                 self.net.place(f"exile:{side}", "zone", side)
+            elif cost.get("kind") == "exileGraveyardCards":
+                # escape: exactly N other cards, or any number of them with N card types (a card for each)
+                asked = (cost.get("quantity") or {}).get("count") or (cost.get("aggregateCondition") or {}).get("count")
+                extra.append((f"gy:{side}", self.quantity(asked, side) if asked is not None else const(1)))
+                self.net.place(f"exile:{side}", "zone", side)
             elif cost.get("kind") in {"discardCard", "discardCards"}:
                 extra.append((f"hand:{side}", const(1)))
             elif cost.get("kind") == "payLife":
                 extra.append(("life", self.quantity(cost.get("amount"), side)))
         if kind in {"jumpStart", "graveyardCastWithDiscard"} and not any(p == f"hand:{side}" for p, _ in extra):
             extra.append((f"hand:{side}", const(1)))
-        self.cast(side, name, definition, f"@{kind}", [(window, const(1))], extra, mana_cost, zone="gy",
-                  after=GRAVEYARD_CASTS[kind])
+        if given and not any(c.get("kind") == "payMana" for c in costs):
+            mana_cost = "{0}"  # the sacrifice is the whole cost
+        self._flashback_sacrifice = (given[0].get("where"),) if given else None
+        try:
+            self.cast(side, name, definition, f"@{kind}", [(window, const(1))], extra, mana_cost, zone="gy",
+                      after=GRAVEYARD_CASTS[kind])
+        finally:
+            self._flashback_sacrifice = None
 
     def modal_casts(self, side: str, name: str, definition: Mapping[str, Any], suffix: str,
                     reads: list[tuple[str, Expr]], extra: list[tuple[str, Expr]], mana_cost: Any,
@@ -403,6 +431,7 @@ class CastsBuilder(AttachmentsBuilder):
                         **({"faceOf": card} if card and card != name else {}),  # a face of the card `card`
                         **({"modePlayers": players} if players else {}),
                         **({"kicked": True} if self._kicked else {}),
+                        **({"pitches": suffix.split(EXILING, 1)[1]} if EXILING in suffix else {}),
                         **({"convoke": True} if convoke else {}),
                         **({"fused": definition["fusedFrom"]} if definition.get("fusedFrom") else {})},
             resets=self.convoke_resets(side) if convoke else [],
@@ -459,7 +488,9 @@ class CastsBuilder(AttachmentsBuilder):
                         for aimed in (edict for player in self.player_variants(variant, side, name)
                                       for edict in self.target_player_edict(player, side, name, spell_rules)):
                             for paid in (self.cost_sacrifices(aimed, side, name, *sacrificed) if sacrificed else [aimed]):
-                                for kicked in self.kicker_sacrifices(paid, side, name, kicker):
+                                given = self._flashback_sacrifice
+                                for kicked in (self.own_sacrifices(paid, side, name, given[0], False, counted=False)
+                                               if given else self.kicker_sacrifices(paid, side, name, kicker)):
                                     for countered in self._spell_counters(kicked, side, definition):
                                         plain = countered.id == t.id  # no target, no copy, no other choice
                                         made = self.net.add(countered)

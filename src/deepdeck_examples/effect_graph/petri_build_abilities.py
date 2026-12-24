@@ -316,15 +316,18 @@ class AbilitiesBuilder(CastsBuilder):
             own = {f"{zone}:{side}:{card}"
                    for zone in (*BATTLEFIELD_ZONES, "done", "struck", "blockedKind", "boostEot", "toughEot")}
             kinds = derived.get((side, card), [])
-            if not any(p in own for p, _ in (*t.inputs, *t.reads)) or \
+            anywhere = bool(t.provenance.get("sourceAnywhere"))
+            if not (anywhere or any(p in own for p, _ in (*t.inputs, *t.reads))) or \
                     any(p.split(":", 2)[2:] == [k] for p, _ in (*t.inputs, *t.reads, *t.outputs) for k in kinds):
                 continue  # not from its own kind, or a move that already reaches a derived kind (its grant)
             for kind in kinds:
                 to = {p: f"{p.rsplit(':', 1)[0]}:{kind}" for p in own}
-
+                guards = [g for g in t.guards if not (anywhere and g.place == f"bf:{side}:{card}" and g.op == ">=")]
+                if anywhere:
+                    guards.append(self._count_guard(side, kind, ">=", 1.0))
                 self.net.add(Transition(
                     f"{t.id}^{kind}", t.kind, t.side, t.card, f"{t.label} ({kind})",
-                    inputs=_renamed_arcs(t.inputs, to), reads=_renamed_arcs(t.reads, to), guards=list(t.guards),
+                    inputs=_renamed_arcs(t.inputs, to), reads=_renamed_arcs(t.reads, to), guards=guards,
                     outputs=_renamed_arcs(t.outputs, to),
                     resets=list(t.resets), generic=t.generic, max_fires=t.max_fires, urgent=t.urgent,
                     provenance={**t.provenance, "sourceKind": kind}))

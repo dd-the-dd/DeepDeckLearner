@@ -1,0 +1,120 @@
+"""What a spell is paid with, named by the net: the card an alternative cost exiles, the creature a
+flashback sacrifices, the life a player pays. A move whose payment is not named looks free."""
+
+from __future__ import annotations
+
+from collections import Counter
+from typing import Any
+
+from deepdeck_agent import Decision, Game
+
+from deepdeck_examples.effect_graph.adversarial import AndOrSearch
+from deepdeck_examples.effect_graph.petri import build_petri_net, initial_marking
+from deepdeck_examples.effect_graph.search import Step
+from deepdeck_examples.effect_graph.turn_tree import TurnTree
+from deepdeck_examples.effect_graph.win_share import WinShare
+from deepdeck_examples.net_adversary import AdversarialPlannerAgent
+from tests.test_net_adversary_follower_choices import Stub
+
+ME, THEM = "seat-1", "seat-2"
+SELF = {"kind": "self"}
+TARGET = {"kind": "chosenTarget", "id": "targetPlayer"}
+BLACK = {"kind": "colorContains", "value": "Black"}
+
+
+def _discard(name: str, *more: dict[str, Any]) -> dict[str, Any]:
+    """A black sorcery: target player discards a card."""
+    return {"name": name, "typeLine": "Sorcery", "manaCost": "{3}{B}", "rules": [
+        {"kind": "spellAbility", "source": SELF,
+         "declaration": {"kind": "castingDeclaration", "decisions": [
+             {"kind": "chooseTargets", "id": "targetPlayer", "minimum": 1, "maximum": 1, "candidates": {"kind": "players"}}]},
+         "effects": [{"kind": "discardCards", "count": {"kind": "integer", "value": 1}, "player": TARGET}]}, *more]}
+
+
+MASK = _discard("Mask", {"kind": "keywordAbility", "source": SELF, "ability": {"kind": "alternativeCost", "costs": [
+    {"kind": "exileCard", "where": BLACK, "zone": {"kind": "hand", "player": {"kind": "controllerOf", "object": SELF}}}]}})
+RITE = _discard("Rite", {"kind": "keywordAbility", "source": SELF, "ability": {"kind": "flashback", "cost": {
+    "kind": "sacrificePermanent", "where": {"kind": "cardTypeContains", "value": "Creature"}}}})
+GIANT = {"name": "Giant", "typeLine": "Creature — Giant", "manaCost": "{6}{B}", "power": "7", "toughness": "7", "rules": []}
+BEAR = {"name": "Bear", "typeLine": "Creature — Bear", "manaCost": "{1}{G}", "power": "2", "toughness": "2", "rules": []}
+BOG = {"name": "Bog", "typeLine": "Basic Land — Swamp", "manaCost": "", "rules": []}
+PINGER = {"name": "Pinger", "typeLine": "Creature — Giant", "manaCost": "{4}{R}", "power": "4", "toughness": "4", "rules": [
+    {"kind": "activatedAbility", "source": SELF, "costs": [{"kind": "discardCard", "where": {"kind": "cardTypeContains", "value": "Land"}}],
+     "effects": [{"kind": "dealDamage", "amount": {"kind": "integer", "value": 3}, "source": SELF, "recipient": {
+         "kind": "opponentOf", "player": {"kind": "controllerOf", "object": SELF}}}]}]}
+
+
+def _casts(net: Any, card: str) -> list[Any]:
+    return [t for t in net.transitions.values() if t.kind == "cast" and t.side == "me" and t.card == card]
+
+
+def test_an_alternative_cost_names_the_card_it_exiles_and_only_one_it_may() -> None:
+    net = build_petri_net([MASK] * 4 + [GIANT] * 4 + [BEAR] * 4 + [BOG] * 8)
+    pitched = [t for t in _casts(net, "Mask") if "@alt" in t.id]
+    assert {t.provenance.get("pitches") for t in pitched} == {"Mask", "Giant"}  # (not the green card, nor the land)
+    marking = initial_marking(net, active="me", step="main1")
+    marking.update({"hand:me": 3, "hand:me:Mask": 1, "hand:me:Giant": 1, "hand:me:Bear": 1})
+    open_ = [t for t in pitched if net.enabled(marking, t)]
+    assert open_ and {t.provenance["pitches"] for t in open_} == {"Giant"}  # the one Mask cannot pay for itself
+    assert not any(t.provenance.get("discards") == "Giant" for t in open_)  # nor is the card exiled also discarded
+
+
+def test_a_flashback_that_sacrifices_a_creature_needs_one() -> None:
+    net = build_petri_net([RITE] * 4 + [BEAR] * 4 + [BOG] * 8)
+    marking = initial_marking(net, active="me", step="main1")
+    marking.update({"gy:me": 1, "gy:me:Rite": 1, "hand:me": 1, "hand:me:Bog": 1})
+    back = [t for t in _casts(net, "Rite") if "@flashback" in t.id]
+    assert back and not any(net.enabled(marking, t) for t in back)
+    marking.update({"bf:me:Bear": 1, "creatures:me": 1, "perms:me": 1})
+    paid = [t for t in back if net.enabled(marking, t)]
+    assert paid and {t.provenance["sacrifices"] for t in paid} == {"Bear"}
+    after = net.fire(marking, paid[0])
+    assert not after.get("bf:me:Bear") and after["gy:me:Bear"] == 1
+
+
+def _action(identifier: str, player: str, exiled: str | None) -> dict[str, Any]:
+    paid = {"useAlternativeCost": True, "alternativeExileCard": exiled} if exiled else {"useAlternativeCost": False}
+    return {"id": identifier, "kind": "castSpell", "cardInstanceId": "m1", "label": identifier, "playerId": ME,
+            "decisions": {"castSourceZone": "hand", "targetPlayer": [{"player": {"playerId": player}}], **paid}}
+
+
+def test_an_action_is_a_line_s_first_move_only_with_its_player_and_its_payment() -> None:
+    net = build_petri_net([MASK] * 4 + [GIANT] * 4 + [BOG] * 8)
+    hand = [{"instanceId": i, "controller": ME, "owner": ME, "definition": d}
+            for i, d in (("m1", MASK), ("m2", MASK), ("g1", GIANT))]
+    raw = {"turnNumber": 3, "step": "precombatMain", "activePlayer": 0, "stack": [], "players": [
+        {"id": ME, "life": 20, "library": [], "hand": hand, "battlefield": [], "graveyard": []},
+        {"id": THEM, "life": 20, "libraryCount": 40, "handCount": 3, "battlefield": [], "graveyard": []}]}
+    options = [_action("them-giant", THEM, "g1"), _action("me-giant", ME, "g1"), _action("me-mask", ME, "m2"),
+               _action("me-mana", ME, None)]
+    decision = Decision("r", ME, {"id": "r", "kind": "priority", "playerId": ME, "options": options}, Game(raw, ME))
+    agent = AdversarialPlannerAgent(Stub())
+    move = next(t for t in _casts(net, "Mask") if t.provenance.get("pitches") == "Mask"
+                and t.provenance.get("targetPlayer") == "me" and t.provenance.get("discards") == "Giant")
+    steps = [Step(move.id)]
+    assert [a.id for a in decision.actions if agent._same(net, steps, decision, a)] == ["me-mask"]
+    assert [a.id for a in agent._action_for(decision, net, steps) or []] == ["me-mask"]
+    assert agent._discards == [("mask", "giant", False)]  # what the spell takes as it resolves
+    mana = next(t for t in _casts(net, "Mask") if "@alt" not in t.id and t.provenance.get("targetPlayer") == "me")
+    assert [a.id for a in decision.actions if agent._same(net, [Step(mana.id)], decision, a)] == ["me-mana"]
+
+
+def test_an_ability_that_only_needs_its_source_in_play_is_one_move() -> None:
+    net = build_petri_net([PINGER] * 4 + [BOG] * 8)
+    acts = [t for t in net.transitions.values() if t.kind == "activate" and t.side == "me" and t.card == "Pinger"]
+    assert acts and not any("@source" in t.id for t in acts)
+    marking = initial_marking(net, active="me", step="main1")
+    marking.update({"hand:me": 1, "hand:me:Bog": 1})
+    assert not any(net.enabled(marking, t) for t in acts)
+    for zone in ("bf", "tapped", "new"):
+        assert any(net.enabled({**marking, f"{zone}:me:Pinger": 1, "creatures:me": 1, "perms:me": 1}, t) for t in acts)
+
+
+def test_the_life_a_player_pays_is_no_damage_of_the_other_s() -> None:
+    net = build_petri_net([BEAR] * 10 + [BOG] * 10, [BEAR] * 10 + [BOG] * 10)
+    share = WinShare(AndOrSearch(net, "me"))
+    tree = TurnTree(share, Counter(), [BEAR, BOG], [BEAR, BOG])
+    root = initial_marking(net, active="me", step="main1", life=20)
+    lost = {**root, "lifeLost:me": 8.0}
+    assert tree.note(root, lost, "me") < tree.note(root, root, "me")
+    assert tree.note(root, tree.sien("me", root, lost), "me") == tree.note(root, root, "me")
