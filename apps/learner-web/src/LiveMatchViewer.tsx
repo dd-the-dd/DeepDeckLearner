@@ -4,6 +4,7 @@ import { loadJob, loadSavedReplay, type DeckPresentation, type Job } from './api
 import { latestEngineView, type EngineView } from './LocalPixiTable';
 import { replayFrameView } from './LocalPixiReplay';
 import { liveSeats, useMatchContext } from './matchContext';
+import { playerFlags } from './liveTable';
 import Notice from './Notice';
 
 const LocalPixiRenderer = lazyWithReload(() => import('./LocalPixiRenderer'));
@@ -218,6 +219,6 @@ export default function LiveMatchViewer({ initialJob, onClose }: { initialJob: J
     <header className="replay-theater-header live-theater-bar"><button type="button" className="secondary-action" onClick={onClose} title="Leaving this viewer does not stop the batch. New matches appear automatically.">← Back to app</button><div><small>{terminal(job) ? 'Finished' : 'Live on this computer'} · {job.details?.currentMatchIndex ? `Match ${job.details.currentMatchIndex} / ${job.details.total ?? '?'}` : 'Preparing match'}</small><h2 id="live-match-title" title={matchup}>{matchup}</h2></div><span className="live-view-notice" role="status">{notice}</span><span className="live-view-progress">{job.details?.completed ?? 0}/{job.details?.total ?? 1} completed</span></header>
     {error && <Notice tone="error">{error} Retrying without affecting play.</Notice>}
     {bufferWarning && <p className="muted" role="status">{bufferWarning}</p>}
-    <div className="replay-stage"><LiveTableBoundary>{currentView ? <Suspense fallback={<p className="stage-loading">Loading the visual table…</p>}><LocalPixiRenderer deckSelections={decks} matchContext={matchContext} playing={!paused} matchup={matchup} mode="replay" spectatorPerspective={perspective} onSpectatorPerspectiveChange={setPerspective} soundEpoch={soundEpoch} playbackControls={playbackControls} view={currentView} onAction={() => {}} onExit={onClose} /></Suspense> : <p className="stage-loading">{notice}</p>}</LiveTableBoundary></div>
+    <div className="replay-stage"><LiveTableBoundary>{currentView ? <Suspense fallback={<p className="stage-loading">Loading the visual table…</p>}><LocalPixiRenderer flags={playerFlags(details)} deckSelections={decks} matchContext={matchContext} playing={!paused} matchup={matchup} mode="replay" spectatorPerspective={perspective} onSpectatorPerspectiveChange={setPerspective} soundEpoch={soundEpoch} playbackControls={playbackControls} view={currentView} onAction={() => {}} onExit={onClose} /></Suspense> : <p className="stage-loading">{notice}</p>}</LiveTableBoundary></div>
   </dialog>;
 }

@@ -293,6 +293,7 @@ def local_deck_presentation(root: Path, version_id: str) -> dict[str, Any]:
             "printingId": raw.get("printingId"),
             "quantity": raw.get("quantity", 1),
             "scryfallId": raw.get("scryfallId"),
+            "section": raw.get("section") or "main",
             "toughness": raw.get("toughness"),
             "typeLine": type_line,
             "urlBack": image_back,

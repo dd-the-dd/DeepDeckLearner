@@ -5,7 +5,7 @@ import * as api from './api';
 import type { DeckSummary, LocalCompetition, ProgrammaticAgent } from './api';
 import { agentChoices } from './agent-choices';
 
-vi.mock('./api', async original => ({...await original<typeof import('./api')>(), createLocalCompetition: vi.fn(), loadLocalCompetitions: vi.fn(), loadLocalCompetition: vi.fn(), controlLocalCompetition: vi.fn(), retryCompetitionMatch: vi.fn(), endCompetitionMatch: vi.fn(), disqualifyCompetitionEntrant: vi.fn(), setCompetitionParallelMatches: vi.fn(), deleteLocalCompetition: vi.fn(), planLocalCompetition: vi.fn(), loadJob: vi.fn(), loadStatus: vi.fn(), loadDeckFolders: vi.fn(async () => ({similarity: 0.75, formats: []}))}));
+vi.mock('./api', async original => ({...await original<typeof import('./api')>(), createLocalCompetition: vi.fn(), loadLocalCompetitions: vi.fn(), loadLocalCompetition: vi.fn(), controlLocalCompetition: vi.fn(), retryCompetitionMatch: vi.fn(), endCompetitionMatch: vi.fn(), disqualifyCompetitionEntrant: vi.fn(), setCompetitionParallelMatches: vi.fn(), setCompetitionMatchLimit: vi.fn(), deleteLocalCompetition: vi.fn(), planLocalCompetition: vi.fn(), loadJob: vi.fn(), loadStatus: vi.fn(), loadDeckFolders: vi.fn(async () => ({similarity: 0.75, formats: []}))}));
 /** The entrant's compact DeckPicker: open its typeahead and click the deck. */
 function chooseDeck(label: string, name: string) { fireEvent.focus(screen.getByRole('combobox', {name: label})); fireEvent.click(screen.getByRole('option', {name: new RegExp(`^${name}`)})); }
 /** Enter just the two plain pilots (Add all agents also enters their Playbook variants). */
@@ -96,7 +96,7 @@ test('human competition defaults are untimed while explicit limits survive parti
   render(<CompetitionBuilder agents={agents} decks={agents.flatMap(a=>a.decks) as DeckSummary[]} engineUrl="http://127.0.0.1:8787" ready onCreated={vi.fn()}/>);
   fireEvent.click(screen.getByRole('button',{name:'Add all agents'}));
   const limit=()=>screen.getByLabelText('Match safety limit');
-  expect(limit()).toHaveValue('600');
+  expect(limit()).toHaveValue('1200');
   fireEvent.click(screen.getAllByRole('button',{name:'Player'})[0]);
   expect(limit()).toHaveValue('');
   fireEvent.change(limit(),{target:{value:'180'}});
@@ -106,7 +106,7 @@ test('human competition defaults are untimed while explicit limits survive parti
   expect(limit()).toHaveValue('180');
   fireEvent.change(limit(),{target:{value:''}});
   fireEvent.click(screen.getAllByRole('button',{name:'AI'})[0]);
-  expect(limit()).toHaveValue('600');
+  expect(limit()).toHaveValue('1200');
   fireEvent.click(screen.getAllByRole('button',{name:'Player'})[0]);
   expect(limit()).toHaveValue('');
 });
@@ -427,7 +427,7 @@ test('season rounds and playoff qualifiers can be cleared, replaced and submitte
   fireEvent.click(screen.getByRole('button',{name:'Start competition'}));
   await waitFor(()=>expect(api.createLocalCompetition).toHaveBeenCalledOnce());
   expect(vi.mocked(api.createLocalCompetition).mock.calls[0][0]).toMatchObject({
-    type:'random_season_cut',cut:3,rounds:12,ai_speed:'1ms',max_turns:60,match_timeout_seconds:600,
+    type:'random_season_cut',cut:3,rounds:12,ai_speed:'1ms',max_turns:60,match_timeout_seconds:1200,
   });
 });
 
@@ -557,6 +557,19 @@ test('Add N random decks draws distinct legal decks not entered yet, each with t
   expect(new Set(names()).size).toBe(6);
   expect(names().some(name => name.includes('Oops'))).toBe(false);
   expect(screen.getByText('Only 3 decks were not entered yet.')).toBeInTheDocument();
+});
+
+test('with deck tags chosen, only decks carrying one of them enter, now or drawn at the start', async () => {
+  sessionStorage.clear();
+  const library = Array.from({length: 6}, (_, i) => ({id: `deck-${i}`, name: `Deck ${i}`, format: 'legacy', version: 1, tags: i < 2 ? ['meta'] : i === 2 ? ['fun'] : []})) as unknown as DeckSummary[];
+  render(<CompetitionBuilder agents={[formatPilot(library)] as ProgrammaticAgent[]} decks={library} engineUrl="http://127.0.0.1:8787" ready onCreated={vi.fn()} />);
+  const names = () => screen.queryAllByLabelText(/^Entrant \d+ name$/).map(input => (input as HTMLInputElement).value.replace(/.* · /, '')).sort();
+  fireEvent.click(within(screen.getByRole('group', {name: 'Deck tags'})).getByRole('button', {name: 'meta'}));
+  fireEvent.change(screen.getByLabelText('Number of random decks'), {target: {value: '5'}});
+  fireEvent.click(screen.getByRole('button', {name: 'Add 5 random decks'}));
+  expect(names()).toEqual(['Deck 0', 'Deck 1']);
+  fireEvent.click(screen.getByRole('button', {name: 'Start competition'}));
+  await waitFor(() => expect(api.createLocalCompetition).toHaveBeenCalledWith(expect.objectContaining({deck_tags: ['meta']})));
 });
 
 test('a new Default agent takes over the entrants already added, except an agent chosen on its row', () => {
@@ -904,6 +917,18 @@ test('the number of matches at once can be changed on a running competition', as
   await waitFor(() => expect(screen.getByRole('combobox', {name: 'Matches at once'})).toHaveValue('1'));
 });
 
+test('the time per match can be changed on a paused competition', async () => {
+  const lasting = (seconds: number) => ({...competition, status: 'paused', playSettings: {...competition.playSettings, matchTimeoutSeconds: seconds}}) as unknown as LocalCompetition;
+  vi.mocked(api.loadLocalCompetition).mockResolvedValue(lasting(600));
+  vi.mocked(api.setCompetitionMatchLimit).mockResolvedValue(lasting(1200));
+  render(<CompetitionHistory initialId="c1" onCreate={vi.fn()} onWatch={vi.fn()} onReplays={vi.fn()} />);
+  const select = await screen.findByRole('combobox', {name: 'Time per match'});
+  expect(select).toHaveValue('600');
+  fireEvent.change(select, {target: {value: '1200'}});
+  expect(api.setCompetitionMatchLimit).toHaveBeenCalledWith('c1', 1200);
+  await waitFor(() => expect(screen.getByRole('combobox', {name: 'Time per match'})).toHaveValue('1200'));
+});
+
 test('a failed match can be retried from scratch', async () => {
   const failed = {...competition, status: 'paused', matches: [{...competition.matches[0], status: 'error', jobId: null, attempts: [{jobId: 'j1', error: 'timeout'}]}]} as unknown as LocalCompetition;
   vi.mocked(api.loadLocalCompetition).mockResolvedValue(failed);
@@ -964,12 +989,15 @@ test('disqualifying an entrant is confirmed first, then shown in the standings',
   vi.mocked(api.loadLocalCompetition).mockResolvedValue({...competition, standings});
   vi.mocked(api.disqualifyCompetitionEntrant).mockResolvedValue({...competition, standings, entrants: [competition.entrants[0], {...competition.entrants[1], disqualified: true}]});
   render(<CompetitionHistory initialId="c1" onCreate={vi.fn()} onWatch={vi.fn()} onReplays={vi.fn()}/>);
-  fireEvent.click(await screen.findByRole('button', {name: 'Disqualify Combo pilot'}));
+  const options = await screen.findByRole('button', {name: 'Options for Combo pilot'});
+  expect(screen.queryByRole('button', {name: /Disqualify/})).toBeNull();
+  fireEvent.click(options);
+  fireEvent.click(screen.getByRole('button', {name: 'Disqualify Combo pilot'}));
   expect(api.disqualifyCompetitionEntrant).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole('button', {name: 'Disqualify'}));
   expect(await screen.findByText('Disqualified')).toBeInTheDocument();
   expect(api.disqualifyCompetitionEntrant).toHaveBeenCalledWith('c1', 'p2');
-  expect(screen.queryByRole('button', {name: /^Disqualify /})).toBeNull();
+  expect(screen.queryByRole('button', {name: 'Options for Combo pilot'})).toBeNull();
 });
 
 test('AI names can be read in English everywhere on the page, and the choice is kept', async () => {

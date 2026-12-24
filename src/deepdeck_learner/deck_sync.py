@@ -112,6 +112,7 @@ def sync_summary(deck: dict[str, Any]) -> dict[str, Any]:
     return {
         "linked": bool(sync.get("workspaceId")),
         "workspaceId": sync.get("workspaceId"),
+        "deckId": sync.get("deckId"),
         "publishedVersionId": sync.get("publishedVersionId"),
         "needsUpload": sync.get("syncedFingerprint") != current,
         "needsPublishing": not sync.get("publishedVersionId")
@@ -453,6 +454,34 @@ def delete_site_draft(root: Path, sync: dict[str, Any]) -> dict[str, Any]:
     return {"status": "deleted"}
 
 
+def _exclusions_path(root: Path) -> Path:
+    return root / ".deepdeck" / "sync-exclusions.json"
+
+
+def sync_exclusions(root: Path) -> set[str]:
+    """Local deck and site workspace ids the player unchecked in "Sync all" on this computer."""
+    try:
+        value = json.loads(_exclusions_path(root).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return set()
+    ids = value.get("ids") if isinstance(value, dict) else None
+    return {item for item in ids if isinstance(item, str)} if isinstance(ids, list) else set()
+
+
+def set_sync_excluded(root: Path, ids: list[str], excluded: bool) -> list[str]:
+    """Remember that "Sync all" leaves these decks alone, or stop leaving them alone."""
+    chosen = {_safe_id(value) for value in ids}
+    with replay_storage_lock(root, namespace="decks"):
+        saved = sync_exclusions(root)
+        result = sorted(saved | chosen if excluded else saved - chosen)
+        path = _exclusions_path(root)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        pending = path.with_suffix(".pending")
+        pending.write_text(json.dumps({"ids": result}, indent=2) + "\n", encoding="utf-8")
+        pending.replace(path)
+    return result
+
+
 SYNC_ACTIONS = ("toLocal", "toLeague", "unchanged", "conflict", "skip")
 
 
@@ -464,7 +493,8 @@ def plan_sync_all(root: Path) -> dict[str, Any]:
     site workspace carries its `localDeckId` (the recovery link of `sync_deck`). Each side has
     changed when its fingerprint differs from the one recorded at the last sync; both changed
     is a conflict the player settles. Items: `key` (local deck id, else workspace id),
-    `action` (one of `SYNC_ACTIONS`), `name`, `format`, `deckId`, `workspaceId`, `reason`."""
+    `action` (one of `SYNC_ACTIONS`), `name`, `format`, `deckId`, `workspaceId`, `reason`,
+    `excluded` (the player unchecked it on this computer)."""
     owner = _owner(root)
     platform = platform_url()
     with deck_sync_client(root) as client:
@@ -597,6 +627,10 @@ def plan_sync_all(root: Path) -> dict[str, Any]:
                     "reason": "New on this computer.",
                 }
             )
+    # A site deck keeps its choice once it has a copy here, whose key is the local deck id.
+    excluded = sync_exclusions(root)
+    for item in items:
+        item["excluded"] = not excluded.isdisjoint({item["key"], str(item.get("workspaceId"))})
     counts = {action: sum(item["action"] == action for item in items) for action in SYNC_ACTIONS}
     return {"items": items, "counts": counts}
 
@@ -619,6 +653,9 @@ def apply_sync_all(root: Path, choices: dict[str, Any], expected: dict[str, Any]
         action = item["action"]
         entry = {"key": item["key"], "name": item["name"]}
         if action == "unchanged":
+            continue
+        if item["excluded"]:
+            report["skipped"].append(entry)
             continue
         if expected.get(item["key"]) != action:
             report["skipped"].append(

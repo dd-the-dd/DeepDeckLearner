@@ -150,7 +150,7 @@ Expand **Playtest settings** to choose the opening seat, an optional shuffle
 seed, and the per-game turn limit. Human tables have no inactivity or overall
 match timer by default; optional safety limits stop the table and save an
 unfinished trace, not a forfeit result. AI-only matches require a bounded safety
-limit (10 minutes by default). In Legacy, the opening-seat choice applies to the
+limit (20 minutes by default). In Legacy, the opening-seat choice applies to the
 first game; later games follow the Engine's match rules. These settings are not
 League clocks. Local replays record the actual seed, opening seat, limits and
 saved agent versions under **Match setup & limits**. Matching settings help

@@ -35,6 +35,8 @@ export type LeagueConnection = {
 export type DeckSyncStatus = {
   linked: boolean;
   workspaceId: string | null;
+  /** The League deck this copy belongs to. */
+  deckId?: string | null;
   publishedVersionId: string | null;
   needsUpload: boolean;
   needsPublishing: boolean;
@@ -73,6 +75,9 @@ export type Job = {
     currentMatchIndex?: number;
     deckNames?: string[];
     participantNames?: string[];
+    /** Each seat's country code and Engine player id, for the flag before its name. */
+    participantCountries?: Array<string | null>;
+    playerIds?: string[];
     humanPlayerIds?: string[];
     deckVersionIds?: string[];
     matchup?: string;
@@ -746,7 +751,7 @@ export type LocalCompetition = {
   standings?: CompetitionStanding[]; qualifyingStandings?: CompetitionStanding[];
   /** Server projection of the undecided playoff matches (better-placed entrant wins). */
   projection?: CompetitionMatch[];
-  playSettings: { firstSeed: number; seedSource: string; aiSpeed: string };
+  playSettings: { firstSeed: number; seedSource: string; aiSpeed: string; matchTimeoutSeconds?: number | null };
 };
 export async function loadLocalCompetitions(): Promise<LocalCompetition[]> {
   return (await json<{items: LocalCompetition[]}>(await fetch('/api/v1/local-competitions'))).items;
@@ -782,6 +787,9 @@ export async function disqualifyCompetitionEntrant(id: string, playerId: string)
 }
 export async function setCompetitionParallelMatches(id: string, parallelMatches: number): Promise<LocalCompetition> {
   return json<LocalCompetition>(await authorizedFetch(`/api/v1/local-competitions/${encodeURIComponent(id)}`, { method: 'PATCH', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({parallel_matches: parallelMatches}) }));
+}
+export async function setCompetitionMatchLimit(id: string, seconds: number): Promise<LocalCompetition> {
+  return json<LocalCompetition>(await authorizedFetch(`/api/v1/local-competitions/${encodeURIComponent(id)}`, { method: 'PATCH', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({match_timeout_seconds: seconds}) }));
 }
 export async function controlLocalCompetition(id: string, action: 'pause' | 'resume'): Promise<LocalCompetition> {
   return json<LocalCompetition>(await authorizedFetch(`/api/v1/local-competitions/${encodeURIComponent(id)}/${action}`, { method: 'POST' }));
@@ -1204,7 +1212,7 @@ export async function deleteDeckWorkspaces(deckIds: string[], options?: { delete
 }
 
 export type SyncAllAction = 'toLocal' | 'toLeague' | 'unchanged' | 'conflict' | 'skip';
-export type SyncAllItem = { key: string; action: SyncAllAction; name: string; format?: string; deckId?: string; workspaceId?: string; siteName?: string; reason?: string };
+export type SyncAllItem = { key: string; action: SyncAllAction; name: string; format?: string; deckId?: string; workspaceId?: string; siteName?: string; reason?: string; excluded?: boolean };
 export type SyncAllPlan = { items: SyncAllItem[]; counts: Record<SyncAllAction, number> };
 export type SyncAllReportItem = { key: string; name: string; reason?: string };
 export type SyncAllReport = { toLocal: SyncAllReportItem[]; toLeague: SyncAllReportItem[]; skipped: SyncAllReportItem[]; failed: SyncAllReportItem[] };
@@ -1217,15 +1225,30 @@ export async function loadSyncAllPlan(): Promise<SyncAllPlan> {
 /** Apply the confirmed plan. The server recomputes it and applies only items whose action is still
  * the one confirmed; a conflict needs a choice ("local" keeps this computer's copy, "league" the site's). */
 export async function applySyncAll(plan: SyncAllPlan, choices: Record<string, 'local' | 'league' | 'skip'>): Promise<SyncAllReport> {
-  const expected = Object.fromEntries(plan.items.map((item) => [item.key, item.action]));
+  const expected = Object.fromEntries(plan.items.filter((item) => !item.excluded).map((item) => [item.key, item.action]));
   return json(await authorizedFetch('/api/v1/deck-workshop/sync-all', {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ choices, expected }),
+  }));
+}
+
+/** Remember on this computer that "Sync all" leaves these decks alone (or no longer does). */
+export async function setSyncExcluded(items: SyncAllItem[], excluded: boolean): Promise<void> {
+  const ids = [...new Set(items.flatMap((item) => [item.key, ...(item.workspaceId ? [item.workspaceId] : [])]))];
+  await json(await authorizedFetch('/api/v1/deck-workshop/sync-all/excluded', {
+    method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ids, excluded }),
   }));
 }
 
 export async function autocompleteCards(query: string): Promise<string[]> {
   const params = new URLSearchParams({ query });
   return (await json<{ data: string[] }>(await fetch(`/api/v1/catalog/cards/autocomplete?${params}`))).data;
+}
+
+export type DeckContentsCard = { name: string; quantity: number; section: string };
+
+/** The cards of a deck kept on this computer, to read them. */
+export async function loadDeckContents(deckId: string): Promise<DeckContentsCard[]> {
+  return (await json<{ cards: DeckContentsCard[] }>(await fetch(`/api/v1/catalog/decks/${encodeURIComponent(deckId)}/presentation`))).cards;
 }
 
 export async function downloadDeck(versionId: string): Promise<{ versionId: string; name: string; format: string; cardCount: number; rawCardCount: number; path: string }> {
