@@ -4,6 +4,7 @@ Engine's decisions through the v3.1 planner."""
 from __future__ import annotations
 
 import asyncio
+import gc
 import json
 from typing import Any
 
@@ -349,6 +350,7 @@ def test_a_wide_board_stops_at_its_budget_and_still_compares_attacks() -> None:
         me, them = asked.game.raw["players"]
         me.update({"life": 20, "battlefield": [card(f"m{i}", b, ME) for i, b in enumerate(bodies)]})
         them["battlefield"] = [card(f"t{i}", b, THEM) for i, b in enumerate(bodies)]
+        gc.collect()  # (a full collection of all the suite left is not this decision's time)
         asyncio.run(agent.make_decision(asked))
         took.append(agent.decision_ms["planned"][-1])
     assert not agent.value_counters["fallback.error"]
