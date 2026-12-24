@@ -122,6 +122,51 @@ def _named_search(definition: Mapping[str, Any]) -> tuple[int, frozenset[str], b
     return None
 
 
+def _same_name_exiled(definition: Mapping[str, Any]) -> tuple[Any, frozenset[str], frozenset[str]] | None:
+    """A spell that targets a card in a graveyard and exiles every card with its name from its owner's zones:
+    (what the target must be, whose graveyards it may be in: `controller`, `other`, the zones searched as the
+    net names them), else None."""
+    short = {"hand": "hand", "library": "lib", "graveyard": "gy"}
+    for rule in definition.get("rules") or []:
+        if not isinstance(rule, Mapping) or rule.get("kind") != "spellAbility":
+            continue
+        effects = [e for e in rule.get("effects") or [] if isinstance(e, Mapping)]
+        exiled = {str(part.get("decisionId")) for e in effects
+                  if e.get("kind") == "moveCards" and (e.get("to") or {}).get("kind") == "exile"
+                  for part in _parts(e.get("cards")) if part.get("kind") == "decisionResult"}
+        for target in (rule.get("declaration") or {}).get("decisions") or []:
+            cards = target.get("candidates") or {}
+            whose = _graveyards_aimed(cards.get("zone") or {})
+            if target.get("kind") != "chooseTargets" or target.get("maximum") != 1 or cards.get("kind") != "cards" or not whose:
+                continue
+            chosen = {"kind": "chosenTarget", "id": target.get("id")}
+            sets = [part for e in effects if e.get("kind") == "chooseCards" and str(e.get("id")) in exiled
+                    for part in _parts(e.get("from"))]
+            if sets and all(part.get("kind") == "cardsInZone" and
+                            part.get("where") == {"kind": "sharesCharacteristic", "characteristic": "name", "object": chosen}
+                            and (part.get("zone") or {}).get("kind") in short
+                            and (part.get("zone") or {}).get("player") == {"kind": "ownerOf", "object": chosen}
+                            for part in sets):
+                return cards.get("where"), whose, frozenset(short[str(part["zone"]["kind"])] for part in sets)
+    return None
+
+
+def _parts(cards: Any) -> list[Mapping[str, Any]]:
+    """The sets of a union, or the one set."""
+    if not isinstance(cards, Mapping):
+        return []
+    return [p for p in cards.get("sets") or [] if isinstance(p, Mapping)] if cards.get("kind") == "union" else [cards]
+
+
+def _graveyards_aimed(zone: Mapping[str, Any]) -> frozenset[str]:
+    if zone.get("kind") == "anyGraveyard":
+        return frozenset({"controller", "other"})
+    if zone.get("kind") != "graveyard":
+        return frozenset()
+    return {"controllerOf": frozenset({"controller"}), "opponentsOf": frozenset({"other"})}.get(
+        str((zone.get("player") or zone.get("players") or {}).get("kind")), frozenset())
+
+
 class ZonesBuilder(TargetsBuilder):
     """Zone changes outside casts: returns, picks, discards, draws, the library's order."""
 
@@ -359,6 +404,52 @@ class ZonesBuilder(TargetsBuilder):
                         label=f"{t.label}, naming {name}{'' if zone == 'gy' else ' (' + zone + ')'}",
                         inputs=[*t.inputs, *arcs], guards=[*t.guards, Guard(place, ">=", const(1))],
                         outputs=[*t.outputs, *out], provenance={**t.provenance, "named": name}),
+                        "NamedSearch", "copies in the unknown hand and library are not searched"))
+
+    def same_name_exiles(self) -> None:
+        """"Choose target card in a graveyard. Search its owner's graveyard, hand and library for any number of
+        cards with the same name and exile them" (`_same_name_exiled`): one move per card that may be the target,
+        on each side, which exiles every copy the net knows of. The graph reads it as cards of no name leaving
+        every zone of both players: those arcs are dropped, and the cast with no target too. Approximation,
+        flagged on the moves: copies in the part of a hand or library the net does not know stay there."""
+        from .cast_profile import matches
+
+        for t in [t for t in self.net.transitions.values() if t.kind == "cast"]:
+            side = str(t.side)
+            found = _same_name_exiled(self.definitions.get(side, {}).get(str(t.card)) or {})
+            if found is None:
+                continue
+            where, whose, searched = found
+            searches = {f"{zone}:{q}" for zone in ("gy", "hand", "lib", "libSeen") for q in self.net.players}
+            inputs = [(p, w) for p, w in t.inputs if not (p in searches and isinstance(w, Least))]
+            outputs = [(p, w) for p, w in t.outputs if p.split(":", 1)[0] not in {"exile", "libOut"}]
+            del self.net.transitions[t.id]
+            for q in self.net.players:
+                if ("controller" if q == side else "other") not in whose:
+                    continue
+                for name in sorted(self.counts.get(q, {})):
+                    held = f"gy:{q}:{name}"
+                    if held not in self.net.places or where and not matches(self.definitions[q].get(name) or {}, where):
+                        continue
+                    exiled = self.net.place(f"exile:{q}:{name}", "card", q)
+                    arcs: list[tuple[str, Expr]] = []
+                    out: list[tuple[str, Expr]] = []
+                    for zone in ("gy", "hand", "lib"):
+                        place = f"{zone}:{q}:{name}"
+                        if zone not in searched or place not in self.net.places:
+                            continue
+                        # what is taken is read once the cost is paid, what is exiled before: less the copy cast.
+                        # The zone's count comes first: it reads the copies that the second arc takes
+                        cast = zone == "hand" and q == side and name == t.card
+                        copies = Lin(-1.0, ((1.0, place, False),), floor=0.0) if cast else tokens(place)
+                        arcs += [(f"{zone}:{q}", tokens(place)), (place, tokens(place))]
+                        out += [(f"exile:{q}", copies), (exiled, copies)]
+                        if zone == "lib":
+                            out.append((f"libOut:{q}", tokens(place)))
+                    self.net.add(mark_approximate(self.net, replace(
+                        t, id=f"{t.id}#extracts:{q}:{name}", label=f"{t.label}, exiling {'my' if q == 'me' else 'their'} {name}",
+                        inputs=[*inputs, *arcs], outputs=[*outputs, *out], guards=[*t.guards, Guard(held, ">=", const(1))],
+                        provenance={**t.provenance, "extracts": name, "extractsFrom": q, "shuffles": q}),
                         "NamedSearch", "copies in the unknown hand and library are not searched"))
 
     def owed_pick_moves(self) -> None:

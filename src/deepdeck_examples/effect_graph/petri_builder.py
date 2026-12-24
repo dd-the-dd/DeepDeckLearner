@@ -169,6 +169,7 @@ class NetBuilder(StackBuilder):
         self.granted_returns()
         self.copies_for_each_target()
         self.named_searches()
+        self.same_name_exiles()
         self.derived_abilities()
         self.fights()
         self.untargetable_targets()

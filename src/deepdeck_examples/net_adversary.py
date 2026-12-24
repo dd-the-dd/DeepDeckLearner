@@ -1395,7 +1395,8 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         return kind == t.kind and t.side in (None, "me") and \
             _same_card(_acting_card(net, t), getattr(decision.card_for(action), "name", None)) and \
             _same_face(t, action) and self._same_sacrifice(net, t, decision, action) and \
-            _same_player(t, decision, action) and _same_pitch(t, decision, action)
+            _same_player(t, decision, action) and _same_pitch(t, decision, action) and \
+            _same_payment(t, action) and _same_extracted(t, decision, action)
 
     @staticmethod
     def _same_sacrifice(net: PetriNet, t: Transition, decision: Decision, action: Action) -> bool:
@@ -1541,7 +1542,8 @@ class AdversarialPlannerAgent(NetPlannerAgent):
             counted = [a for a in covering if _covers(decision, others, _target_ids(a.raw.get("decisions")), True)]
             actions = counted or covering or actions
         # the card of my hand the plan exiles to pay: another one may be what the plan is about
-        actions = [a for a in actions if _same_pitch(t, decision, a)]
+        actions = [a for a in actions if _same_pitch(t, decision, a) and _same_extracted(t, decision, a)]
+        actions = [a for a in actions if _same_payment(t, a)] or actions
         aimed = t.provenance.get("targetPlayer")
         if actions and aimed in {"me", "opponent"}:
             # the player the plan's effect is aimed at: its controller, or an opponent
@@ -2949,6 +2951,26 @@ def _same_pitch(t: Transition, decision: Decision, action: Action) -> bool:
     if not isinstance(wanted, str):
         return t.kind != "cast" or ALTERNATIVE.search(t.id) is not None  # (a cast for its mana exiles nothing)
     return _same_card(wanted, _card_name(decision, paid))
+
+
+def _same_payment(t: Transition, action: Action) -> bool:
+    """Does the action pay its Phyrexian mana as the move does, with life or with mana?"""
+    wanted = t.provenance.get("phyrexian")
+    paid = [p for p in (action.raw.get("decisions") or {}).get("manaPayment") or []
+            if isinstance(p, Mapping) and p.get("kind") == "phyrexianManaPayment"]
+    return wanted is None or not paid or any(_number(p.get("lifePaid")) > 0 for p in paid) == (wanted == "life")
+
+
+def _same_extracted(t: Transition, decision: Decision, action: Action) -> bool:
+    """Does the action target the card of the graveyard whose copies the move exiles? One that names none
+    fits any move."""
+    name, whose = t.provenance.get("extracts"), t.provenance.get("extractsFrom")
+    ids = _target_ids(action.raw.get("decisions"))
+    if not isinstance(name, str) or not ids:
+        return True
+    return any(card.get("instanceId") in ids and _same_card(name, _card_name(decision, str(card["instanceId"])))
+               for player in decision.game.raw.get("players") or []
+               if (player.get("id") == decision.player_id) == (whose == "me") for card in player.get("graveyard") or [])
 
 
 def _pick_names(label: str) -> Counter[str]:
