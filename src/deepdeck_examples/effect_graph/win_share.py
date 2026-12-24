@@ -200,6 +200,18 @@ class WinShare:
         self._steps: dict[Any, tuple[Step, dict[str, float]] | None] = {}
         self._leaves: dict[Any, tuple[float, float]] = {}
 
+    def cached(self) -> int:
+        """The positions kept in every table, the two seats' included."""
+        return (len(self._turns) + len(self._steps) + len(self._leaves)
+                + sum(seat.cached() for seat in list(self._seats.values())))
+
+    def release(self) -> None:
+        """Drop them: they fill again on demand."""
+        for table in (self._turns, self._steps, self._leaves):
+            table.clear()
+        for seat in list(self._seats.values()):
+            seat.clear_caches()
+
     # -- the two seats
 
     def seat(self, player: str) -> AndOrSearch:

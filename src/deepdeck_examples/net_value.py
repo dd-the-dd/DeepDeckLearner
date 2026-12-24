@@ -107,6 +107,8 @@ EARLY_MS = 100.0
 DEADLINE_MARGIN_MS = 100.0
 """The answer is ready this long before the Engine stops waiting for it: what the default budget leaves
 of the Engine's shortest time control (500 ms)."""
+KEPT_POSITIONS = 10_000
+"""The positions the tables keep from one decision to the next, all nets together (about 8 kB each, more on a wide board)."""
 PONDER_SECONDS = 2.0
 """How long the thread goes on with one position, over all the pauses."""
 COUNTED = ("perms", "creatures", "lands", "artifacts")
@@ -321,6 +323,7 @@ class NetValueAgent(Agent):
             self._answer_by = None
             self._turn = (self._turn[0], self._turn[1] + 1000 * (time.perf_counter() - came))
             self._foresee(decision.game.raw, decision.player_id)
+            self._release()
             self._think_on()
 
     async def _answer(self, decision: Decision) -> DecisionResponse:
@@ -679,6 +682,16 @@ class NetValueAgent(Agent):
             self._asked(_resolved(raw, player_id), player_id)
         except Exception as error:  # noqa: BLE001 - the decision that needs it makes it
             self._note(error)
+
+    def _release(self) -> None:
+        """Empty the tables of positions once they hold more than `KEPT_POSITIONS` together: each table has its
+        own limit, but there are a dozen per net and several nets, gigabytes in a long match. The next decision
+        reads other positions, so little is read again. Called while nothing reads beside the decisions."""
+        kept = [search.e for _, search in self._searches.values()]
+        if sum(e.cached() for e in kept) > KEPT_POSITIONS:
+            for e in kept:
+                e.release()
+            self.value_counters["tables.released"] += 1
 
     def _think_on(self) -> None:
         rest = self._rest
