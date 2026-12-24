@@ -57,7 +57,7 @@ test('an unchecked deck is remembered, left out of the sync, and comes back unch
   expect(await screen.findByRole('checkbox', { name: 'Site Reanimator' })).not.toBeChecked();
   expect(screen.getByText(/0 to this computer · 1 to the League/)).toHaveTextContent('1 unchecked');
   fireEvent.click(screen.getByRole('checkbox', { name: 'Local Tempo' }));
-  expect(api.setSyncExcluded).toHaveBeenCalledWith([expect.objectContaining({ key: local.key })], true);
+  await waitFor(() => expect(api.setSyncExcluded).toHaveBeenCalledWith([expect.objectContaining({ key: local.key })], true));
   expect(screen.getByRole('button', { name: 'Confirm sync' })).toBeDisabled();
   fireEvent.click(screen.getByRole('checkbox', { name: 'Site Reanimator' }));
   fireEvent.click(screen.getByRole('button', { name: 'Confirm sync' }));
