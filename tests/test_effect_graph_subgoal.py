@@ -313,7 +313,10 @@ def test_the_planner_wins_with_no_attack_at_all() -> None:
     net, marking = main1({}, {"Wall": (WALL, 1)}, 4)
     marking = pings(net, marking, 2)
     planner = SubgoalPlanner(AndOrSearch(net, "me"))
-    result = planner.plan(marking, max_seconds=60)
+    whole = planner.plan(marking, max_seconds=60)  # (by whichever search is there first)
+    assert whole is not None and whole.verified is True and planner.counts["proven"] == 1
+    planner = SubgoalPlanner(AndOrSearch(net, "me"))
+    result = planner.plan(marking, max_seconds=60, goals=goals_of(net, marking, "direct_damage"))
     assert result is not None and result.status == "proven" and result.verified is True
     assert planner.counts["proven.direct_damage"] == 1
     assert [s.transition for steps, side in result.line if side == "me" for s in steps] == ["ping", "ping"]
@@ -979,3 +982,23 @@ def test_the_planner_stops_once_the_workers_are_done() -> None:
     workers = Workers(over=True)
     found, _ = beside(net, marking, workers, subgoal_share=0.9)
     assert workers.asked == ["start", "drop"] and found.status == "found"
+
+
+def test_the_whole_line_search_has_half_of_the_time_whatever_its_positions_cost() -> None:
+    net, marking = main1({"Ox": (OX, 1)}, {}, 9)
+    marking = pings(net, marking, 2)
+    planner = SubgoalPlanner(AndOrSearch(net, "me"))
+    spent = []
+
+    def slow(*_: Any) -> Any:
+        while True:
+            began = time.perf_counter()
+            time.sleep(0.005)
+            spent.append(time.perf_counter() - began)
+            yield None
+
+    planner.reacher.burn = slow  # type: ignore[method-assign]
+    began = time.perf_counter()
+    result = planner.plan(marking, max_nodes=60, max_seconds=5)
+    assert result is not None and result.verified is True  # the others have their turns too
+    assert 0.0 < sum(spent) < 0.75 * (time.perf_counter() - began) + 0.05

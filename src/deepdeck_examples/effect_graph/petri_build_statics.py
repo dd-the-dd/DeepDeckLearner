@@ -403,6 +403,8 @@ class StaticsBuilder(BuilderCore):
         self._host_guards: list[tuple[Guard, list[tuple[str, str]]]] = []
         """Guards "no creature an Aura may enchant is there" (`_no_host`), and those kinds."""
         self.activation_conditions: list[tuple[str, str, int, Mapping[str, Any]]] = []
+        self.mana_conditions: list[tuple[str, str, int, Mapping[str, Any]]] = []
+        """The mana abilities whose amount depends on a condition (`mana_gates`)."""
         """Per side and Aura: the power and keywords it gives the creature it enchants."""
         self.count_filters: dict[str, tuple[tuple[str, ...], Any]] = {}
         """`counted:i` -> the sides and filter of the permanents a count bonus counts."""
@@ -930,6 +932,26 @@ class StaticsBuilder(BuilderCore):
                 if t.kind == "activate" and t.side == side and t.provenance.get("card") == name and \
                         t.provenance.get("ability") == index:
                     t.guards.extend(guards)
+
+    def mana_gates(self) -> None:
+        """An ability that adds more mana under a condition (`_conditional_mana`): its larger way is
+        guarded by each part of the condition, a smaller one by one part failing. A part the net cannot
+        read (counted) is the worst for me: my larger way is closed, the opponent's is open."""
+        for side, name, index, condition in self.mana_conditions:
+            gates = [self._activation_gate(side, name, index, part) for part in _conjuncts(condition)]
+            self.net.unclassified["manaAbility:condition"] += sum(g is None for g in gates)
+            for t in self.net.transitions.values():
+                way = t.provenance.get("manaIf")
+                if way is None or t.side != side or t.provenance.get("card") != name or t.provenance.get("ability") != index:
+                    continue
+                if way == "met":
+                    t.guards += [g for g in gates if g is not None]
+                    if side == "me" and None in gates:
+                        t.guards.append(Guard(self.net.place(f"never:{side}:{name}:{index}", "rule", side), ">=", const(1)))
+                    continue
+                gate = gates[int(str(way).removeprefix("unmet"))]
+                if gate is not None and isinstance(gate.rhs, Lin):
+                    t.guards.append(Guard(gate.place, "<=", Lin(gate.rhs.const - 1.0, gate.rhs.terms, floor=-BIG_GUARD)))
 
     def _activation_gate(self, side: str, name: str, index: int, condition: Mapping[str, Any]) -> Guard | None:
         """The guard of one conjunct of an `activationCondition`, or None when the net cannot read it."""

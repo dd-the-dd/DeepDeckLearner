@@ -87,10 +87,12 @@ from .adversarial import (
     marking_key,
     phase_place,
 )
+from .line_search import Replay, burn_lines
 from .petri import Expr, Guard, Least, Lin, PetriNet, Transition, Unless, const
 from .petri_net import expr_reads
 from .petri_zones import BATTLEFIELD_ZONES
 from .proof_search import MEMORY_EVERY
+from .resource_bound import ResourceBound
 from .search_state import default_memory_mb
 from .subgoal_sources import (
     EMPTY_LIBRARY,
@@ -144,8 +146,15 @@ BARREN = 300
 it gives up (these cards do not win after combat)."""
 AFTER_COMBAT = Subgoal("after_combat", "attack, then finish", (Guard(NOTHING, ">=", const(1)),))
 """What `SubgoalSearch.after_combat` looks for: its condition never holds, the search reads positions."""
+WHOLE_LINE = Subgoal("whole_line", "win this main phase", (Guard(NOTHING, ">=", const(1)),))
+"""What `SubgoalSearch.burn` looks for: a line that ends the game before combat (`line_search.py`)."""
+LINE_TIME = 0.5
+"""The share of the planner's time that search takes until it ends (at once where the resources cannot
+do it). By time and not by positions made, as the others: one of its positions costs a linear program."""
 JUDGE_SHARE = 0.25
 """The share of the planner's time left that one position reached may take."""
+LINE_SHARE = 0.9
+"""The same for a line that wins the game: it is the whole answer, and every reply to it is played out."""
 UNPAID = 100.0
 """Added to the distance through a move the mana left cannot pay for."""
 REMEMBERED = 2000
@@ -502,7 +511,10 @@ class SubgoalSearch:
         return passing is not None and not self.net.enabled(marking, passing)
 
     def _moves(self, marking: Mapping[str, float],
-               choices: Sequence[Transition] | None = None) -> list[tuple[Move, dict[str, float], str]]:
+               choices: Sequence[Transition] | None = None, *,
+               owing: bool = False) -> list[tuple[Move, dict[str, float], str]]:
+        """My moves, each as (its steps, the position after it, its kind). `owing`: those that leave the
+        opponent a choice too, with that choice still to make."""
         out = []
         # (`mover.moves` puts my triggers first by itself, unless it is given the choices)
         ordered = choices is not None or any(v > 0 and p.startswith("drawReq:") for p, v in marking.items())
@@ -515,7 +527,7 @@ class SubgoalSearch:
                 continue
             if self.net.waiting(child):
                 child = self.net.resolve_held(child)
-            if any(child.get(p, 0.0) > 0 for p in self.owed_places):
+            if not owing and any(child.get(p, 0.0) > 0 for p in self.owed_places):
                 continue
             if child.get(f"Lost:{self.player}", 0.0) >= 1:
                 self.lost += 1  # the move cost me the game: a subgoal reached there is worth nothing
@@ -639,6 +651,44 @@ class SubgoalSearch:
                 heapq.heappush(heap, (far, -self.mana.total(child), next(serial), child, (*moves, *more)))
             yield None
 
+
+    def burn(self, judge: AndOrSearch, marking: Mapping[str, float], deadline: float, effort: Effort,
+             counts: Counter[str]) -> Iterator[Reached | None]:
+        """The lines that win before combat, the opponent passing (`line_search.burn_lines`)."""
+        bound = ResourceBound(self.net, self.player)
+
+        def chosen(here: dict[str, float]) -> dict[str, float] | None:
+            """`here` once the opponent has made the choices they owe, each the one that leaves me the
+            least. The judge then plays the line against every choice (`line_search.Replay`)."""
+            while any(here.get(p, 0.0) > 0 for p in self.owed_places):
+                after = [self.net.resolve_held(self.net.settle(self.net.fire(here, t)))
+                         for t in judge._owed if self.net.enabled(here, t)]
+                if not after or here in after:
+                    return None
+                here = min(after, key=bound.margin) if len(after) > 1 else after[0]
+            return here
+
+        def moves(here: Mapping[str, float]) -> list[tuple[dict[str, float], tuple[Move, ...]]]:
+            out = []
+            before, ready = self.drawn(here)
+            for steps, child, _ in self._moves(ready, owing=True):
+                settled = chosen(child)
+                if settled is None:
+                    continue
+                self.generated += 1
+                effort.made += 1
+                out.append((settled, (*before, steps)))
+            return out
+
+        def won(here: Mapping[str, float]) -> bool:
+            return judge.terminal(here, horizon=False) == "win"
+
+        for found in burn_lines(bound, moves, won, marking, deadline=deadline, counts=counts):
+            if found is None:
+                self.expanded += 1
+                yield None
+            else:
+                yield Reached(found[0], found[1], WHOLE_LINE)
 
     def _to_combat(self, marking: Mapping[str, float]) -> tuple[Move, dict[str, float]] | None:
         """My pass from the main phase into combat, the opponent passing: (the move, my position
@@ -833,6 +883,9 @@ class SubgoalPlanner:
         `unreachable`, `unranked`, `nodes`, `generated`, `lost` (moves that cost me the game), `reached`,
         `rejected`, `hopeless` (rejected at once: not even the relaxed game wins there), `proven`, `judgeNodes`, `ms`,
         `stopped` (`plan`'s `stop` said so) and why it did not start (`skipped.<reason>`)."""
+        self.line: Sequence[Move] = ()
+        """The last whole line proven, tried first by the next `plan`: from its next move on if the game went
+        as it said, from any later one if the position is another (`_again`)."""
 
     def ban(self, transitions: set[str]) -> None:
         """Leave out the moves the Engine refused."""
@@ -867,6 +920,10 @@ class SubgoalPlanner:
         self.judge.stop = stop
         try:
             reason = self.skips(root)
+            if reason == "asked" and self.line:  # a price asked in the middle of the line proven
+                again = self._again(root, deadline)
+                if again is not None:
+                    return again
             if reason is not None:
                 self.counts[f"skipped.{reason}"] += 1
                 return None
@@ -908,6 +965,8 @@ class SubgoalPlanner:
     def _plan(self, root: dict[str, float], goals: Sequence[Subgoal] | None, max_nodes: int,
               deadline: float) -> AdversarialResult | None:
         searches: list[tuple[Effort, Iterator[Reached | None]]] = []
+        whole: tuple[Effort, Iterator[Reached | None]] | None = None
+        started, spent = time.perf_counter(), 0.0
         burning: list[tuple[Effort, Iterator[Reached | None]]] = []
         them = self.judge.opponent
         totals = {f"lifeLost:{them}", f"poison:{them}", f"libOut:{them}"}
@@ -920,6 +979,11 @@ class SubgoalPlanner:
             finishing = self.reacher.after_combat(self.judge, root, deadline, effort)
             next(finishing)  # the root's own value: this search takes its turns by it, like the others
             searches.append((effort, finishing))
+            whole = (Effort(UNPAID), self.reacher.burn(self.judge, root, deadline, Effort(UNPAID), self.counts))
+            searches.append(whole)
+            again = self._again(root, deadline)
+            if again is not None:
+                return again
         searches += burning  # equally near, the damage kept for after combat keeps more options
         judged: set[Any] = set()
         while searches:
@@ -929,12 +993,19 @@ class SubgoalPlanner:
                 self.counts["stopped"] += 1
                 return None
             # one turn: up to the next position reached, or one expansion
-            turn = min(searches, key=lambda item: item[0].due())
+            now = time.perf_counter()
+            if whole is not None and spent <= LINE_TIME * (now - started):
+                turn = whole
+            else:
+                turn = min(searches, key=lambda item: item[0].due())
             try:
                 found = next(turn[1])
             except StopIteration:
                 searches.remove(turn)
+                whole = None if turn is whole else whole
                 continue
+            if turn is whole:
+                spent += time.perf_counter() - now
             if found is None or (key := marking_key(found.marking)) in judged:
                 continue
             judged.add(key)
@@ -953,6 +1024,8 @@ class SubgoalPlanner:
             result = self._judge(root, found, deadline, nodes)
             turn[0].made += self.counts["judgeNodes"] - before
             if result is not None:
+                if found.goal is WHOLE_LINE:
+                    self.line = found.moves
                 self.counts["proven"] += 1
                 self.counts[f"proven.{found.goal.primitive}"] += 1
                 return result
@@ -976,6 +1049,8 @@ class SubgoalPlanner:
         within its share, or not against every reply on the way)."""
         now = time.perf_counter()
         until = now + JUDGE_SHARE * (deadline - now)
+        if found.goal is WHOLE_LINE:
+            return self._judge_line(root, found.moves, now + LINE_SHARE * (deadline - now), nodes)
         cases = found.goal is AFTER_COMBAT and self._by_cases(found.marking, until)
         if not cases and self._prove(found.marking, until, nodes, resume=False) is None:
             return None
@@ -992,6 +1067,36 @@ class SubgoalPlanner:
             return None
         return self._prove(root, deadline, JUDGE_NODES, resume=True)
 
+    def _again(self, root: dict[str, float], deadline: float) -> AdversarialResult | None:
+        """The proof from `root` by what is left of the last line proven (`line`), from any of its moves."""
+        for made in range(len(self.line)):
+            left = self.line[made:]
+            if any(s.transition not in self.judge.net.transitions for move in left for s in move):
+                continue
+            result = self._judge_line(root, left, deadline, 0)
+            if result is not None:
+                self.line = left
+                self.counts["proven"] += 1
+                self.counts["proven.again"] += 1
+                return result
+        return None
+
+    def _judge_line(self, root: dict[str, float], line: Sequence[Move], deadline: float,
+                    nodes: int) -> AdversarialResult | None:
+        """The proof of a line that wins against a passing opponent, None when an answer breaks it and
+        the judge finds nothing else there."""
+        judge = self.judge
+        self._prove(root, deadline, 0, resume=False)  # a new tree, nothing expanded
+        top = judge._root
+        if top is None:
+            return None
+        their_plan = frozenset(judge.h(top.marking, theirs=True).plan)
+        replay = Replay(judge, line, deadline, lambda node, path: _opened(judge, node, their_plan, path),
+                        lambda node, move, path: _step(judge, node, move, their_plan, path), self.counts)
+        held = replay.run(top)
+        self.counts["line.held"] += held
+        # (positions set aside for one that was not proven: the search starts from a new tree)
+        return self._prove(root, deadline, nodes, resume=held or not replay.broken)
 
     def _attacks(self, root: Node, their_plan: frozenset[str]) -> list[Node]:
         """The attacks to take one block at a time, each as the node where the opponent declares its

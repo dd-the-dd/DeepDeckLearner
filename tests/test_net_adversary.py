@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import asyncio
+from collections import Counter
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 from deepdeck_agent import Agent, Decision, Game
 
+from deepdeck_examples import net_adversary
 from deepdeck_examples.effect_graph import adversarial
 from deepdeck_examples.effect_graph.adversarial import (
     INF,
@@ -23,7 +26,7 @@ from deepdeck_examples.effect_graph.adversarial import (
 )
 from deepdeck_examples.effect_graph.comparator import view
 from deepdeck_examples.effect_graph.petri import Transition, build_petri_net, const, initial_marking
-from deepdeck_examples.effect_graph.search import NetSearch
+from deepdeck_examples.effect_graph.search import NetSearch, Step
 from deepdeck_examples.net_adversary import AdversarialPlannerAgent, _drawn_as_shown
 from deepdeck_learner.play_settings import playbook_variant, with_playbook_suffix
 
@@ -712,6 +715,20 @@ def test_the_engine_option_sacrifices_the_permanent_the_plan_sacrifices() -> Non
     decision_ = _fling_decision(fling, [("b2", "o1")])
     assert agent._matching(decision_, net, step) == []
     assert agent.counters["line.sacrificeMismatch"] == 1
+
+
+def test_the_sacrifice_that_pays_for_an_ability_is_named_among_its_own_costs() -> None:
+    chosen = {"kind": "chosenObject", "id": "activationCostPermanent0"}
+    rules = [{"kind": "activatedAbility", "costs": [{"kind": "tap", "object": chosen}]},
+             {"kind": "activatedAbility", "costs": [{"kind": "sacrificePermanent", "permanent": chosen}]}]
+    altar = SimpleNamespace(definition={"rules": rules})
+
+    def keys(index: int | None) -> set[str]:
+        decisions = {} if index is None else {"abilityRuleIndex": index}
+        return net_adversary._sacrifice_keys(altar, SimpleNamespace(raw={"decisions": decisions}))  # type: ignore[arg-type]
+
+    assert keys(1) == {"activationCostPermanent0"}
+    assert keys(0) == set() == keys(None)  # another ability taps what it chooses, under the same id
 
 
 def test_of_two_copies_the_engine_option_sacrifices_the_one_in_the_planned_state() -> None:
@@ -1952,3 +1969,22 @@ def test_with_no_plan_a_target_player_is_the_opponent_unless_the_effect_helps_it
 
     chosen = ForgeReferenceAgent()._choose_option(_player_target_choice(_dies_trigger("Leech", effect)))
     assert chosen is not None and chosen.id == expected
+
+
+@pytest.mark.parametrize(("answer", "followed"), [("pass", True), ("Zap", False)])
+def test_a_proof_is_set_aside_only_for_a_card_that_hurts_it(monkeypatch: pytest.MonkeyPatch, answer: str,
+                                                            followed: bool) -> None:
+    """The expectimax looks a few moves ahead: its low value of a long proven line is no reason to leave
+    the line, unless a card the opponent may hold is what lowers it."""
+    first = (Step("setup"),)
+    moves = [{"_steps": (Step("other"),), "value": 0.99, "feared": None},
+             {"_steps": first, "value": 0.6, "feared": {"answer": answer, "probability": 1.0, "value": 0.6}}]
+    monkeypatch.setattr(net_adversary, "Expectimax", lambda search: SimpleNamespace(
+        run=lambda marking, **_: SimpleNamespace(moves=moves, seconds=0.0)))
+    agent = SimpleNamespace(depth=1, expectimax_ms=1.0, margin=0.05, counters=Counter(), expectimax_ms_list=[],
+                            _record=lambda result: None)
+    search = SimpleNamespace(holdings=Holdings({"Zap": 1.0}, unseen=8, hand=1))
+    risk = net_adversary.AdversarialPlannerAgent._hidden_risk(
+        agent, search, SimpleNamespace(line=[(first, "me")]), {})  # type: ignore[arg-type]
+    assert (risk is None) is followed
+    assert agent.counters["pns.fearsNothing"] == followed

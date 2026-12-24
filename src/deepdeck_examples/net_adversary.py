@@ -160,6 +160,8 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         self.subgoal_nodes = subgoal_nodes
         """Positions the planner may expand toward its subgoals in one decision."""
         self._planners: dict[int, tuple[PetriNet, SubgoalPlanner | None]] = {}
+        self._whole_line: Sequence[tuple[Step, ...]] = ()
+        """The last line proven to win a main phase (`SubgoalPlanner.line`), for the planner of the next net."""
         self.attack_order = attack_order
         """The proof search's first proof numbers (`AndOrSearch.attack_order`,
         `components.ATTACK_ORDERS`): "relaxed" or "guaranteed-damage". None: the search's own
@@ -729,8 +731,10 @@ class AdversarialPlannerAgent(NetPlannerAgent):
             planner.judge.holdings, planner.judge.card_value = andor.holdings, andor.card_value
             planner.judge.memory_mb = memory_mb
             planner.ban(self._banned)
+            planner.line = self._whole_line
             result = planner.plan(marking, max_nodes=self.subgoal_nodes,
                                   max_seconds=seconds, stop=stop)
+        self._whole_line = planner.line
         for name, n in planner.counts.items():
             self.counters[f"subgoal.{name}"] += n
         if result is None or result.root is None:
@@ -911,7 +915,9 @@ class AdversarialPlannerAgent(NetPlannerAgent):
     def _hidden_risk(self, andor: AndOrSearch, proof: AdversarialResult,
                      marking: Mapping[str, float]) -> dict[str, Any] | None:
         """With the opponent's hand hidden, the proof's move is valued by the expectimax too: None
-        when it is within `margin` of the best expected move (follow the proof), else the values."""
+        when it is within `margin` of the best expected move (follow the proof), else the values.
+        A move whose worst expected answer is a pass is followed too: no card they may hold hurts it, and
+        the proof already answers the pass. Its value is then only a short look at a longer line."""
         if andor.holdings is None or andor.holdings.hand <= 0 or not proof.line:
             self._proof_ev = None
             return None
@@ -923,6 +929,10 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         best = result.moves[0]["value"] if result.moves else None
         self._proof_ev = {"ev": ev, "best": best, "feared": next(
             (m["feared"] for m in result.moves if tuple(m["_steps"]) == tuple(first)), None)}
+        feared = self._proof_ev["feared"]
+        if feared is not None and feared["answer"] == "pass":
+            self.counters["pns.fearsNothing"] += ev is not None and best is not None and best - ev > self.margin
+            return None
         if VetoMarginArbiter(self.margin).follows_hidden_proof(ev, best):
             return None
         return self._proof_ev
@@ -1585,7 +1595,7 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         if isinstance(copies, str):
             copied = (net.kinds.get((t.side or "me", copies)) or {}).get("card") or copies
             self._copy = (frozenset(_names(str(_acting_card(net, t)))), str(copied))
-        costs = {a.id: _sacrifice_keys(self._option(decision, a)[0]) for a in actions}
+        costs = {a.id: _sacrifice_keys(self._option(decision, a)[0], a) for a in actions}
         if actions and isinstance(t.provenance.get("sacrifices"), str) and self._sacrifice:
             # the permanent the plan sacrifices: an option that pays with another one is not the plan
             actions = [a for a in actions if _sacrifices(decision, a, costs[a.id], self._sacrifice)]
@@ -2559,14 +2569,21 @@ def _mana_actions(decision: Decision, net: PetriNet, t: Transition,
     return out
 
 
-def _sacrifice_keys(card: Any) -> set[str]:
-    """The decision ids under which a card's cast names the permanents it sacrifices as a cost:
-    the chosen object of each `sacrificePermanent` additional cost in its IR."""
+def _sacrifice_keys(card: Any, action: Action | None = None) -> set[str]:
+    """The decision ids under which an option names the permanents it sacrifices as a cost: the chosen
+    object of each `sacrificePermanent` in the card's IR, among the additional costs of its cast, and
+    among the costs of the ability `action` activates (`abilityRuleIndex`; another ability of the card
+    may choose something else under the same id)."""
     definition = getattr(card, "definition", None)
+    decisions = action.raw.get("decisions") if action is not None else None
+    activated = decisions.get("abilityRuleIndex") if isinstance(decisions, Mapping) else None
     keys: set[str] = set()
-    for rule in (definition.get("rules") or []) if isinstance(definition, Mapping) else []:
+    for index, rule in enumerate((definition.get("rules") or []) if isinstance(definition, Mapping) else []):
         declaration = rule.get("declaration") if isinstance(rule, Mapping) else None
-        for cost in (declaration.get("additionalCosts") or []) if isinstance(declaration, Mapping) else []:
+        costs = list(declaration.get("additionalCosts") or []) if isinstance(declaration, Mapping) else []
+        if activated is not None and index == activated and isinstance(rule, Mapping):
+            costs += rule.get("costs") or []
+        for cost in costs:
             if not isinstance(cost, Mapping) or cost.get("kind") != "sacrificePermanent":
                 continue
             chosen = cost.get("permanent")
@@ -3014,7 +3031,7 @@ def _spends(decision: Decision, action: Action) -> bool:
         return True
     if any(_number(decisions.get(k)) > 0 for k in ("lifePaid", "activatedLifePayment")):
         return True
-    if any(decisions.get(k) for k in _sacrifice_keys(decision.card_for(action))):
+    if any(decisions.get(k) for k in _sacrifice_keys(decision.card_for(action), action)):
         return True
     granted = decisions.get("grantedAbilityRule")
     costs = granted.get("costs") if isinstance(granted, Mapping) else None
