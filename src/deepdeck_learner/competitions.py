@@ -1002,6 +1002,18 @@ def competition_size(payload: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def deck_tags(root: Path, deck_id: str) -> set[str]:
+    """The deck's tags, in lower case; none when the deck cannot be read."""
+    try:
+        deck = json.loads(
+            (root / ".deepdeck" / "decks" / f"{deck_id}.json").read_text(encoding="utf-8")
+        )
+    except (OSError, ValueError):
+        return set()
+    tags = deck.get("tags") if isinstance(deck, dict) else None
+    return {str(t).casefold() for t in tags} if isinstance(tags, list) else set()
+
+
 class CompetitionService:
     """One serial dispatcher; state persists before and after every child job.
 
@@ -1194,7 +1206,7 @@ class CompetitionService:
                                 str(d["id"])
                                 for d in a.get("decks", [])
                                 if not d.get("unavailable")
-                                and (not wanted or wanted & self._deck_tags(str(d["id"])))
+                                and (not wanted or wanted & deck_tags(self.root, str(d["id"])))
                             ],
                         )
                     ]
@@ -1230,7 +1242,7 @@ class CompetitionService:
                 d for d in ids if (self.root / ".deepdeck" / "decks" / f"{d}.json").is_file()
             ]
             if wanted:
-                downloaded = [d for d in downloaded if wanted & self._deck_tags(d)]
+                downloaded = [d for d in downloaded if wanted & deck_tags(self.root, d)]
                 if not downloaded:
                     raise ValueError(
                         f"{p['name']}: this agent masters no deck tagged "
@@ -1266,17 +1278,7 @@ class CompetitionService:
 
     def _is_draft(self, deck_id: str) -> bool:
         """Whether the deck carries the `draft` tag (work in progress)."""
-        return "draft" in self._deck_tags(deck_id)
-
-    def _deck_tags(self, deck_id: str) -> set[str]:
-        try:
-            deck = json.loads(
-                (self.root / ".deepdeck" / "decks" / f"{deck_id}.json").read_text(encoding="utf-8")
-            )
-        except (OSError, ValueError):
-            return set()
-        tags = deck.get("tags") if isinstance(deck, dict) else None
-        return {str(t).casefold() for t in tags} if isinstance(tags, list) else set()
+        return "draft" in deck_tags(self.root, deck_id)
 
     def _deck_name(self, deck_id: str) -> str:
         try:
