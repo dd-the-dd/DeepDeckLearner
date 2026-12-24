@@ -2,16 +2,18 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections import Counter
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from deepdeck_agent import Agent
+from deepdeck_agent import Agent, Decision, Game
 
 from deepdeck_examples.effect_graph.adversarial import AndOrSearch
 from deepdeck_examples.effect_graph.petri import build_petri_net, initial_marking
 from deepdeck_examples.effect_graph.petri_net import NetTooLarge, PetriNet, Transition
+from deepdeck_examples.effect_graph.scenarios import Choice, Line
 from deepdeck_examples.effect_graph.search import Step
 from deepdeck_examples.effect_graph.turn_tree import TurnTree
 from deepdeck_examples.effect_graph.win_share import WinShare
@@ -80,10 +82,12 @@ def test_the_guess_follows_the_cards_seen() -> None:
     assert first[1] is red and first[0] > 0.95
 
 
-def test_playouts_stop_only_on_a_clear_lead() -> None:
+def test_playouts_stop_once_each_move_is_behind_or_level() -> None:
     assert _settled({"a": [0.5, 0.52] * 5, "b": [0.1, 0.12] * 5})
     assert not _settled({"a": [0.5, 0.52] * 5, "b": [0.1, 0.12]})
     assert not _settled({"a": [0.0, 1.0] * 5, "b": [0.1, 0.9] * 5})
+    assert _settled({"a": [0.0, 1.0] * 5, "b": [0.005, 0.995] * 5})  # (the same on each deal)
+    assert not _settled({"a": [0.0, 1.0] * 5, "b": [1.0, 0.0] * 5})
 
 
 def test_the_next_game_keeps_the_guess_and_the_net() -> None:
@@ -193,3 +197,55 @@ def test_after_a_land_the_rest_of_the_turn_is_chosen_again(monkeypatch: pytest.M
     mana = next(t.id for t in tree.net.transitions.values() if t.kind == "mana" and t.side == "me" and t.card == "Bog")
     tree.suite(SimpleNamespace(steps=[*land, Step(mana), Step(cast)]), root, DEAL, 1)
     assert left[0]["bf:me:Bog"] == 1 and left[0]["hand:me:Bear"] == 1
+
+
+class Second(Agent):
+    """Playbook v2's place: what it is asked, and the last option it is given."""
+
+    def __init__(self) -> None:
+        self.asked: list[list[str]] = []
+
+    async def make_decision(self, decision: Any) -> Any:
+        self.asked.append([a.id for a in decision.actions])
+        return decision.choose(next(a for a in decision.actions if a.id in ("strange", "land2", "pass")))
+
+
+def decided(monkeypatch: pytest.MonkeyPatch, values: dict[str, float], options: list[str], step: str = "precombatMain",
+            ways: int = 1) -> tuple[str, list[list[str]]]:
+    """The action played when the lines have these values, and what Playbook v2 was asked."""
+    second = Second()
+    agent = TurnTreeAgent(second)
+    lines = [Line((name,), {}, name, value=value, weighed=True) for name, value in values.items()]  # type: ignore[arg-type]
+    choice = Choice("me", lines, max(lines, key=Choice.rank))
+    raw = [{"id": o, "kind": "passPriority" if o == "pass" else "castSpell", "label": o, "playerId": "me"} for o in options]
+    asked = Decision("x", "me", {"id": "x", "kind": "priority", "playerId": "me", "options": raw}, Game({"step": step, "players": []}, "me"))
+    monkeypatch.setattr(agent, "_weigh", lambda *a, **k: choice)
+    monkeypatch.setattr(agent, "_acts", lambda net, line: line.label != "pass")
+    monkeypatch.setattr(agent, "_starts", lambda net, line, decision, action: action.id.startswith(line.label))
+    monkeypatch.setattr(agent, "_keep", lambda *a: None)
+    monkeypatch.setattr(agent, "_remaining", lambda: 1.0)
+    monkeypatch.setattr(agent.planner, "_action_for", lambda decision, net, steps: [
+        a for a in decision.actions if a.id.startswith(steps[0])][:ways])
+    response = asyncio.run(agent._decide(asked, SimpleNamespace(net=None), None, None, None))  # type: ignore[arg-type]
+    return response.action_id, second.asked
+
+
+def test_the_best_line_is_played_without_asking_playbook_v2(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert decided(monkeypatch, {"land": 0.101, "pass": 0.1}, ["pass", "land", "strange"]) == ("land", [])
+    assert decided(monkeypatch, {"land": 0.1, "pass": 0.2}, ["pass", "land"]) == ("pass", [])
+
+
+def test_playbook_v2_says_how_to_play_the_move_chosen(monkeypatch: pytest.MonkeyPatch) -> None:
+    played, asked = decided(monkeypatch, {"land": 0.3, "pass": 0.1}, ["pass", "land1", "land2", "strange"], ways=2)
+    assert (played, asked) == ("land2", [["land1", "land2"]])
+
+
+def test_a_card_no_line_reads_is_asked_about_when_the_best_line_passes(monkeypatch: pytest.MonkeyPatch) -> None:
+    played, asked = decided(monkeypatch, {"land": 0.1, "pass": 0.2}, ["pass", "land", "strange"])
+    assert (played, asked) == ("strange", [["strange", "pass"]])
+
+
+def test_a_move_nearly_level_with_passing_waits_for_a_main_phase(monkeypatch: pytest.MonkeyPatch) -> None:
+    values = {"land": 0.11, "pass": 0.1}
+    assert decided(monkeypatch, values, ["pass", "land"], step="upkeep")[0] == "pass"
+    assert decided(monkeypatch, values, ["pass", "land"])[0] == "land"
