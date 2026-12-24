@@ -236,7 +236,11 @@
 .slot-badge { display:inline-block; margin-left:6px; padding:1px 6px; border-radius:999px; font-size:10px; font-weight:600; line-height:1.4; letter-spacing:.02em; vertical-align:1px; white-space:nowrap; }
 .slot-badge.qualified { background:#2f7d4f; color:#fff; }
 .slot-badge.disqualified { border:1px solid var(--dd-muted); color:var(--dd-muted); }
-.competition-standings button.standing-disqualify, .competition-match button.match-end { margin-left:8px; min-height:0 !important; padding:3px 8px !important; font-size:11px; font-weight:500; }
+.competition-standings button.standing-options, .competition-standings button.standing-disqualify { margin-left:6px; min-height:0 !important; padding:2px 6px !important; border:0; background:none; box-shadow:none; color:var(--dd-muted); font-size:12px; font-weight:400; }
+.competition-standings button.standing-options { opacity:.55; letter-spacing:.05em; }
+.competition-standings tr:hover button.standing-options, .competition-standings button.standing-options:focus-visible { opacity:1; }
+.competition-standings button.standing-disqualify { text-decoration:underline; text-underline-offset:2px; }
+.competition-match button.match-end { margin-left:8px; min-height:0 !important; padding:3px 8px !important; font-size:11px; font-weight:500; }
 .competition-match button.match-end { margin:8px 0 0; }
 .confirm-panel.end-match-panel label { display:grid; grid-template-columns:16px 1fr; gap:8px; align-items:center; margin:6px 0; font-size:12px; }
 .confirm-panel.end-match-panel input[type=radio] { appearance:auto; width:16px; min-width:0; height:16px; min-height:0; margin:0; padding:0; box-shadow:none; }
