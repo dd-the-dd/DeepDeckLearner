@@ -138,3 +138,5 @@ button.deck-tag { cursor: pointer; font-size: 13px; padding: 4px 11px; }
 .deck-reader-zones ul { list-style: none; margin: 0; padding: 0; }
 .deck-reader-zones li { display: flex; gap: 10px; border-top: 1px solid var(--line); padding: 5px 0; font-size: 14px; }
 .deck-reader-zones li strong { min-width: 1.6em; text-align: right; }
+/* The breadcrumb is a <nav>: keep the app menu's pale text off its button. */
+.dl-crumbs .dl-back { color: var(--ink); border: 1px solid #17191c; }
