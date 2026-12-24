@@ -702,3 +702,23 @@ def test_a_failed_site_delete_never_blocks_the_local_delete(
     assert result["deleted"][0]["site"]["status"] == "failed"
     assert "unavailable" in result["deleted"][0]["site"]["reason"]
     assert deck_workshop.list_decks(tmp_path) == []
+
+
+def test_the_site_copy_is_read_for_a_conflict_without_changing_either_side(
+    tmp_path: Path, site: Site
+) -> None:
+    deck = _deck(tmp_path)
+    with pytest.raises(league_account.LeagueAccountError, match="no copy on the site"):
+        deck_sync.site_copy(tmp_path, deck["id"])
+    deck_sync.sync_deck(tmp_path, deck["id"])
+    remote = site.workspaces["workspace-1"]
+    remote["name"] = "Changed on site"
+    remote["state"]["cards"][0]["quantity"] = 7
+    before, local = deepcopy(remote), deck_workshop.find_deck(tmp_path, deck["id"])
+    client = TestClient(create_app(tmp_path))
+    copy = client.get(f"/api/v1/deck-workshop/decks/{deck['id']}/site-copy").json()
+    assert copy["name"] == "Changed on site" and copy["format"] == local["format"]
+    assert copy["cards"][0]["quantity"] == 7
+    assert copy["cards"][0]["section"] == local["cards"][0]["section"]
+    assert site.workspaces["workspace-1"] == before
+    assert deck_workshop.find_deck(tmp_path, deck["id"]) == local

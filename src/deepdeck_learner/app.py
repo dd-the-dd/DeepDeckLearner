@@ -11,10 +11,10 @@ import time
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 import httpx
-from fastapi import FastAPI, Header, HTTPException, Request
+from fastapi import FastAPI, Header, HTTPException, Query, Request
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
@@ -69,6 +69,7 @@ from .deck_sync import (
     plan_sync_all,
     prepare_league_decks,
     publish_deck,
+    site_copy,
     sync_deck,
 )
 from .deck_workshop import (
@@ -110,6 +111,10 @@ from .league_account import (
 )
 from .league_capacity import league_capacity
 from .league_connection import connection_status, platform_url
+from .league_library import create_folder as create_league_folder
+from .league_library import delete_league_decks, move_to_folder, set_tags
+from .league_library import library as league_library
+from .league_library import pull as pull_league_decks
 from .league_mcp import league_research
 from .live_socket import register_live_socket
 from .llm_gateway import chat as agent_chat
@@ -1388,6 +1393,99 @@ def create_app(root: Path | None = None) -> FastAPI:
         except (OSError, ValueError) as error:
             raise HTTPException(status_code=422, detail=str(error)) from error
 
+    def string_list(payload: dict[str, Any], key: str) -> list[str]:
+        value = payload.get(key) or []
+        if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
+            raise HTTPException(status_code=422, detail=f"{key} must be a list of strings.")
+        return value
+
+    @app.get("/api/v1/deck-library")
+    def deck_library(
+        tag: Annotated[list[str] | None, Query()] = None, match: str = "any"
+    ) -> dict[str, Any]:
+        """The account's League decks and folders, each marked with its local copy, if any."""
+        try:
+            return league_library(resolved_root, tag or [], "all" if match == "all" else "any")
+        except (OSError, ValueError) as error:
+            raise sync_error(error) from error
+
+    @app.post("/api/v1/deck-library/tags")
+    def deck_library_tags(
+        payload: dict[str, Any], x_deepdeck_token: str | None = Header(default=None)
+    ) -> dict[str, Any]:
+        authorize(x_deepdeck_token)
+        try:
+            return set_tags(
+                resolved_root,
+                string_list(payload, "leagueIds"),
+                string_list(payload, "localIds"),
+                string_list(payload, "add"),
+                string_list(payload, "remove"),
+            )
+        except (OSError, ValueError) as error:
+            raise sync_error(error) from error
+
+    @app.post("/api/v1/deck-library/move")
+    def deck_library_move(
+        payload: dict[str, Any], x_deepdeck_token: str | None = Header(default=None)
+    ) -> dict[str, Any]:
+        authorize(x_deepdeck_token)
+        folder = payload.get("folderId")
+        if folder is not None and not isinstance(folder, str):
+            raise HTTPException(status_code=422, detail="folderId must be a string or null.")
+        try:
+            folders = payload.get("folders") or []
+            if not isinstance(folders, list) or not all(isinstance(f, dict) for f in folders):
+                raise HTTPException(status_code=422, detail="folders must be a list of objects.")
+            return move_to_folder(resolved_root, string_list(payload, "leagueIds"), folder, folders)
+        except (OSError, ValueError) as error:
+            raise sync_error(error) from error
+
+    @app.post("/api/v1/deck-library/folders")
+    def deck_library_folder(
+        payload: dict[str, Any], x_deepdeck_token: str | None = Header(default=None)
+    ) -> Any:
+        authorize(x_deepdeck_token)
+        parent = payload.get("parentId")
+        try:
+            return create_league_folder(
+                resolved_root,
+                str(payload.get("name") or ""),
+                parent if isinstance(parent, str) else None,
+            )
+        except (OSError, ValueError) as error:
+            raise sync_error(error) from error
+
+    @app.post("/api/v1/deck-library/delete")
+    def deck_library_delete(
+        payload: dict[str, Any], x_deepdeck_token: str | None = Header(default=None)
+    ) -> dict[str, Any]:
+        authorize(x_deepdeck_token)
+        try:
+            return delete_league_decks(
+                resolved_root, string_list(payload, "leagueIds"), string_list(payload, "folderIds")
+            )
+        except (OSError, ValueError) as error:
+            raise sync_error(error) from error
+
+    @app.post("/api/v1/deck-library/pull")
+    def deck_library_pull(
+        payload: dict[str, Any], x_deepdeck_token: str | None = Header(default=None)
+    ) -> dict[str, Any]:
+        """Copy League decks to this computer: those with the tags, or those named."""
+        authorize(x_deepdeck_token)
+        try:
+            report = pull_league_decks(
+                resolved_root,
+                string_list(payload, "tags"),
+                "all" if payload.get("match") == "all" else "any",
+                string_list(payload, "leagueIds"),
+            )
+        except (OSError, ValueError) as error:
+            raise sync_error(error) from error
+        adopt(*(item["localDeckId"] for item in report["pulled"]))
+        return report
+
     @app.get("/api/v1/deck-workshop/decks")
     def workshop_decks() -> dict[str, Any]:
         return {"items": list_workshop_decks(resolved_root)}
@@ -1486,6 +1584,14 @@ def create_app(root: Path | None = None) -> FastAPI:
             raise sync_error(error) from error
         adopt(deck_id)
         return pulled
+
+    @app.get("/api/v1/deck-workshop/decks/{deck_id}/site-copy")
+    def owned_site_copy(deck_id: str) -> dict[str, Any]:
+        """The League's draft of this deck, to compare before settling a conflict."""
+        try:
+            return site_copy(resolved_root, deck_id)
+        except (OSError, ValueError) as error:
+            raise sync_error(error) from error
 
     @app.get("/api/v1/deck-workshop/decks/{deck_id}")
     def workshop_deck(deck_id: str) -> dict[str, Any]:

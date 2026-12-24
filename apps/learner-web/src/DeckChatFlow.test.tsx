@@ -37,7 +37,7 @@ test('a global chat import fills the real deck editor, then subsequent tools upd
   expect(await screen.findByLabelText('Deck name')).toHaveValue(imported.name);
   expect(screen.getByLabelText('Game plan')).toHaveValue(imported.description);
   expect(screen.getByLabelText('Tags for Forest')).toHaveValue('mana');
-  expect(screen.getByText('34',{selector:'.quantity-stepper strong'})).toBeVisible();
+  expect(screen.getByText('34',{selector:'.deck-page-quantity strong'})).toBeVisible();
   expect(api.saveDeckWorkspace).not.toHaveBeenCalled();
   const updated={...imported,name:'Toph Artifact Engine',description:'Protect Toph',version:2,tags:['artifact-engine'],collections:['commander-night'],cards:[imported.cards[0],{...imported.cards[1],quantity:35,tags:['mana','basic']}]};
   vi.mocked(api.loadDeckWorkspace).mockResolvedValue(updated);
@@ -45,7 +45,7 @@ test('a global chat import fills the real deck editor, then subsequent tools upd
   await ask('Rename it and use 35 Forests.');
   await waitFor(()=>expect(screen.getByLabelText('Deck name')).toHaveValue(updated.name));
   expect(screen.getByLabelText('Game plan')).toHaveValue('Protect Toph');
-  expect(screen.getByText('35',{selector:'.quantity-stepper strong'})).toBeVisible();
+  expect(screen.getByText('35',{selector:'.deck-page-quantity strong'})).toBeVisible();
   expect(screen.getByLabelText('Tags for Forest')).toHaveValue('mana, basic');
   expect(screen.getByLabelText('Tags (comma separated)')).toHaveValue('artifact-engine');
   expect(screen.getByLabelText('Collections (comma separated)')).toHaveValue('commander-night');
