@@ -3,13 +3,24 @@
 from __future__ import annotations
 
 from collections import Counter
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 from deepdeck_agent import Agent
 
 from deepdeck_examples.local_batch import _tree_variant, number_copies, runner_key, seat_variant
-from deepdeck_examples.net_tree import TurnTreeAgent, _settled, cards_seen, deck_list, likely
+from deepdeck_examples.net_adversary import AdversarialPlannerAgent
+from deepdeck_examples.net_tree import (
+    KEPT_NETS,
+    KEPT_TRANSITIONS,
+    LARGE,
+    TurnTreeAgent,
+    _settled,
+    cards_seen,
+    deck_list,
+    likely,
+)
 from deepdeck_examples.programmatic import enable_net_planner
 from deepdeck_learner.play_settings import TREE_VARIANTS, playbook_variant, with_playbook_suffix
 
@@ -94,3 +105,37 @@ def test_two_seats_of_one_net_agent_have_an_agent_each(playbook: str, agents: in
     number_copies(seats)
     assert len({runner_key(seat) for seat in seats}) == agents
     assert runner_key(seats[0]) == f"a#playbook-{playbook}"
+
+
+@pytest.mark.parametrize(("size", "kept"), [(100, KEPT_NETS), (KEPT_TRANSITIONS, 1)])
+def test_a_long_game_keeps_the_last_nets_only(size: int, kept: int) -> None:
+    agent = TurnTreeAgent(Quiet())
+    nets = [SimpleNamespace(transitions=range(size)) for _ in range(9)]
+    for i, net in enumerate(nets):
+        agent.planner._nets[frozenset({str(i)})] = (net, None)  # type: ignore[assignment]
+        for tables in (agent.planner._andor, agent._attached, agent._searches, agent._trees):
+            tables[id(net)] = (net, None)  # type: ignore[index]
+    agent._at = (None, SimpleNamespace(net=nets[1]), {})  # type: ignore[assignment]
+    agent._forget()
+    left = [nets[1], *nets[-kept:]]
+    assert [built[0] for built in agent.planner._nets.values()] == left
+    assert set(agent._trees) == set(agent._searches) == set(agent.planner._andor) == {id(net) for net in left}
+
+
+@pytest.mark.parametrize(("size", "names"), [(LARGE, "abc"), (LARGE + 1, "ab"), (2 * LARGE, "a")])
+def test_a_net_too_large_is_made_with_fewer_guessed_cards(size: int, names: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    made: list[str] = []
+
+    def build(self: Any, deck: Any, mine: Any, seen: Any, depth: int) -> Any:
+        made.append("".join(c["name"] for c in seen))
+        return SimpleNamespace(transitions=range(size if len(made) == 1 else 1)), None
+
+    monkeypatch.setattr(AdversarialPlannerAgent, "_built", build)
+    planner = TurnTreeAgent(Quiet()).planner
+    seen = [{"name": n} for n in "abc"]
+    planner._place = {id(c): i for i, c in enumerate(seen)}
+    planner.assumed = [deck_list(n, [], counted=True) for n in "bc"]
+    planner._built([], [], seen, 1)
+    assert made[-1] == names and len(made) <= 2
+    planner._built([], [], seen, 1)
+    assert made[-1] == names and len(made) <= 3  # (what was too large is not tried again)

@@ -114,7 +114,7 @@ class _Base:
         s.root=root; m=dict(line); cartes,ordre=tirage; ordre={k:list(v) for k,v in ordre.items()}
         for p,n in cartes.items(): m[p]=m.get(p,0)+n
         m=s.pioche(m,ordre)
-        o,i=s.e.where(m); T=1; s.notes.clear() if len(s.notes)>50000 else None
+        o,i=s.e.where(m); T=1; s.notes.clear() if len(s.notes)>20000 else None
         if o=="me" and i>=ATTACKS: m=s.combat("me",m,root,ordre)
         for q in ("me","opponent")*4:
             if tours < T: break
@@ -440,8 +440,8 @@ class TurnTree(_Base):
     def tours(s,m,root,ordre,tours):
         """Joue la fin de ce tour, puis les suivants: `tours` en tout."""
         m=s.pioche(s.net.settle(m),ordre); o,i=s.e.where(m); T=1
-        if len(s.notes)>50000: s.notes.clear()
-        if len(s.coups)>30000: s.coups.clear()
+        if len(s.notes)>20000: s.notes.clear()
+        if len(s.coups)>10000: s.coups.clear()
         if i>ATTACKS and i<=ATTACKS+1: m=s.combat(o,m,root,ordre)
         a=s.autre(o)
         for q in(o,a)*6:

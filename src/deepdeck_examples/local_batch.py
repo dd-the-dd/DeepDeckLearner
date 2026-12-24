@@ -4,6 +4,7 @@ import argparse
 import asyncio
 import contextlib
 import json
+import os
 import random
 import time
 from collections.abc import Callable, Sequence
@@ -1282,8 +1283,10 @@ async def run(arguments: argparse.Namespace) -> None:
                 recorder,
                 namespace=f"{batch_id}.{variant}{'.seat' + str(seat['runnerCopy']) if seat.get('runnerCopy') else ''}"
                 if variant else batch_id,
-                # Playbook v5 may think for 20 seconds: the Engine waits 30 at this rhythm.
-                speed=PlaySpeed.SECONDS_10 if _tree_variant(variant) else transport_speed,
+                # Playbook v5 may think for 20 seconds, v3.2 and v4 for a turn's time when they are given one:
+                # the Engine waits 30 at this rhythm.
+                speed=PlaySpeed.SECONDS_10 if _tree_variant(variant) or variant in ("playbook-v3.2", "playbook-v4")
+                and os.environ.get("DEEPDECK_NET_VALUE_TURN_MS") else transport_speed,
                 decision_interval_ms=local_interval_ms,
                 # No folder ready: the variant falls back to the plain pilot.
                 shared_playbooks=[Path(str(f)) for f in folders] if folders else None,

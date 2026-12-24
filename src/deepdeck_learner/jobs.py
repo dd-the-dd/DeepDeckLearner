@@ -3232,6 +3232,8 @@ class JobManager:
             "DEEPDECK_API_KEY",
             "DEEPDECK_PLATFORM_URL",
             "DDL_PLATFORM_API_URL",
+            "DEEPDECK_NET_VALUE_TURN_MS",
+            "DEEPDECK_AGENT_TRACE",
         }
         environment = {key: value for key, value in os.environ.items() if key in allowed}
         # Workers print UTF-8, which is how their log is read back (`_append_process_log`).

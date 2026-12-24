@@ -55,6 +55,11 @@ DEALS = 400
 UNSEEN = 1e-3
 """The chance given to a card seen that a deck's list does not have."""
 PREPARE_SECONDS = 100.0
+KEPT_NETS, KEPT_TRANSITIONS = 3, 15_000
+"""The last nets kept, fewer when they are large; the last one and the one in use always are."""
+LARGE = 14_000
+"""The transitions a net has at most with cards that were not seen (an opponent's creature that only two can block
+has a transition per pair of mine: 70,000 were met, 600 MB, against 7,000 for a usual net)."""
 GUESSES = 2
 SURE = 0.25
 """A deck is guessed from this probability on (the decks that share its list counted with it)."""
@@ -150,6 +155,24 @@ class _TreePlanner(AdversarialPlannerAgent):
     def __init__(self, fallback: Agent) -> None:
         super().__init__(fallback, prune_dead=False)  # (a card it may hold is not dead)
         self.assumed: list[DeckList] = []
+        self._limits: dict[tuple[str, ...], int] = {}
+        """By assumed decks: how many of them the net has room for, once it was too large with more."""
+        self._place: dict[int, int] = {}
+        """By card (its id; the decks keep them): 0 it was seen, else the rank of the assumed deck it is from."""
+
+    def _built(self, deck: list[Mapping[str, Any]], mine: Sequence[Mapping[str, Any]],
+               seen: Sequence[Mapping[str, Any]], depth: int) -> Any:
+        """The net; one too large to search is made again with the likeliest deck only, or the cards seen."""
+        decks = tuple(d.id for d in self.assumed)
+        limit = self._limits.get(decks, len(decks))
+        while True:
+            cards = [c for c in seen if self._place.get(id(c), 0) <= limit]
+            built = super()._built(deck, mine, cards, depth)
+            size = len(built[0].transitions)
+            if size <= LARGE or limit == 0 or not any(self._place.get(id(c), 0) for c in cards):
+                return built
+            del built
+            limit = self._limits[decks] = min(limit - 1, 1) if size < 2 * LARGE else 0
 
     def _set_deck(self, cards: Sequence[Any]) -> None:
         main = [c for c in cards if not isinstance(c, Mapping)
@@ -161,7 +184,12 @@ class _TreePlanner(AdversarialPlannerAgent):
     def _listed(self, raw: Mapping[str, Any], player_id: str) -> tuple[
             frozenset[str], list[Mapping[str, Any]], list[Mapping[str, Any]]]:
         key, mine, seen = super()._listed(raw, player_id)
-        cards = {_fold(str(c["name"])): c for d in self.assumed for c in d.cards or []}
+        cards: dict[str, Mapping[str, Any]] = {}
+        shown = {_fold(_front(str(c.get("name") or ""))) for c in seen}
+        for rank, deck in enumerate(self.assumed, 1):
+            for card in deck.cards or []:
+                if cards.setdefault(_fold(str(card["name"])), card) is card:
+                    self._place[id(card)] = 0 if _fold(_front(str(card["name"]))) in shown else rank
         if not cards:
             return key, mine, seen
         fronts = {_fold(_front(str(c["name"]))): c for c in cards.values()}
@@ -187,6 +215,7 @@ class TurnTreeAgent(NetValueAgent):
 
     def __init__(self, fallback: Agent, *, seconds: float = 10.0, knows: str = "known", turns: int = TURNS) -> None:
         super().__init__(fallback, max_ms=1000 * seconds, planner=_TreePlanner(fallback), ponder=False)
+        self.turn_ms = None  # (`DEEPDECK_NET_VALUE_TURN_MS` is for v3.2 and v4: this one has its own time)
         self.knows = knows
         self.turns = turns
         self.full_ms = 1000 * seconds
@@ -292,8 +321,30 @@ class TurnTreeAgent(NetValueAgent):
             base = self._explanation or {}
             plan = base.get("netPlan")
             self._explanation = {**base, "netPlan": {**(plan if isinstance(plan, dict) else {}), "tree": self.tree}}
+        self._forget()
         self._trace(decision, response, time.perf_counter() - began)
         return response
+
+    def _forget(self) -> None:
+        """Drop the nets of the cards seen earlier, and their tables: each new card seen makes a net, and a long
+        game kept them all, gigabytes. The last ones stay, and the one the decision was read on."""
+        planner = self.planner
+        used = self._at[1].net if self._at is not None else None
+        size = 0
+        for back, key in enumerate(reversed(list(planner._nets))):
+            full = planner._nets[key][0]
+            size += len(full.transitions)
+            if not back or back < KEPT_NETS and size <= KEPT_TRANSITIONS:
+                continue
+            pruned = planner._pruned.get(id(full))
+            nets = [full] if pruned is None else [full, pruned.net]
+            if any(net is used for net in nets):
+                continue
+            del planner._nets[key]
+            planner._pruned.pop(id(full), None)
+            for net in nets:
+                for tables in (planner._andor, self._attached, self._searches, self._trees):
+                    tables.pop(id(net), None)
 
     def _trace(self, decision: Decision, response: DecisionResponse, seconds: float) -> None:
         """One line per decision in the file `DEEPDECK_AGENT_TRACE` names, to follow a game as it is played."""
