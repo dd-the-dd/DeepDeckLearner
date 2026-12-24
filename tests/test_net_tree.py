@@ -275,12 +275,18 @@ def test_an_ability_on_the_stack_resolves_before_it_is_used_again() -> None:
     """A free ability (Nomads en-Kor's) was used hundreds of times with none of them resolving."""
     second = Second()
     agent = TurnTreeAgent(second)
-    options = [{"id": "pass", "kind": "passPriority", "playerId": "me"},
-               {"id": "land2", "kind": "activateAbility", "cardInstanceId": "nomads", "playerId": "me"}]
+    options = [{"id": "land2", "kind": "activateAbility", "cardInstanceId": "nomads", "playerId": "me"},
+               {"id": "pass", "kind": "passPriority", "playerId": "me"}]
     waiting = {"id": "s1", "controller": "me", "abilityKind": "activatedAbility", "card": {"instanceId": "nomads"}}
-    raw = {"step": "precombatMain", "turnNumber": 3, "players": [], "stack": [waiting]}
-    asked = Decision("x", "me", {"id": "x", "kind": "priority", "playerId": "me", "options": options}, Game(raw, "me"))
-    assert asyncio.run(agent._priority(asked)).action_id == "pass" and second.asked == []
+
+    def ask(*stack: dict[str, Any]) -> str:
+        raw = {"step": "precombatMain", "turnNumber": 3, "players": [], "stack": list(stack)}
+        asked = Decision("x", "me", {"id": "x", "kind": "priority", "playerId": "me", "options": options}, Game(raw, "me"))
+        return str(asyncio.run(agent._priority(asked)).action_id)
+
+    assert ask(waiting) == "pass" and second.asked == []
+    answer = {"id": "s2", "controller": "you", "abilityKind": "activatedAbility", "card": {"instanceId": "theirs"}}
+    assert ask(waiting, answer) == "land2"  # (they answered it: it may be used again)
 
 
 def test_playbook_v2_uses_an_unread_ability_once_a_turn() -> None:

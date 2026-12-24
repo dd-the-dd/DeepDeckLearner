@@ -32,6 +32,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import gc
+import itertools
 import json
 import math
 import os
@@ -765,8 +766,9 @@ class TurnTreeAgent(NetValueAgent):
         stack = decision.game.raw.get("stack") or []
         passing = decision.first("passPriority")
         # an ability that waits on the stack resolves before the same permanent's is used again, or it may never
-        waiting = {str((o.get("card") or {}).get("instanceId")) for o in stack
-                   if o.get("abilityKind") == "activatedAbility" and str(o.get("controller")) == decision.player_id}
+        # (`repeat_guard` has the rule for Playbook v2); above an opponent's object it may be used again
+        above = list(itertools.takewhile(lambda o: str(o.get("controller")) == decision.player_id, reversed(stack)))
+        waiting = {str((o.get("card") or {}).get("instanceId")) for o in above if o.get("abilityKind") == "activatedAbility"}
         free = [a for a in decision.actions if a.kind != "activateAbility" or (a.raw.get("decisions") or {}).get("manaAbility")
                 or str(a.raw.get("cardInstanceId")) not in waiting]
         if passing is not None and len(free) < len(decision.actions):
