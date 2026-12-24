@@ -314,6 +314,7 @@ export default function LocalPixiTable({ deckVersionIds = [], humanPlayerIds, en
 
   useEffect(() => {
     let active = true;
+    let timer = 0;
     const poll = async () => {
       try {
         const next = await readSession(engineUrl, sessionId);
@@ -327,12 +328,13 @@ export default function LocalPixiTable({ deckVersionIds = [], humanPlayerIds, en
           setError(reason instanceof Error ? reason.message : "Unable to read the game session.");
         }
       }
+      // The AI leaves each step of its turn up for 1.2 s: read often enough to show them all.
+      if (active) timer = window.setTimeout(() => void poll(), 300);
     };
     void poll();
-    const timer = window.setInterval(() => void poll(), 1_000);
     return () => {
       active = false;
-      window.clearInterval(timer);
+      window.clearTimeout(timer);
     };
   }, [acceptView, engineUrl, sessionId]);
 

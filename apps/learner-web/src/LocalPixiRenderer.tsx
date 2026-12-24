@@ -34,6 +34,7 @@ import { missingArtworkRequests, resolveMissingArtwork, type ArtworkRequest } fr
 import { PIXI_LABELS } from './pixiLabels';
 import { useIdleControls } from './idleControls';
 import { gameLogEntries } from './gameLog';
+import OpponentPlayPanel from './OpponentPlayPanel';
 import SideboardScreen, { matchScoreLabel, noSideboardNote, sideboardDecision } from './SideboardScreen';
 import {
   cardOrderLegend,
@@ -917,6 +918,11 @@ export default function LocalPixiRenderer({ deckSelections, cardCatalog: replayC
     [projection.players],
   );
   const gameLog = useMemo(() => gameLogEntries(view, controlledPlayerId ?? localPlayerKey), [view, controlledPlayerId, localPlayerKey]);
+  // Cards this player may see, by id: what the opponent's play panel can name and show.
+  const visibleCard = useCallback((id: string) => {
+    const card = projectedCardById(projection, id);
+    return card?.name && !recordedCardIsHidden(card) ? { id, name: String(card.name), imageUrl: card.imageUrl } : null;
+  }, [projection]);
   const activeStackPlayback = stackPlaybackQueue[0];
   const [settledStackId, setSettledStackId] = useState('');
   const visualMarker = useMemo(() => ({ view, epoch: soundEpoch, stack: activeStackPlayback }), [view, soundEpoch, activeStackPlayback]);
@@ -1580,6 +1586,7 @@ export default function LocalPixiRenderer({ deckSelections, cardCatalog: replayC
         <img src={notePreview.imageUrl} alt="" />
       </div>}
     </aside>}
+    {!isReplay && !hoveredCard && !sideboarding && <OpponentPlayPanel sessionId={String(view.sessionId ?? '')} state={projection.state} cardById={visibleCard} image={card => <TableCardImage url={card.imageUrl} name={card.name} />} />}
     {hoveredCard?.imageUrl && <div className="pixi-hover-preview" aria-hidden="true">
       <TableCardImage url={hoveredCard.imageUrl} name={hoveredCard.name} />
     </div>}

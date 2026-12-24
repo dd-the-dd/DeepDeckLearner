@@ -84,15 +84,58 @@ class DecisionRecorder:
         return summarize_decisions(self.frames, unmatched_feedback=self.unmatched_feedback)
 
 
+# Against a person, the AI leaves each change of its own turn on the table this long before it
+# goes on: as long as the table shows each of its plays (OpponentPlayPanel.tsx).
+HUMAN_TABLE_HOLD_MS = 1_200
+
+
+def _table_shown(game: Game) -> tuple[Any, ...]:
+    """What a person sees change on the table: life, hand sizes, public zones, stack, combat."""
+    return (
+        game.raw.get("turnNumber"),
+        deepcopy(game.raw.get("stack")),
+        deepcopy(game.raw.get("combat")),
+        [
+            (
+                player.get("life"),
+                len(player.get("hand") or []),
+                *(deepcopy(player.get(zone)) for zone in ("battlefield", "graveyard", "exile")),
+            )
+            for player in game.raw.get("players") or []
+        ],
+    )
+
+
 class RecordingAgent(Agent):
     """Observe SDK decisions without changing the policy or legal-action selection."""
 
     def __init__(
-        self, delegate: Agent, recorder: DecisionRecorder, *, decision_interval_ms: int = 0
+        self,
+        delegate: Agent,
+        recorder: DecisionRecorder,
+        *,
+        decision_interval_ms: int = 0,
+        table_hold_ms: int = 0,
     ) -> None:
+        self.table_hold_ms = table_hold_ms
+        self._shown: tuple[Any, ...] | None = None
         self.delegate = delegate
         self.recorder = recorder
         self.decision_interval_ms = decision_interval_ms
+
+    def _interval_ms(self, decision: Decision) -> float:
+        """The shortest this decision may take: longer when its own turn just changed the table."""
+        if not self.table_hold_ms or not decision.game.is_my_turn:
+            return self.decision_interval_ms
+        shown = _table_shown(decision.game)
+        changed, self._shown = shown != self._shown, shown
+        if not changed:
+            return self.decision_interval_ms
+        hold = float(self.table_hold_ms)
+        deadline = decision.deadline_unix_ms
+        if deadline is not None:  # Never lose a decision to its pause.
+            hold = min(hold, max(0.0, (deadline - time.time() * 1000) / 2))
+        return max(hold, self.decision_interval_ms)
 
     async def analyze_starting_situation(
         self, observation: dict[str, object], known_deck: list[dict[str, object]]
@@ -147,6 +190,7 @@ class RecordingAgent(Agent):
         if self.recorder.metrics:
             self.recorder.metrics.observe({"state": decision.game.raw})
         started = time.perf_counter()
+        interval_ms = self._interval_ms(decision)
         frame = compact_view(
             {
                 "state": decision.game.raw,
@@ -192,7 +236,7 @@ class RecordingAgent(Agent):
             frame["strategy"] = deepcopy(explanation)
         # Local pacing is independent of the League SDK's transport clock. Do
         # not cancel a useful policy merely because it needs more than 1ms.
-        remaining = self.decision_interval_ms / 1000 - (time.perf_counter() - started)
+        remaining = interval_ms / 1000 - (time.perf_counter() - started)
         if remaining > 0:
             try:
                 await asyncio.sleep(remaining)
@@ -213,6 +257,7 @@ def _runner(
     namespace: str = "",
     speed: PlaySpeed = PlaySpeed.SECOND_1,
     decision_interval_ms: int = 0,
+    table_hold_ms: int = 0,
     shared_playbooks: Sequence[Path] | None = None,
     cast_equity: bool = False,
     net_planner: bool | str = False,
@@ -226,7 +271,9 @@ def _runner(
     if on_agent is not None:  # The pilot itself, to load the playbooks later games need.
         on_agent(agent)
     if recorder is not None:
-        agent = RecordingAgent(agent, recorder, decision_interval_ms=decision_interval_ms)
+        agent = RecordingAgent(
+            agent, recorder, decision_interval_ms=decision_interval_ms, table_hold_ms=table_hold_ms
+        )
     config = programmatic_config(policy)
     if namespace:
         config = replace(config, agent_id=f"{config.agent_id}.local.{namespace}")
@@ -1249,6 +1296,9 @@ async def run(arguments: argparse.Namespace) -> None:
                 namespace=f"{batch_id}.{variant}" if variant else batch_id,
                 speed=transport_speed,
                 decision_interval_ms=local_interval_ms,
+                table_hold_ms=HUMAN_TABLE_HOLD_MS
+                if any(item.get("kind") == "human" for item in match_spec["seats"])
+                else 0,
                 # No folder ready: the variant falls back to the plain pilot.
                 shared_playbooks=[Path(str(f)) for f in folders] if folders else None,
                 cast_equity=variant in ("playbook-v2", "playbook-v3", "playbook-v3.1"),

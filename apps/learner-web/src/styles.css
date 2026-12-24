@@ -1881,6 +1881,43 @@ input:focus {
   object-fit: cover;
 }
 
+/* What the computer just played, beside the table. It never takes a click. */
+.opponent-play {
+  position: fixed;
+  z-index: 64;
+  top: 50%;
+  left: 1rem;
+  display: grid;
+  gap: .5rem;
+  width: clamp(11rem, 16vw, 16rem);
+  padding: .7rem;
+  border-radius: 6px;
+  background: rgba(16, 18, 22, .92);
+  color: #fff;
+  font-size: .85rem;
+  line-height: 1.35;
+  transform: translateY(-50%);
+  pointer-events: none;
+}
+
+.opponent-play p { margin: 0; }
+.opponent-play b { font-weight: 500; }
+.opponent-play-cards, .opponent-play-targets { display: grid; gap: .35rem; }
+.opponent-play-cards.several { grid-template-columns: repeat(2, 1fr); }
+.opponent-play-targets { grid-template-columns: repeat(3, 1fr); }
+
+.opponent-play img, .opponent-play .pixi-table-card-fallback {
+  display: block;
+  width: 100%;
+  aspect-ratio: 63 / 88;
+  border-radius: 4.75% / 3.4%;
+  object-fit: cover;
+}
+
+@media (max-height: 520px) {
+  .opponent-play { width: 8.5rem; padding: .45rem; font-size: .72rem; }
+}
+
 .pixi-hover-preview {
   position: fixed;
   z-index: 65;
