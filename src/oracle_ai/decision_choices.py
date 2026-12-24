@@ -10,6 +10,10 @@ PROPOSE_LOOP_SHORTCUT = "proposeLoopShortcut"
 LOOP_SHORTCUT_ITERATIONS = "loopShortcutIterations"
 LOOP_SHORTCUT_ACCEPTED_ITERATIONS = "loopShortcutAcceptedIterations"
 LOOP_SHORTCUT_BREAKPOINTS = "loopShortcutBreakpoints"
+# The `loopKind` of a shortcut that only passes, so the objects on the stack resolve.
+RESOLVING_LOOP = "resolving"
+# The iterations all ran, or the Engine stopped at one that achieved nothing more.
+EXHAUSTED_STOPS = frozenset({"completed", "noFurtherEffect"})
 # The older single-action "loopIterations" prompt keeps its existing handling.
 LOOP_NUMBER_DECISIONS = frozenset({LOOP_SHORTCUT_ITERATIONS, LOOP_SHORTCUT_ACCEPTED_ITERATIONS})
 
@@ -33,8 +37,8 @@ def loop_shortcut_exhausted(state: Mapping[str, Any], player_id: str) -> bool:
     """Whether ``player_id`` already shortcut a loop to completion this turn.
 
     The Engine's ``loopShortcutCompleted`` event says the agreed iterations all
-    ran and the game went on, so repeating that loop does not win: proposing it
-    again would only replay another thousand iterations.
+    ran (or stopped achieving anything) and the game went on, so repeating that
+    loop does not win: proposing it again would only replay the same iterations.
     """
     turn = state.get("turnNumber")
     events = state.get("events")
@@ -45,8 +49,11 @@ def loop_shortcut_exhausted(state: Mapping[str, Any], player_id: str) -> bool:
             return False
         detail = event.get("detail")
         detail = detail if isinstance(detail, dict) else {}
+        negotiation = detail.get("negotiation")
+        if isinstance(negotiation, dict) and negotiation.get("loopKind") == RESOLVING_LOOP:
+            continue  # it resolved a pile, no loop
         looper = detail.get("loopingPlayerId", event.get("playerId"))
-        if looper == player_id and detail.get("stopReason") == "completed":
+        if looper == player_id and detail.get("stopReason") in EXHAUSTED_STOPS:
             return True
     return False
 
@@ -57,8 +64,9 @@ def loop_shortcut_policy_action(
     """Return the fixed answer to a loop-shortcut decision, or ``None``.
 
     The rule is deliberately simple and never learned: propose the shortcut
-    when the Engine offers it (unless this player's shortcut already ran to
-    completion this turn in ``state``), ask for or accept the maximum count,
+    when the Engine offers it (unless the Engine says its iterations make no
+    progress, or this player's shortcut already ran to completion this turn in
+    ``state``; passing on a pile is always proposed), ask for or accept the maximum count,
     and keep every breakpoint. The returned action uses the expanded-action
     shape (``_engineActionId``/``_numberValue``) of :func:`expand_policy_actions`.
     """
@@ -70,7 +78,13 @@ def loop_shortcut_policy_action(
     )
     if proposal is not None:
         player_id = str(proposal.get("playerId", decision.get("playerId", "")))
-        if state is not None and loop_shortcut_exhausted(state, player_id):
+        details = proposal.get("decisions")
+        details = details if isinstance(details, dict) else {}
+        if details.get("loopKind") != RESOLVING_LOOP and (
+            details.get("loopMakesProgress") is False
+            or state is not None
+            and loop_shortcut_exhausted(state, player_id)
+        ):
             return None
         return dict(proposal)
     choice = decision.get("choice")

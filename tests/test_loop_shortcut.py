@@ -227,6 +227,30 @@ async def test_agents_do_not_repeat_a_shortcut_that_already_ran_to_completion() 
     assert loop_shortcut_response(decision) == DecisionResponse(action_id=PROPOSAL_ID)
 
 
+@pytest.mark.asyncio
+async def test_a_loop_without_progress_is_not_proposed() -> None:
+    decision = offer_decision()
+    decision.raw["options"][-1]["decisions"]["loopMakesProgress"] = False
+    assert loop_shortcut_response(decision) is None
+    assert (await ForgeReferenceAgent().make_decision(decision)).action_id != PROPOSAL_ID
+    # The Engine stopped the loop where it achieved nothing more: not proposed again.
+    decision = offer_decision()
+    decision.game.raw["events"] = [completed_loop_event(4, "noFurtherEffect")]
+    assert loop_shortcut_response(decision) is None
+
+
+def test_resolving_a_pile_is_always_proposed_and_never_exhausts_a_loop() -> None:
+    decision = offer_decision()
+    decision.raw["options"][-1]["decisions"]["loopKind"] = "resolving"
+    decision.game.raw["events"] = [completed_loop_event(4)]
+    assert loop_shortcut_response(decision) == DecisionResponse(action_id=PROPOSAL_ID)
+    decision = offer_decision()
+    resolved = completed_loop_event(4)
+    resolved["detail"]["negotiation"] = {"loopKind": "resolving"}
+    decision.game.raw["events"] = [resolved]
+    assert loop_shortcut_response(decision) == DecisionResponse(action_id=PROPOSAL_ID)
+
+
 def test_sdk_helper_answers_with_engine_ids_and_numbers() -> None:
     assert loop_shortcut_response(offer_decision()) == DecisionResponse(action_id=PROPOSAL_ID)
     assert loop_shortcut_response(number_decision("xValue", 0, 3, "p1")) is None

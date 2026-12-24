@@ -14,6 +14,13 @@ here: those actions are dropped, so the agent tries something else or
 passes. A loop whose iterations change the state (a trigger draws a card,
 gains life, makes a token or adds counters) is never dropped: it builds
 resources, and whether that is worth it stays the scorer's call.
+
+The stack is part of the state, so activating again while the first activation
+still waits there never meets a state again: the pile grows, nothing resolves,
+and each copy looks new. An activation that cost nothing (it changed nothing
+but the stack) is therefore dropped while one from the same source waits on a
+stack that holds only this player's objects: passing resolves it, and the
+source can be activated again after that.
 """
 
 from __future__ import annotations
@@ -24,6 +31,7 @@ from typing import Any
 from deepdeck_agent import Action, Decision
 
 _PASS = "passPriority"
+_ACTIVATE = "activateAbility"
 _ZONES = ("hand", "library", "graveyard", "exile", "commandZone")
 _PERMANENT_FIELDS = (
     "instanceId",
@@ -49,7 +57,7 @@ def _ids(cards: Any) -> list[str]:
     return [str(card.get("instanceId", "")) for card in cards if isinstance(card, dict)]
 
 
-def state_signature(decision: Decision) -> str:
+def state_signature(decision: Decision, *, with_stack: bool = True) -> str:
     """The public game state, without history (events) or decision ids."""
     raw = decision.game.raw
     players = []
@@ -80,7 +88,7 @@ def state_signature(decision: Decision) -> str:
             "turn": raw.get("turnNumber"),
             "step": raw.get("step"),
             "active": raw.get("activePlayer"),
-            "stack": raw.get("stack"),
+            "stack": raw.get("stack") if with_stack else None,
             "combat": raw.get("combat"),
             "players": players,
         }
@@ -98,9 +106,30 @@ def action_key(action: Action) -> str:
     )
 
 
+def _waiting_sources(decision: Decision) -> set[str]:
+    """The permanents whose activated ability waits on a stack of only this player's objects."""
+    stack = [item for item in decision.game.raw.get("stack") or [] if isinstance(item, dict)]
+    if any(str(item.get("controller")) != decision.player_id for item in stack):
+        return set()
+    return {
+        str(card.get("instanceId", ""))
+        for item in stack
+        if item.get("abilityKind") == "activatedAbility"
+        and isinstance(card := item.get("card"), dict)
+    }
+
+
+def _source(action: Action) -> str:
+    return str(action.raw.get("cardInstanceId") or "")
+
+
 class RepeatGuard:
     def __init__(self) -> None:
         self._windows: dict[str, tuple[str, dict[str, set[str]]]] = {}
+        # The last activation of each player (source, state without the stack), and the
+        # sources whose activation left that state as it was: they cost nothing.
+        self._activated: dict[str, tuple[str, str]] = {}
+        self._free: dict[str, set[str]] = {}
 
     def _window(self, decision: Decision) -> dict[str, set[str]]:
         raw = decision.game.raw
@@ -109,18 +138,39 @@ class RepeatGuard:
         if current is None or current[0] != window:
             current = (window, {})
             self._windows[decision.player_id] = current
+            self._activated.pop(decision.player_id, None)
+            self._free.pop(decision.player_id, None)
         return current[1]
 
     def allowed(self, decision: Decision, actions: list[Action]) -> list[Action]:
         """``actions`` without those that repeat a loop; never empty if ``actions`` is not."""
         taken = self._window(decision).get(state_signature(decision), set())
+        waiting = self._waiting_free(decision)
         kept = [
-            action for action in actions if action.kind == _PASS or action_key(action) not in taken
+            action
+            for action in actions
+            if action.kind == _PASS
+            or action_key(action) not in taken
+            and not (action.kind == _ACTIVATE and _source(action) in waiting)
         ]
         return kept or actions
+
+    def _waiting_free(self, decision: Decision) -> set[str]:
+        """The sources of free activations that wait to resolve (see the module's text)."""
+        waiting = _waiting_sources(decision)
+        free = self._free.setdefault(decision.player_id, set())
+        source, before = self._activated.get(decision.player_id, ("", ""))
+        if source in waiting and before == state_signature(decision, with_stack=False):
+            free.add(source)
+        return free & waiting
 
     def record(self, decision: Decision, action: Action) -> None:
         """Remember that ``action`` was played from this decision's state."""
         if action.kind == _PASS:
             return
         self._window(decision).setdefault(state_signature(decision), set()).add(action_key(action))
+        if action.kind == _ACTIVATE:
+            state = state_signature(decision, with_stack=False)
+            self._activated[decision.player_id] = (_source(action), state)
+        else:
+            self._activated.pop(decision.player_id, None)
