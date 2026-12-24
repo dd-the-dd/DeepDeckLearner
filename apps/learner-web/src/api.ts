@@ -126,7 +126,9 @@ export type MatchContextPlayer = {
   archetype: string | null;
   colors: string[];
   pilot: { label: string; kind: 'ai' | 'human' };
-  record: { wins: number; losses: number } | null;
+  /** Match record in the competition; `rank`: current place in its standings. */
+  record: { wins: number; losses: number; draws?: number } | null;
+  rank?: number | null;
   rating: number | null;
   main: Array<{ name: string; count: number; imageUrl: string; tone: 'good' | 'neutral' | 'bad' | null; rank: number | null }>;
   sideboard: Array<{ name: string; count: number; imageUrl: string }>;
@@ -138,10 +140,10 @@ export type MatchContextPlayer = {
 /** `GET /api/v1/match-context`: the per-deck part, keyed by deck version id; the host maps decks to seats. */
 export type MatchContextResponse = {
   status: MatchContext['status'];
-  decks: Record<string, Omit<MatchContextPlayer, 'pilot' | 'record' | 'rating'>>;
+  decks: Record<string, Omit<MatchContextPlayer, 'pilot' | 'record' | 'rank' | 'rating'>>;
   favourite: { deckVersionId: string; winRate: number; samples: number; source: 'results' | 'estimate' } | null;
   event: (NonNullable<MatchContext['event']> & {
-    seats: Array<{ deckVersionId: string | null; pilot: MatchContextPlayer['pilot'] | null; record: MatchContextPlayer['record'] }>;
+    seats: Array<{ deckVersionId: string | null; pilot: MatchContextPlayer['pilot'] | null; record: MatchContextPlayer['record']; rank?: number | null }>;
   }) | null;
   reason?: string;
 };
