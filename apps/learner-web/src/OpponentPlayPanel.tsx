@@ -4,7 +4,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { opponentPlays, type OpponentPlay, type PlayCard } from "./opponentPlays";
 
 /** Each play stays at least this long, as long as the computer waits between two of them. */
-const PLAY_MS = 1_200;
+const PLAY_MS = 900;
 /** Behind by many plays (a long chain of triggers): catch up. */
 const BUSY_MS = 500;
 /** The last play stays until it has been read. */

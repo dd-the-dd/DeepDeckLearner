@@ -74,6 +74,9 @@ export type Job = {
     currentMatchIndex?: number;
     deckNames?: string[];
     participantNames?: string[];
+    /** Each seat's country code and Engine player id, for the flag before its name. */
+    participantCountries?: Array<string | null>;
+    playerIds?: string[];
     humanPlayerIds?: string[];
     deckVersionIds?: string[];
     matchup?: string;
