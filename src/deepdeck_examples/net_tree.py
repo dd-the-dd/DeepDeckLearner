@@ -6,6 +6,7 @@ At a decision of my main phases:
 2. The most promising first moves (`CANDIDATES`) are played out over `TURNS` turns, on hands and draws dealt at
    random among the cards not seen, the same deals for every move. The next playout goes to the move that looks
    best so far or was tried least. It stops with the clock, or once each move is clearly behind or level.
+   A line that wins this turn whatever they answer is played at once, the shortest one (`_winning`).
 3. The best average wins, and its line is the plan: it is followed until something unexpected happens.
 
 It decides alone (`_decide`). Playbook v2 is asked only what the net does not say: how to pay for the move chosen
@@ -258,6 +259,8 @@ class TurnTreeAgent(NetValueAgent):
         self.hands: OpeningHands | None = None
         self._hands_of: Counter[str] = Counter()
         """The deck `hands` was made for."""
+        self._again: tuple[int, set[str]] = (0, set())
+        """The turn, and the permanents whose ability Playbook v2 used in it (`_about`)."""
         self._bottom: list[str] = []
         """The cards to put on the bottom of the hand just kept."""
 
@@ -499,20 +502,31 @@ class TurnTreeAgent(NetValueAgent):
     # -- my moves
 
     async def _instead_of_passing(self, decision: Decision, seat: _Seat, others: Sequence[Action]) -> DecisionResponse | None:
-        """The plan passes: Playbook v2 is asked about the cards the net has no move for, and those alone."""
+        """The plan passes: Playbook v2 is asked about the cards the net has no move for, and those alone; about
+        none when the plan wins."""
+        if self._plan is not None and self._plan.value >= 1.0 - 1e-9:
+            return None
         known = {_acting_card(seat.net, t) for t in seat.net.transitions.values() if t.side == "me" and t.card}
         faces = {_fold(face) for card in known if card for face in (card, *card.split(" // "))}
         unread = [a for a in others if _fold(str(getattr(decision.card_for(a), "name", None) or "")) not in faces]
         return await self._about(decision, unread)
 
     async def _about(self, decision: Decision, unread: Sequence[Action]) -> DecisionResponse | None:
-        """What Playbook v2 plays among these actions, which the net does not read; None when it passes."""
+        """What Playbook v2 plays among these actions, which the net does not read; None when it passes. Once a turn
+        for each permanent: nothing says what more of it is worth, and a free ability would never end."""
         passing = decision.first("passPriority")
+        if self._again[0] != decision.game.turn:
+            self._again = (decision.game.turn, set())
+        unread = [a for a in unread if a.kind != "activateAbility" or str(a.raw.get("cardInstanceId")) not in self._again[1]]
         if not unread or passing is None:
             return None
         self.value_counters["unread.asked"] += 1
         response = await self.planner._ask_fallback(self._narrowed(decision, [*unread, passing]))
-        return None if response.action_id == passing.id else response
+        played = next((a for a in unread if a.id == response.action_id), None)
+        if played is None:
+            return None
+        self._again[1].add(str(played.raw.get("cardInstanceId")))
+        return response
 
     async def _decide(self, decision: Decision, seat: _Seat, going_on: Plan | None, point: Point | None,
                       response: DecisionResponse | None) -> DecisionResponse:
@@ -579,6 +593,11 @@ class TurnTreeAgent(NetValueAgent):
         if choice.best is None:
             return read(self._left(), prefer) if self._left() > 0 else choice
 
+        won = self._winning(choice, decision, seat, marking)
+        if won is not None:
+            self.value_counters["won"] += 1
+            return replace(choice, lines=[won], best=won)
+
         def again(left: float, liked: Callable[[Line], bool] | None) -> Choice:
             more = read(left, liked) if left > 0 else choice
             return more if more.best is not None and more.passes >= choice.passes else choice
@@ -589,6 +608,26 @@ class TurnTreeAgent(NetValueAgent):
             self._note(error)
             self.value_counters["tree.error"] += 1
             return choice
+
+    def _winning(self, choice: Choice, decision: Decision, seat: _Seat, marking: Mapping[str, float]) -> Line | None:
+        """The shortest line that wins this turn whatever they answer, None when there is none: there is nothing to
+        compare it with. A `sure` line is read against one answer at a time and no counterspell (`ScenarioSearch`);
+        so each of its spells must also be one that no deck they may play can counter. With cards of theirs I do not
+        see it is as sure as the guess of their deck."""
+        if not choice.limits.isdisjoint({"answers", "blocks"}):
+            return None
+        lines = [li for li in choice.lines if li.weighed and li.sure and li.taken >= 1.0 - 1e-9]
+        if not lines or marking.get("hand:opponent", 0) and not self.guess:
+            return None
+        tree, deals = self._tree(seat, decision), self._deals(decision, marking)
+        lists = [tree.melange(marking, deals(n))[0] for n in range(4 * len(self.guess) or 1)]
+        for line in sorted(lines, key=lambda li: (li.plays, sum(s.times for s in li.steps))):
+            casts = [t for s in line.steps if (t := seat.net.transitions[s.transition]).kind == "cast"]
+            if any(tree.risque("me", m, t) > 0 for m in lists for t in casts):
+                continue
+            if not self._acts(seat.net, line) or self.planner._action_for(decision, seat.net, line.steps):
+                return line
+        return None
 
     def _followed(self, choice: Choice, decision: Decision, seat: _Seat, marking: Mapping[str, float],
                   prefer: Callable[[Line], bool] | None, again: Callable[..., Choice]) -> Choice:
@@ -725,6 +764,13 @@ class TurnTreeAgent(NetValueAgent):
     async def _priority(self, decision: Decision) -> DecisionResponse:
         stack = decision.game.raw.get("stack") or []
         passing = decision.first("passPriority")
+        # an ability that waits on the stack resolves before the same permanent's is used again, or it may never
+        waiting = {str((o.get("card") or {}).get("instanceId")) for o in stack
+                   if o.get("abilityKind") == "activatedAbility" and str(o.get("controller")) == decision.player_id}
+        free = [a for a in decision.actions if a.kind != "activateAbility" or (a.raw.get("decisions") or {}).get("manaAbility")
+                or str(a.raw.get("cardInstanceId")) not in waiting]
+        if passing is not None and len(free) < len(decision.actions):
+            decision = self._narrowed(decision, free)
         if stack and passing is not None and all(a.kind == "passPriority" or (a.raw.get("decisions") or {}).get("manaAbility")
                                                  for a in decision.actions):
             self.value_counters["forced"] += 1

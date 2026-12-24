@@ -249,3 +249,48 @@ def test_a_move_nearly_level_with_passing_waits_for_a_main_phase(monkeypatch: py
     values = {"land": 0.11, "pass": 0.1}
     assert decided(monkeypatch, values, ["pass", "land"], step="upkeep")[0] == "pass"
     assert decided(monkeypatch, values, ["pass", "land"])[0] == "land"
+
+
+@pytest.mark.parametrize("hidden,counter,limits,plays", [
+    (0, 0.0, frozenset(), "short"), (2, 0.0, frozenset(), None), (0, 0.3, frozenset(), "land"), (0, 0.0, frozenset({"blocks"}), None)])
+def test_the_shortest_winning_line_is_played_at_once(hidden: int, counter: float, limits: frozenset[str], plays: str | None,
+                                                     monkeypatch: pytest.MonkeyPatch) -> None:
+    agent = TurnTreeAgent(Second())
+    net = SimpleNamespace(transitions={"spell": Transition("spell", "cast"), "attack": Transition("attack", "attack")})
+    won = {"value": 1.0, "weighed": True, "sure": True, "taken": 1.0}
+    lines = [Line((Step("spell"), Step("attack", 3)), {}, "long", plays=1, **won),  # type: ignore[arg-type]
+             Line((Step("spell"), Step("attack")), {}, "short", plays=1, **won),  # type: ignore[arg-type]
+             Line((Step("attack"), Step("attack"), Step("attack"), Step("attack")), {}, "land", plays=2, **won),  # type: ignore[arg-type]
+             Line((Step("attack"),), {}, "later", value=1.0, weighed=True, sure=True, taken=0.5)]
+    tree = SimpleNamespace(melange=lambda marking, deal: (marking, {}), risque=lambda side, marking, t: counter)
+    monkeypatch.setattr(agent, "_tree", lambda *a: tree)
+    monkeypatch.setattr(agent, "_deals", lambda *a: lambda n: None)
+    monkeypatch.setattr(agent, "_acts", lambda net, line: False)
+    found = agent._winning(Choice("me", lines, lines[0], limits=limits), None, SimpleNamespace(net=net),  # type: ignore[arg-type]
+                           {"hand:opponent": hidden})
+    assert (found.label if found is not None else None) == plays
+
+
+def test_an_ability_on_the_stack_resolves_before_it_is_used_again() -> None:
+    """A free ability (Nomads en-Kor's) was used hundreds of times with none of them resolving."""
+    second = Second()
+    agent = TurnTreeAgent(second)
+    options = [{"id": "pass", "kind": "passPriority", "playerId": "me"},
+               {"id": "land2", "kind": "activateAbility", "cardInstanceId": "nomads", "playerId": "me"}]
+    waiting = {"id": "s1", "controller": "me", "abilityKind": "activatedAbility", "card": {"instanceId": "nomads"}}
+    raw = {"step": "precombatMain", "turnNumber": 3, "players": [], "stack": [waiting]}
+    asked = Decision("x", "me", {"id": "x", "kind": "priority", "playerId": "me", "options": options}, Game(raw, "me"))
+    assert asyncio.run(agent._priority(asked)).action_id == "pass" and second.asked == []
+
+
+def test_playbook_v2_uses_an_unread_ability_once_a_turn() -> None:
+    agent = TurnTreeAgent(Second())
+    options = [{"id": "land2", "kind": "activateAbility", "cardInstanceId": "nomads", "playerId": "me"},
+               {"id": "pass", "kind": "passPriority", "playerId": "me"}]
+
+    def ask(turn: int) -> Any:
+        asked = Decision("x", "me", {"id": "x", "kind": "priority", "playerId": "me", "options": options},
+                         Game({"turnNumber": turn, "players": []}, "me"))
+        return asyncio.run(agent._about(asked, [a for a in asked.actions if a.id != "pass"]))
+
+    assert [ask(3) is not None, ask(3) is not None, ask(4) is not None] == [True, False, True]

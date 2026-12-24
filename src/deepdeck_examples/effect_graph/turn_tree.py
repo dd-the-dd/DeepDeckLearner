@@ -289,7 +289,7 @@ class TurnTree(_Base):
         """Le contresort `nom` de q peut-il viser ce sort?"""
         return t.kind=="cast" and filtre(s.cartes[t.side].get(t.card,{}),s.contres[q][nom]["ou"])
     # -- ce que chacun croit de la main de l'autre
-    def risque(s,q,m,t):
+    def risque(s,q: str,m: Any,t: Any) -> float:
         """Vu par q, qui ne voit pas la main de l'autre: la probabilite que l'autre puisse contrer t."""
         o=s.autre(q) 
         if not s.contres[o]: return 0.0
