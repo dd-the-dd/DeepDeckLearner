@@ -29,6 +29,7 @@ from deepdeck_agent import (
 from deepdeck_agent.protocol import DecisionResolvedRequest
 
 from deepdeck_learner import card_images, deck_legality
+from deepdeck_learner.competition_names import seat_title
 from deepdeck_learner.decision_audit import summarize_decisions
 from deepdeck_learner.experience import ReplayStorageError, write_replay
 from deepdeck_learner.local_seats import local_player_ids
@@ -85,15 +86,62 @@ class DecisionRecorder:
         return summarize_decisions(self.frames, unmatched_feedback=self.unmatched_feedback)
 
 
+# Against a person, the AI leaves this long between two of its own plays that change the table.
+# Time the person took to answer counts: a click never waits for this pause on top.
+HUMAN_TABLE_HOLD_MS = 900
+# The longest the Engine accepts between two decisions of a person.
+PERSON_WAIT_MS = 600_000
+
+
+def _table_shown(game: Game) -> tuple[Any, ...]:
+    """What a person sees change on the table: life, hand sizes, public zones, stack, combat."""
+    return (
+        game.raw.get("turnNumber"),
+        deepcopy(game.raw.get("stack")),
+        deepcopy(game.raw.get("combat")),
+        [
+            (
+                player.get("life"),
+                len(player.get("hand") or []),
+                *(deepcopy(player.get(zone)) for zone in ("battlefield", "graveyard", "exile")),
+            )
+            for player in game.raw.get("players") or []
+        ],
+    )
+
+
 class RecordingAgent(Agent):
     """Observe SDK decisions without changing the policy or legal-action selection."""
 
     def __init__(
-        self, delegate: Agent, recorder: DecisionRecorder, *, decision_interval_ms: int = 0
+        self,
+        delegate: Agent,
+        recorder: DecisionRecorder,
+        *,
+        decision_interval_ms: int = 0,
+        table_hold_ms: int = 0,
     ) -> None:
+        self.table_hold_ms = table_hold_ms
+        self._shown: tuple[Any, ...] | None = None
+        self._played_at: float | None = None
         self.delegate = delegate
         self.recorder = recorder
         self.decision_interval_ms = decision_interval_ms
+
+    def _interval_ms(self, decision: Decision) -> float:
+        """The shortest this decision may take: longer when its own turn just changed the table."""
+        if not self.table_hold_ms or not decision.game.is_my_turn:
+            return self.decision_interval_ms
+        shown = _table_shown(decision.game)
+        changed, self._shown = shown != self._shown, shown
+        if not changed:
+            return self.decision_interval_ms
+        since = 0.0 if self._played_at is None else (time.monotonic() - self._played_at) * 1000
+        hold = max(0.0, self.table_hold_ms - since)
+        deadline = decision.deadline_unix_ms
+        if deadline is not None:  # Never lose a decision to its pause.
+            hold = min(hold, max(0.0, (deadline - time.time() * 1000) / 2))
+        return max(hold, self.decision_interval_ms)
 
     async def analyze_starting_situation(
         self, observation: dict[str, object], known_deck: list[dict[str, object]]
@@ -148,6 +196,7 @@ class RecordingAgent(Agent):
         if self.recorder.metrics:
             self.recorder.metrics.observe({"state": decision.game.raw})
         started = time.perf_counter()
+        interval_ms = self._interval_ms(decision)
         frame = compact_view(
             {
                 "state": decision.game.raw,
@@ -193,7 +242,7 @@ class RecordingAgent(Agent):
             frame["strategy"] = deepcopy(explanation)
         # Local pacing is independent of the League SDK's transport clock. Do
         # not cancel a useful policy merely because it needs more than 1ms.
-        remaining = self.decision_interval_ms / 1000 - (time.perf_counter() - started)
+        remaining = interval_ms / 1000 - (time.perf_counter() - started)
         if remaining > 0:
             try:
                 await asyncio.sleep(remaining)
@@ -201,6 +250,7 @@ class RecordingAgent(Agent):
                 diagnostics.update(status="cancelled", error="Local decision pacing was cancelled.")
                 diagnostics["durationMs"] = round((time.perf_counter() - started) * 1000, 3)
                 raise
+        self._played_at = time.monotonic()
         diagnostics["status"] = "returned"
         diagnostics["durationMs"] = round((time.perf_counter() - started) * 1000, 3)
         return response
@@ -214,6 +264,7 @@ def _runner(
     namespace: str = "",
     speed: PlaySpeed = PlaySpeed.SECOND_1,
     decision_interval_ms: int = 0,
+    table_hold_ms: int = 0,
     shared_playbooks: Sequence[Path] | None = None,
     cast_equity: bool = False,
     net_planner: bool | str = False,
@@ -227,7 +278,9 @@ def _runner(
     if on_agent is not None:  # The pilot itself, to load the playbooks later games need.
         on_agent(agent)
     if recorder is not None:
-        agent = RecordingAgent(agent, recorder, decision_interval_ms=decision_interval_ms)
+        agent = RecordingAgent(
+            agent, recorder, decision_interval_ms=decision_interval_ms, table_hold_ms=table_hold_ms
+        )
     config = programmatic_config(policy)
     if namespace:
         config = replace(config, agent_id=f"{config.agent_id}.local.{namespace}")
@@ -982,7 +1035,13 @@ async def _one_game(
     idle_seconds = spec.get("humanDecisionTimeoutSeconds")
     if human_ids and idle_seconds is not None:
         payload["humanDecisionTimeoutMs"] = int(idle_seconds) * 1000
-    response = await client.post("/game/sessions", json=payload)
+    waiting: dict[str, Any] = {}
+    if human_ids:
+        # The Engine drops the whole game when the AIs keep a person waiting longer than this
+        # (30 s unless asked): a thinking agent needs more over several decisions.
+        payload["waitTimeoutMs"] = PERSON_WAIT_MS
+        waiting["timeout"] = PERSON_WAIT_MS / 1000 + 10
+    response = await client.post("/game/sessions", json=payload, **waiting)
     if response.is_error:
         try:
             detail = response.json().get("error", response.text)
@@ -1103,12 +1162,19 @@ async def _one_game(
                 "deckVersionIds": [deck["id"] for deck in decks],
                 "deckNames": [deck["name"] for deck in decks],
                 "participantNames": [seat["name"] for seat in spec["seats"]],
+                "participantCountries": [
+                    (seat.get("persona") or {}).get("country") for seat in spec["seats"]
+                ],
+                "playerIds": player_ids,
                 "sessionStatus": "playing",
                 "liveScore": None,
                 "humanPlayerIds": human_ids,
                 "currentMatchIndex": game_index,
                 "matchup": f"Position · {spec['positionSummary']['name']}"
                 if position is not None
+                # A player at the table must guess what the others brought: people, never decks.
+                else " vs ".join(seat_title(seat) for seat in spec["seats"])
+                if human_ids
                 else f"{len(decks)} players · "
                 + " vs ".join(dict.fromkeys(deck["name"] for deck in decks)),
             }
@@ -1312,6 +1378,9 @@ async def run(arguments: argparse.Namespace) -> None:
                 speed=PlaySpeed.SECONDS_10 if _tree_variant(variant) or variant in ("playbook-v3.2", "playbook-v4")
                 and os.environ.get("DEEPDECK_NET_VALUE_TURN_MS") else transport_speed,
                 decision_interval_ms=local_interval_ms,
+                table_hold_ms=HUMAN_TABLE_HOLD_MS
+                if any(item.get("kind") == "human" for item in match_spec["seats"])
+                else 0,
                 # No folder ready: the variant falls back to the plain pilot.
                 shared_playbooks=[Path(str(f)) for f in folders] if folders else None,
                 cast_equity=variant in ("playbook-v2", "playbook-v3", "playbook-v3.1", "playbook-v3.2",

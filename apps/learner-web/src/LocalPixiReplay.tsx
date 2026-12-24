@@ -14,6 +14,8 @@ import { decisionKindLabel, stepLabel } from "./engineLabels";
 import type { EngineView } from "./LocalPixiTable";
 import type { DeckPresentation, SavedReplay } from "./api";
 import { replaySeats, useMatchContext } from "./matchContext";
+import { playerFlags } from "./liveTable";
+import type { SavedReplaySummary } from "./api";
 import ReplayRecorder from "./ReplayRecorder";
 
 const LocalPixiRenderer = lazyWithReload(() => import("./LocalPixiRenderer"));
@@ -166,6 +168,10 @@ export default function LocalPixiReplay({
   const seatDeckIds = deckVersionIds.join("|");
   // The table's seats (Engine player id + deck), for the spectator match context.
   const seats = useMemo(() => replaySeats(replay, seatDeckIds.split("|").filter(Boolean)), [replay, seatDeckIds]);
+  const flags = useMemo(() => {
+    const players = (Array.isArray(replay.metadata.participants) ? replay.metadata.participants : []) as NonNullable<SavedReplaySummary["participants"]>;
+    return playerFlags({ playerIds: players.map(player => player.playerId ?? ""), participantCountries: players.map(player => player.persona?.country ?? null) } as Parameters<typeof playerFlags>[0]);
+  }, [replay]);
   const matchContext = useMatchContext(seats, {
     competition: typeof replay.metadata.competitionId === "string" ? replay.metadata.competitionId : null,
     match: typeof replay.metadata.competitionMatchId === "string" ? replay.metadata.competitionMatchId : null,
@@ -260,6 +266,7 @@ export default function LocalPixiReplay({
         <ReplayPixiBoundary>
           <Suspense fallback={<div className="pixi-replay-loading" role="status">Loading Pixi replay…</div>}>
             <LocalPixiRenderer
+              flags={flags}
               deckSelections={deckSelections}
               cardCatalog={replay.cardCatalog}
               matchContext={matchContext}

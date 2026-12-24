@@ -4,12 +4,13 @@ import { defaultAgentChoice, latestGeneralAgent, mastersDeck } from './agent-cho
 import AsyncActionButton from './AsyncActionButton';
 import ConfirmPanel from './ConfirmPanel';
 import { agentOptionValue, agentUnavailable, formatAgents, parseAgentOption, playbookSuffix, supportsPlaybookVariant, type PlaybookChoice } from './playbook-variant';
-import PlaySettings, { DEFAULT_PLAY_SETTINGS, playSettingsPayload } from './PlaySettings';
+import PlaySettings, { DEFAULT_MATCH_LIMIT, DEFAULT_PLAY_SETTINGS, MATCH_LIMITS, matchLimitLabel, playSettingsPayload } from './PlaySettings';
 import { DeckArtwork } from './DeckVisuals';
 import DeckLegalityNotice from './DeckLegalityNotice';
 import { isFlaggedDeck } from './deck-readiness';
 import DeckTagSeries from './DeckTagSeries';
-import { DRAFT_TAG } from './deck-library';
+import { DRAFT_TAG, allTags, tagClass } from './deck-library';
+import './deck-library.css';
 import { agentOptions, bracketLayout, drawDistinct, reseededLayout, seededRandom, type BracketNode, type EntrantOption } from './competition-helpers';
 import HelpTip from './HelpTip';
 import { hasTranslations, inEnglish, readEnglishNames, saveEnglishNames } from './entrant-translation';
@@ -19,7 +20,7 @@ import Notice from './Notice';
 import FormatPicker from './FormatPicker';
 import { formatLabel } from './deck-search';
 import EmptyState from './EmptyState';
-import { ApiError, controlLocalCompetition, retryCompetitionMatch, endCompetitionMatch, disqualifyCompetitionEntrant, setCompetitionParallelMatches, createLocalCompetition, deleteLocalCompetition, loadJob, loadLocalCompetition, loadLocalCompetitions, loadStatus, planLocalCompetition, watchRoute,
+import { ApiError, controlLocalCompetition, retryCompetitionMatch, endCompetitionMatch, disqualifyCompetitionEntrant, setCompetitionMatchLimit, setCompetitionParallelMatches, createLocalCompetition, deleteLocalCompetition, loadJob, loadLocalCompetition, loadLocalCompetitions, loadStatus, planLocalCompetition, watchRoute,
   type CompetitionEntrant, type CompetitionMatch, type CompetitionPlan, type CompetitionStanding, type DeckSummary, type Job, type LocalCompetition, type LocalCompetitionKind, type ProgrammaticAgent, type Range } from './api';
 
 export const COMPETITION_FORMATS: Array<{id: LocalCompetitionKind; name: string; description: string}> = [
@@ -95,7 +96,7 @@ export function CompetitionBuilder({ agents, decks = [], refreshDecks, engineUrl
   const [seedAdvantage, setSeedAdvantage] = useState(true);
   const [officialTiebreakers, setOfficialTiebreakers] = useState(false);
   const [engineBusy, setEngineBusy] = useState(false);
-  const [settings, setSettings] = useState({...DEFAULT_PLAY_SETTINGS, matchLimit: '600'});
+  const [settings, setSettings] = useState({...DEFAULT_PLAY_SETTINGS, matchLimit: DEFAULT_MATCH_LIMIT});
   const chosenMatchLimit = useRef<string|null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -108,6 +109,8 @@ export function CompetitionBuilder({ agents, decks = [], refreshDecks, engineUrl
   }, [error]);
   const [randomCount, setRandomCount] = useState(4);
   const [fieldNote, setFieldNote] = useState('');
+  /** Tags the decks of the field must carry (any of them); none, every deck may enter. */
+  const [chosenTags, setChosenTags] = useState<string[]>([]);
   const [defaultAgents, setDefaultAgents] = useState(readDefaultAgents);
   const defaultChoice = parseAgentOption(defaultAgents[format] ?? '');
   const general = latestGeneralAgent(available);
@@ -151,6 +154,11 @@ export function CompetitionBuilder({ agents, decks = [], refreshDecks, engineUrl
   }
   const options = agentOptions(available);
   /** Deck first: every deck an available agent masters, with the library's legality where it knows the deck. */
+  /** Tags on the format's decks. A draft never enters by a draw, so it is not a filter here. */
+  const formatDecks = decks.filter(d => d.format === format && !d.unavailable);
+  const offeredTags = allTags(formatDecks).filter(tag => tag !== DRAFT_TAG && formatDecks.some(d => d.tags?.includes(tag)));
+  const deckTags = chosenTags.filter(tag => offeredTags.includes(tag));
+  const hasTags = (deck: {tags?: string[]}) => !deckTags.length || Boolean(deck.tags?.some(tag => deckTags.includes(tag)));
   const masteredDecks = [...new Map(available.flatMap(a => a.decks.filter(d => !d.unavailable)).map(d => [d.id, decks.find(known => known.id === d.id) ?? d] as const)).values()];
   /** A new deck on an AI entrant: an agent chosen on the row keeps it when it masters the deck;
    * otherwise the deck's default pilot takes it. */
@@ -183,11 +191,11 @@ export function CompetitionBuilder({ agents, decks = [], refreshDecks, engineUrl
     setFieldNote(chosen.length < count ? `Only ${chosen.length} deck${chosen.length === 1 ? ' was' : 's were'} not entered yet.` : '');
   }
   /** Every available deck of the format, with the library's legality where it knows the deck. */
-  function deckPool(): DeckSummary[] {
+  function deckPool(tagged = true): DeckSummary[] {
     const pool = new Map<string, DeckSummary>();
     for (const deck of decks) if (deck.format === format && !deck.unavailable) pool.set(deck.id, deck);
     for (const agent of available) for (const deck of agent.decks) if (!deck.unavailable && !pool.has(deck.id)) pool.set(deck.id, decks.find(known => known.id === deck.id) ?? deck);
-    return [...pool.values()];
+    return tagged ? [...pool.values()].filter(hasTags) : [...pool.values()];
   }
   /** Draft decks (work in progress) enter only when picked by hand on an entrant row. */
   const isDraft = (deck: {tags?: string[]}) => Boolean(deck.tags?.includes(DRAFT_TAG));
@@ -225,7 +233,7 @@ export function CompetitionBuilder({ agents, decks = [], refreshDecks, engineUrl
   function expandDecks(entrant: DraftEntrant) {
     const agent = available.find(a => a.id === entrant.agent_id);
     if (!agent) return;
-    const agentDecks = agent.decks.filter(d => !d.unavailable && !isDraft(decks.find(known => known.id === d.id) ?? d));
+    const agentDecks = agent.decks.filter(d => { const known = decks.find(item => item.id === d.id) ?? d; return !d.unavailable && !isDraft(known) && hasTags(known); });
     setEntrants(current => {
       const base = Math.max(0, ...current.map(p => p.key));
       return current.flatMap(p => p.key !== entrant.key ? [p] : agentDecks.map((deck, i) => toEntrant({agent, playbook: entrant.playbook || false, deck}, base + i + 1)));
@@ -235,8 +243,8 @@ export function CompetitionBuilder({ agents, decks = [], refreshDecks, engineUrl
   const n = entrants.length;
   const hasHuman = entrants.some(p => p.kind === 'human');
   useEffect(()=>{
-    const desired=chosenMatchLimit.current ?? (hasHuman ? '' : '600');
-    const matchLimit=hasHuman ? desired : desired || '600';
+    const desired=chosenMatchLimit.current ?? (hasHuman ? '' : DEFAULT_MATCH_LIMIT);
+    const matchLimit=hasHuman ? desired : desired || DEFAULT_MATCH_LIMIT;
     setSettings(current=>current.matchLimit===matchLimit ? current : {...current,matchLimit});
   },[hasHuman]);
   const rr = kind === 'round_robin' || kind === 'round_robin_cut' || kind === 'groups_cut';
@@ -260,7 +268,7 @@ export function CompetitionBuilder({ agents, decks = [], refreshDecks, engineUrl
     return pool.filter(d => d.id === p.deck_id || (p.kind !== 'human' && p.deck_id === 'random'))
       .map(d => decks.find(known => known.id === d.id) ?? d)
       // A random draw never picks a deck that cannot be made legal: those leave the pool.
-      .filter(d => p.deck_id !== 'random' || d.legality?.status !== 'illegal');
+      .filter(d => p.deck_id !== 'random' || (d.legality?.status !== 'illegal' && hasTags(d)));
   };
   const checkedDecks = [...new Map(entrants.flatMap(entrantDecks).map(d => [d.id, d])).values()];
   const flaggedDecks = checkedDecks.filter(d => d.legality && d.legality.status !== 'ok');
@@ -270,7 +278,7 @@ export function CompetitionBuilder({ agents, decks = [], refreshDecks, engineUrl
   const validation = n < 2 ? 'Add at least two entrants.'
     : checkedDecks.some(d => d.legality?.status === 'illegal') ? 'A selected deck cannot be made legal. Fix it or choose another deck.'
     : entrants.some(p => p.kind === 'human' ? !decks.some(d => d.id === p.deck_id && d.format === format && !d.unavailable) : !(p.agent_id === 'random' ? available.length > 0 && p.deck_id === 'random' : available.some(a => a.id === p.agent_id && (p.deck_id === 'random' || a.decks.some(d => d.id === p.deck_id && !d.unavailable))))) ? 'Choose a local deck for the player and an available agent with a mastered deck for each AI.'
-    : entrants.some(p => p.kind !== 'human' && p.deck_id === 'random' && !entrantDecks(p).length) ? 'A random deck needs at least one legal mastered deck. Fix a deck in Decks or choose another agent.'
+    : entrants.some(p => p.kind !== 'human' && p.deck_id === 'random' && !entrantDecks(p).length) ? deckTags.length ? `A random deck needs at least one legal mastered deck tagged ${deckTags.join(' or ')}. Choose other tags or another agent.` : 'A random deck needs at least one legal mastered deck. Fix a deck in Decks or choose another agent.'
     : entrants.some(p => p.kind !== 'human' && p.playbook && !available.some(a => a.id === p.agent_id && supportsPlaybookVariant(a))) ? 'A Playbook entrant needs a pilot that supports the Playbook variant.'
     : rr && !whole(legs, 1, 10) ? 'Choose a whole number of round-robin legs from 1 to 10.'
     : cutField && !whole(playoffCut, 2, n) ? `Choose between 2 and ${n} playoff qualifiers.`
@@ -320,7 +328,7 @@ export function CompetitionBuilder({ agents, decks = [], refreshDecks, engineUrl
       }
       const competition = await createLocalCompetition({ ...structure, name, seeding,
         entrants: entrants.map(({agent_id, deck_id, name: displayName, kind: participantKind, playbook}) => ({agent_id, deck_id, name: displayName, ...(participantKind === 'human' ? {kind: 'human'} : playbook ? {playbook} : {})})),
-        official_tiebreakers: officialTiebreakers, include_flagged_decks: includeFlagged,
+        official_tiebreakers: officialTiebreakers, include_flagged_decks: includeFlagged, ...(deckTags.length ? {deck_tags: deckTags} : {}),
         engine_url: engineUrl, ...playSettingsPayload(settings, hasHuman, format === 'legacy' ? 2 : 4),
       });
       onCreated(competition);
@@ -353,11 +361,13 @@ export function CompetitionBuilder({ agents, decks = [], refreshDecks, engineUrl
     <section className="setup-card"><header className="feature-heading"><div><span className="section-kicker">Entrants · {n}</span><h2>Build your field</h2><p>Each entrant is a player or AI with its deck choice. Human matches use shared-screen handovers on this computer; AI entries can reuse an agent with different decks or strategies. Random agents and decks are drawn once, from the tournament seed, when the competition starts.</p></div></header>
       <div className="entrant-bulk" role="group" aria-label="Add several entrants">
         <AgentPicker className="entrant-bulk-field" label="Default agent" ariaLabel="Default agent" help="The agent that pilots every deck you add: Add all decks, Add random decks, and a deck chosen on a row. Changing it also changes the entrants already added, except those whose agent you chose on their row. By default it is the latest general agent: the format pilot that plays every imported deck, in its newest Playbook variant. A deck it does not play takes another general agent." placeholder={general ? `Latest general agent (${entrantName(general.agent, general.playbook)})` : 'Automatic (first agent that masters the deck)'} agents={agents} format={format} automaticLabel={general ? 'Automatic (first agent that masters the deck)' : undefined} agentId={defaultChoice.agentId} playbook={defaultChoice.playbook} onChange={({agentId, playbook}) => chooseDefaultAgent(agentOptionValue(agentId, playbook))} />
-        <div className="entrant-bulk-field"><span className="entrant-bulk-label">Random decks<HelpTip label="Random decks">Adds this many decks drawn at random among your legal decks of the format, never one already entered, each piloted by the Default agent. With a seed in the play settings, the same draw repeats.</HelpTip></span>
+        {offeredTags.length > 0 && <div className="entrant-bulk-field" role="group" aria-label="Deck tags"><span className="entrant-bulk-label">Deck tags<HelpTip label="Deck tags">Only decks with at least one of the chosen tags enter: Add random decks, Add all decks, the deck menus of the entrants, and the random decks drawn when the competition starts. With no tag chosen, every deck may enter. Entrants already added stay.</HelpTip></span>
+          <div className="dl-chips">{offeredTags.map(tag => { const on = deckTags.includes(tag); return <button key={tag} type="button" aria-pressed={on} className={on ? tagClass(tag) : 'deck-tag deck-tag-off'} onClick={() => setChosenTags(on ? chosenTags.filter(item => item !== tag) : [...chosenTags, tag])}>{on ? '✓ ' : ''}{tag}</button>; })}{deckTags.length > 0 && <button type="button" className="dl-link" onClick={() => setChosenTags([])}>All decks</button>}</div></div>}
+        <div className="entrant-bulk-field"><span className="entrant-bulk-label">Random decks<HelpTip label="Random decks">Adds this many decks drawn at random among your legal decks of the format (with a chosen tag, if any), never one already entered, each piloted by the Default agent. With a seed in the play settings, the same draw repeats.</HelpTip></span>
           <div className="entrant-bulk-row"><input aria-label="Number of random decks" type="number" min={1} max={Math.max(1, deckPool().length)} value={randomCount} onChange={e => setRandomCount(Number(e.target.value))} /><button type="button" disabled={!options.length || !(randomCount >= 1)} onClick={addRandomDecks}>Add {Number.isFinite(randomCount) && randomCount >= 1 ? Math.floor(randomCount) : 'N'} random deck{randomCount === 1 ? '' : 's'}</button></div></div>
         <div className="entrant-bulk-field"><span className="entrant-bulk-label">Whole collection<HelpTip label="Whole collection">Add all decks enters every deck of the format once, piloted by the Default agent. Add all agents enters each general agent and its Playbook variants, with a deck drawn at start.</HelpTip></span>
           <div className="entrant-bulk-row"><button type="button" disabled={!options.length} onClick={addAllDecks}>Add all decks</button><button type="button" disabled={!options.length} onClick={addAllAgents}>Add all agents</button></div></div>
-        <DeckTagSeries decks={deckPool()} entered={new Set(entrants.filter(p => p.kind !== 'human').map(p => p.deck_id))} pilotName={deckId => { const pilot = pilotFor(deckId); return pilot ? entrantName(pilot.agent, pilot.playbook) : null; }} onAdd={addTagSeries} />
+        <DeckTagSeries decks={deckPool(false)} entered={new Set(entrants.filter(p => p.kind !== 'human').map(p => p.deck_id))} pilotName={deckId => { const pilot = pilotFor(deckId); return pilot ? entrantName(pilot.agent, pilot.playbook) : null; }} onAdd={addTagSeries} />
         {flaggedPool.length > 0 && <label className="entrant-bulk-flagged"><input type="checkbox" checked={includeFlagged} onChange={event => setIncludeFlagged(event.target.checked)} /> Include decks with warnings or errors ({flaggedPool.length})</label>}
       </div>
       {fieldNote && <p className="muted entrant-bulk-note" role="status">{fieldNote}</p>}
@@ -367,7 +377,7 @@ export function CompetitionBuilder({ agents, decks = [], refreshDecks, engineUrl
       <ol className="competition-entrants">{entrants.map((p, index) => {const agent = available.find(a => a.id === p.agent_id); const deck = p.kind==='human' ? decks.find(d=>d.id===p.deck_id) : agent?.decks.find(d => d.id === p.deck_id) ?? agent?.decks[0]; return <li key={p.key}>
         <span className="entrant-seed">{index + 1}</span>{deck ? <DeckArtwork deck={deck} className="entrant-art" /> : <span className="entrant-art" aria-hidden="true" />}<ParticipantKindPicker kind={p.kind ?? 'agent'} onChange={next => {const choice = pilotFor('random'); update(p.key, {kind: next, manual: false, playbook: next === 'human' ? false : choice?.playbook ?? false, agent_id: next === 'human' ? '' : choice?.agent.id ?? '', deck_id: next === 'human' ? '' : 'random', name: next === 'human' ? hasHuman && p.kind!=='human' ? `Player ${index+1}` : 'You' : entrantName(choice?.agent, choice?.playbook)});}} />
         <label className="entrant-name">Entrant name<HelpTip label={`Entrant ${index + 1} name`}>The display name for this entrant in standings and brackets. Keep the pilot's name to get a memorable one when the competition starts (the same for the same agent and deck, never twice in one competition); the pilot's name stays shown under it. A name you type is kept.</HelpTip><input aria-label={`Entrant ${index + 1} name`} value={p.name} maxLength={100} onChange={e => update(p.key, {name: e.target.value})} /><small>{p.kind === 'human' ? 'Local player' : p.agent_id === 'random' ? 'Agent and deck drawn when the competition starts' : agent ? `${entrantName(agent, p.playbook)}${p.deck_id === 'random' ? ' · deck drawn at start' : ''}` : 'Unavailable agent'}</small></label>
-        <ParticipantDeckPicker prefix={`Entrant ${index + 1} `} kind={p.kind ?? 'agent'} agentId={p.agent_id} playbook={p.playbook} deckId={p.deck_id} agents={agents} decks={p.kind === 'human' ? decks.filter(d => d.format === format) : masteredDecks} onAgent={({agentId, playbook}) => update(p.key, {agent_id: agentId, playbook, manual: true, deck_id: 'random', ...(p.name === entrantName(agent, p.playbook) || p.name === RANDOM_AGENT_NAME ? {name: agentId === 'random' ? RANDOM_AGENT_NAME : entrantName(eligible.find(a => a.id === agentId), playbook)} : {})})} format={format} onDeck={id => id === 'every' ? expandDecks(p) : setEntrants(current => current.map(item => item.key === p.key ? entrantDeckChoice(item, id) : item))} onImported={refreshDecks ?? (() => {})} includeFlagged={includeFlagged} />
+        <ParticipantDeckPicker prefix={`Entrant ${index + 1} `} kind={p.kind ?? 'agent'} agentId={p.agent_id} playbook={p.playbook} deckId={p.deck_id} agents={agents} decks={(p.kind === 'human' ? decks.filter(d => d.format === format) : masteredDecks).filter(d => hasTags(d) || d.id === p.deck_id)} onAgent={({agentId, playbook}) => update(p.key, {agent_id: agentId, playbook, manual: true, deck_id: 'random', ...(p.name === entrantName(agent, p.playbook) || p.name === RANDOM_AGENT_NAME ? {name: agentId === 'random' ? RANDOM_AGENT_NAME : entrantName(eligible.find(a => a.id === agentId), playbook)} : {})})} format={format} onDeck={id => id === 'every' ? expandDecks(p) : setEntrants(current => current.map(item => item.key === p.key ? entrantDeckChoice(item, id) : item))} onImported={refreshDecks ?? (() => {})} includeFlagged={includeFlagged} />
         {(() => {
           const issues = entrantDecks(p).filter(d => d.legality && d.legality.status !== 'ok');
           if (!issues.length) return <span className="entrant-issue-slot" aria-hidden="true" />;
@@ -396,8 +406,15 @@ export function EntrantDraw({entrant}: {entrant?: CompetitionEntrant}) {
   return <small className="entrant-draw">{entrant.randomAgent ? `Random agent: ${agent}` : agent}{entrant.deckName ? ` · ${entrant.randomDeck ? 'random deck: ' : ''}${entrant.deckName}` : ''}</small>;
 }
 
+/** An entrant's "⋯": it opens on the actions, so none of them reads as the entrant's status. */
+function EntrantOptions({name, onDisqualify}: {name: string; onDisqualify: () => void}) {
+  const [open, setOpen] = useState(false);
+  if (!open) return <button type="button" className="standing-options" aria-label={`Options for ${name}`} aria-expanded={false} title="Options" onClick={() => setOpen(true)}>⋯</button>;
+  return <button type="button" autoFocus className="standing-disqualify" aria-label={`Disqualify ${name}`} title="Give every match they have left to the opponent" onBlur={() => setOpen(false)} onKeyDown={event => { if (event.key === 'Escape') setOpen(false); }} onClick={() => { setOpen(false); onDisqualify(); }}>Disqualify…</button>;
+}
+
 function Standings({rows, people, onDisqualify}: {rows: CompetitionStanding[]; people?: Map<string, CompetitionEntrant>; onDisqualify?: (id: string) => void}) {
-  return <div className="competition-table-scroll"><table className="competition-standings"><thead><tr><th>Rank</th><th>Entrant</th><th>W–L–D</th><th>Points</th><th>Games</th><th>Byes</th><th title="Game-win percentage">Game %</th><th title="Opponents’ match-win percentage">Opp. match %</th><th title="Opponents’ game-win percentage">Opp. game %</th></tr></thead><tbody>{rows.map(r => <tr key={r.id}><td>{r.rank}</td><th scope="row"><EntrantBadge name={r.name} persona={people?.get(r.id)?.persona}><EntrantDraw entrant={people?.get(r.id)} /></EntrantBadge>{people?.get(r.id)?.disqualified ? <span className="slot-badge disqualified">Disqualified</span> : onDisqualify && <button type="button" className="danger subtle standing-disqualify" aria-label={`Disqualify ${r.name}`} title="Give every match they have left to the opponent" onClick={() => onDisqualify(r.id)}>Disqualify</button>}</th><td>{r.wins}–{r.losses}–{r.draws}</td><td><strong>{r.points}</strong></td><td>{r.gameWins}–{r.gameLosses}</td><td>{r.byes}</td><td>{(r.gwp * 100).toFixed(1)}%</td><td>{(r.omw * 100).toFixed(1)}%</td><td>{(r.ogw * 100).toFixed(1)}%</td></tr>)}</tbody></table></div>;
+  return <div className="competition-table-scroll"><table className="competition-standings"><thead><tr><th>Rank</th><th>Entrant</th><th>W–L–D</th><th>Points</th><th>Games</th><th>Byes</th><th title="Game-win percentage">Game %</th><th title="Opponents’ match-win percentage">Opp. match %</th><th title="Opponents’ game-win percentage">Opp. game %</th></tr></thead><tbody>{rows.map(r => <tr key={r.id}><td>{r.rank}</td><th scope="row"><EntrantBadge name={r.name} persona={people?.get(r.id)?.persona}><EntrantDraw entrant={people?.get(r.id)} /></EntrantBadge>{people?.get(r.id)?.disqualified ? <span className="slot-badge disqualified">Disqualified</span> : onDisqualify && <EntrantOptions name={r.name} onDisqualify={() => onDisqualify(r.id)} />}</th><td>{r.wins}–{r.losses}–{r.draws}</td><td><strong>{r.points}</strong></td><td>{r.gameWins}–{r.gameLosses}</td><td>{r.byes}</td><td>{(r.gwp * 100).toFixed(1)}%</td><td>{(r.omw * 100).toFixed(1)}%</td><td>{(r.ogw * 100).toFixed(1)}%</td></tr>)}</tbody></table></div>;
 }
 
 
@@ -620,6 +637,18 @@ export default function CompetitionHistory({initialId, onCreate, onWatch, onRepl
       if (view === viewEpoch.current) setActionError(reason instanceof Error ? reason.message : 'Could not change the parallel matches.');
     }
   }
+  async function changeMatchLimit(seconds: number) {
+    if (!selected) return;
+    const view = viewEpoch.current;
+    setActionError('');
+    try {
+      const updated = await setCompetitionMatchLimit(selected.id, seconds);
+      if (view === viewEpoch.current) setSelected(updated);
+    }
+    catch (reason) {
+      if (view === viewEpoch.current) setActionError(reason instanceof Error ? reason.message : 'Could not change the time per match.');
+    }
+  }
   async function control(action: 'pause' | 'resume') {
     if (!selected || controlPending.current) return;
     controlPending.current = true;
@@ -725,6 +754,11 @@ export default function CompetitionHistory({initialId, onCreate, onWatch, onRepl
             {[1, 2, 3, 4, 5, 6, 7, 8].map(n => <option key={n} value={n}>{n}</option>)}
           </select>
           <small>Fewer is smoother: each match gets more of the Engine. Running matches always finish.</small></label>}
+        {!['completed', 'deleting'].includes(selected.status) && selected.playSettings.matchTimeoutSeconds && <label className="competition-parallel">Time per match
+          <select aria-label="Time per match" value={String(selected.playSettings.matchTimeoutSeconds)} onChange={event => void changeMatchLimit(Number(event.target.value))}>
+            {[...new Set([...MATCH_LIMITS, String(selected.playSettings.matchTimeoutSeconds)])].map(seconds => <option key={seconds} value={seconds}>{matchLimitLabel(seconds)}</option>)}
+          </select>
+          <small>A match still going after this is stopped. For the matches that start from now on.</small></label>}
         {selected.status === 'running' && <AsyncActionButton loading={busy} loadingLabel="Pausing…" onClick={() => void control('pause')}>Pause after this match</AsyncActionButton>}
         {selected.status === 'pausing' && <span>Finishing the current match before pausing…</span>}
         {(selected.status === 'paused' || selected.status === 'pausing') && <AsyncActionButton loading={busy} loadingLabel="Resuming…" onClick={() => void control('resume')}>Resume competition</AsyncActionButton>}

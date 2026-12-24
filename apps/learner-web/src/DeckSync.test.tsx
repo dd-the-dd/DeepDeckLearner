@@ -241,6 +241,18 @@ describe('Deck synchronization', () => {
     await waitFor(()=>expect(api.saveDeckWorkspace).toHaveBeenCalledWith(deck.id,expect.objectContaining({expectedVersion:1,combos:[{name:'My plan',cards:['Island'],notes:''}],openingHands:[]})));
   });
 
+  test('moving a card to a zone that already holds it joins the copies', async () => {
+    vi.mocked(api.loadDeckWorkspace).mockResolvedValue({ ...structuredClone(deck), cards: [
+      { name: 'Island', quantity: 58, section: 'main', tags: [] }, { name: 'Storm', quantity: 1, section: 'main', tags: ['win'] }, { name: 'Storm', quantity: 2, section: 'sideboard', tags: [] },
+    ] });
+    await openEditor();
+    fireEvent.change(screen.getAllByLabelText('Zone for Storm')[1], { target: { value: 'main' } });
+    await waitFor(() => expect(api.saveDeckWorkspace).toHaveBeenCalledOnce());
+    expect(vi.mocked(api.saveDeckWorkspace).mock.calls[0][1].cards).toEqual([
+      { name: 'Island', quantity: 58, section: 'main', tags: [] }, { name: 'Storm', quantity: 3, section: 'main', tags: ['win'] },
+    ]);
+  });
+
   test('automatic card edits do not silently commit or erase applied but unsaved study notes',async()=>{
     await openEditor();
     vi.mocked(api.saveDeckWorkspace).mockImplementation(async(_,payload)=>({...structuredClone(deck),...payload,version:2}));
