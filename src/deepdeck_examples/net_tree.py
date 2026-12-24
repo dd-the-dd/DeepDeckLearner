@@ -2,21 +2,29 @@
 
 At a decision of my main phases:
 
-1. Playbook v3.2 lists and weighs my lines over two turns (`NetValueAgent`), in at most 30% of the time.
+1. My lines are listed and weighed over two turns (`NetValueAgent`), in at most a tenth of the time.
 2. The most promising first moves (`CANDIDATES`) are played out over `TURNS` turns, on hands and draws dealt at
    random among the cards not seen, the same deals for every move. The next playout goes to the move that looks
-   best so far or was tried least. It stops with the clock, or once one move is clearly ahead.
+   best so far or was tried least. It stops with the clock, or once each move is clearly behind or level.
+   A line that wins this turn whatever they answer is played at once, the shortest one (`_winning`).
 3. The best average wins, and its line is the plan: it is followed until something unexpected happens.
+
+It decides alone (`_decide`). Playbook v2 is asked only what the net does not say: how to pay for the move chosen
+or whom it targets, when there are several ways; a card no line reads, when the best move is to pass; an answer
+other than a counterspell to a spell on the stack; the choices made as an effect resolves; and any decision when
+there is no net or no line.
 
 The opening hand is weighed the same way (`net_mulligan`): keep, mulligan, and the cards put on the bottom.
 
 An opponent's spell on the stack is weighed the same way (`_answered`): let it resolve, or counter it. Elsewhere
-(the opponent's steps, attacks and blocks) Playbook v3.2 decides, in a second at most.
+(the opponent's steps, attacks and blocks) the two-turn values decide, in a second at most; there a move must be
+better than passing by the margin.
 
 What is known of the opponent's deck (`knows`): its **list** ("known", never its hand), or only the cards seen
 ("discover"), from which the likeliest decks of the Learner's library are guessed.
 
-An experiment: on 26 recorded positions finished in the Engine, it was level with Playbook v3.2.
+An experiment: on 26 recorded positions finished in the Engine, it was level with Playbook v3.2, both with
+Playbook v2's move kept when it was within the margin.
 """
 
 from __future__ import annotations
@@ -24,6 +32,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import gc
+import itertools
 import json
 import math
 import os
@@ -40,14 +49,15 @@ from deepdeck_agent import Action, Agent, Decision, DecisionResponse, Game
 
 from .effect_graph.holdings import Holdings
 from .effect_graph.petri_net import NetTooLarge
+from .effect_graph.premove import Plan, Point
 from .effect_graph.scenarios import Choice, Line
 from .effect_graph.turn_tree import TurnTree
 from .effect_graph.win_share import OutOfTime
 from .net_adversary import AdversarialPlannerAgent
 from .net_ahead import Job
 from .net_mulligan import HAND, SMALLEST, OpeningHands, clearly_worse
-from .net_planner import _fold
-from .net_value import NetValueAgent, _NoNet, _Ready, _Seat
+from .net_planner import _acting_card, _fold
+from .net_value import DEFAULT_MARGIN, NetValueAgent, _NoNet, _p, _Ready, _Seat
 
 CANDIDATES = 8
 TURNS = 4
@@ -55,7 +65,9 @@ LEAST = 3
 """The playouts per move below which they are not trusted."""
 PRIOR = 2
 """The playouts the two-turn value counts for in a move's average."""
-FIRST_SHARE, FIRST_SECONDS = 0.3, 3.0
+FIRST_SHARE, FIRST_SECONDS = 0.1, 1.0
+LEVEL = 2 * DEFAULT_MARGIN
+"""Two moves whose averages are surely closer than this are level: more playouts would not matter."""
 ELSEWHERE_MS = 1000.0
 DEALS = 400
 UNSEEN = 1e-3
@@ -248,6 +260,8 @@ class TurnTreeAgent(NetValueAgent):
         self.hands: OpeningHands | None = None
         self._hands_of: Counter[str] = Counter()
         """The deck `hands` was made for."""
+        self._again: tuple[int, set[str]] = (0, set())
+        """The turn, and the permanents whose ability Playbook v2 used in it (`_about`)."""
         self._bottom: list[str] = []
         """The cards to put on the bottom of the hand just kept."""
 
@@ -488,6 +502,81 @@ class TurnTreeAgent(NetValueAgent):
 
     # -- my moves
 
+    async def _instead_of_passing(self, decision: Decision, seat: _Seat, others: Sequence[Action]) -> DecisionResponse | None:
+        """The plan passes: Playbook v2 is asked about the cards the net has no move for, and those alone; about
+        none when the plan wins."""
+        if self._plan is not None and self._plan.value >= 1.0 - 1e-9:
+            return None
+        known = {_acting_card(seat.net, t) for t in seat.net.transitions.values() if t.side == "me" and t.card}
+        faces = {_fold(face) for card in known if card for face in (card, *card.split(" // "))}
+        unread = [a for a in others if _fold(str(getattr(decision.card_for(a), "name", None) or "")) not in faces]
+        return await self._about(decision, unread)
+
+    async def _about(self, decision: Decision, unread: Sequence[Action]) -> DecisionResponse | None:
+        """What Playbook v2 plays among these actions, which the net does not read; None when it passes. Once a turn
+        for each permanent: nothing says what more of it is worth, and a free ability would never end."""
+        passing = decision.first("passPriority")
+        if self._again[0] != decision.game.turn:
+            self._again = (decision.game.turn, set())
+        unread = [a for a in unread if a.kind != "activateAbility" or str(a.raw.get("cardInstanceId")) not in self._again[1]]
+        if not unread or passing is None:
+            return None
+        self.value_counters["unread.asked"] += 1
+        response = await self.planner._ask_fallback(self._narrowed(decision, [*unread, passing]))
+        played = next((a for a in unread if a.id == response.action_id), None)
+        if played is None:
+            return None
+        self._again[1].add(str(played.raw.get("cardInstanceId")))
+        return response
+
+    async def _decide(self, decision: Decision, seat: _Seat, going_on: Plan | None, point: Point | None,
+                      response: DecisionResponse | None) -> DecisionResponse:
+        """The best line's move, whatever Playbook v2 would play (the module's docstring says when it is asked)."""
+        if response is not None:
+            return self._unread(decision, response)
+        planner, net = self.planner, seat.net
+        choice = self._weigh(decision, seat, going_on, marking=point.marking if point is not None else None)
+        if choice is None or choice.best is None:
+            self._plan = None
+            return await self._fall_back(decision, "noLine")
+        passing = decision.first("passPriority")
+        ranked = sorted((li for li in choice.lines if li.weighed or li is choice.best), key=Choice.rank, reverse=True)
+        idle = next((li for li in ranked if not self._acts(net, li)), None)
+        if idle is not None and "Main" not in str(decision.game.step) and \
+                not self.arbiter.overrides(_p(ranked[0].value), _p(idle.value)):
+            ranked.insert(0, idle)
+        for best in ranked:
+            acts = self._acts(net, best)
+            actions = planner._action_for(decision, net, best.steps) if acts else [passing] if passing is not None else None
+            if actions:
+                break
+        else:
+            self._plan = None
+            return await self._fall_back(decision, "unmapped")
+        if not acts:
+            lines = [li for li in choice.lines if self._acts(net, li)]
+            unread = [a for a in decision.actions if a.kind != "passPriority" and not (a.raw.get("decisions") or {}).get("manaAbility")
+                      and not any(self._starts(net, li, decision, a) for li in lines)]
+            asked = await self._about(decision, unread)
+            if asked is not None:
+                return self._unread(decision, asked)
+        self.value_counters["alone"] += 1
+        self._keep(seat, choice, best, going_on.origin if going_on is not None else None)
+        played = decision.choose(actions[0]) if len(actions) == 1 or self._remaining() <= 0 else \
+            await planner._ask_fallback(self._narrowed(decision, actions))
+        label = next((a.label for a in actions if a.id == played.action_id), None) or str(played.action_id)
+        self._explain(decision, {}, label, choice, None, f"{label}: the best line is {self._said(best)}. {self._scenarios(best)}")
+        return played
+
+    def _unread(self, decision: Decision, response: DecisionResponse) -> DecisionResponse:
+        """Playbook v2's action on a card the net does not read."""
+        self._plan = None
+        self.value_counters["unread.played"] += 1
+        label = next((a.label for a in decision.actions if a.id == response.action_id), None) or str(response.action_id)
+        self._explanation = {"kind": decision.kind, "choice": label, "netPlan": {"model": "turn-tree-v5", "fallback": "unread"},
+                             "reason": f"{label}: Playbook v2's action; no line of the net has it, and the best line passes."}
+        return response
+
     def _weigh(self, decision: Decision, seat: _Seat, going_on: Any = None, *,
                marking: Mapping[str, float] | None = None,
                prefer: Callable[[Line], bool] | None = None) -> Choice | None:
@@ -500,8 +589,15 @@ class TurnTreeAgent(NetValueAgent):
         if self.max_ms < self.full_ms or decision.kind != "priority" or "Main" not in str(decision.game.step):
             return read(seconds, prefer)
         choice = read(min(FIRST_SHARE * seconds, FIRST_SECONDS), prefer)
+        while choice.best is None and self._left() > 0.5 * seconds:  # (what was read is in the tables)
+            choice = read(max(0.05, FIRST_SHARE * seconds), prefer)
         if choice.best is None:
             return read(self._left(), prefer) if self._left() > 0 else choice
+
+        won = self._winning(choice, decision, seat, marking)
+        if won is not None:
+            self.value_counters["won"] += 1
+            return replace(choice, lines=[won], best=won)
 
         def again(left: float, liked: Callable[[Line], bool] | None) -> Choice:
             more = read(left, liked) if left > 0 else choice
@@ -513,6 +609,26 @@ class TurnTreeAgent(NetValueAgent):
             self._note(error)
             self.value_counters["tree.error"] += 1
             return choice
+
+    def _winning(self, choice: Choice, decision: Decision, seat: _Seat, marking: Mapping[str, float]) -> Line | None:
+        """The shortest line that wins this turn whatever they answer, None when there is none: there is nothing to
+        compare it with. A `sure` line is read against one answer at a time and no counterspell (`ScenarioSearch`);
+        so each of its spells must also be one that no deck they may play can counter. With cards of theirs I do not
+        see it is as sure as the guess of their deck."""
+        if not choice.limits.isdisjoint({"answers", "blocks"}):
+            return None
+        lines = [li for li in choice.lines if li.weighed and li.sure and li.taken >= 1.0 - 1e-9]
+        if not lines or marking.get("hand:opponent", 0) and not self.guess:
+            return None
+        tree, deals = self._tree(seat, decision), self._deals(decision, marking)
+        lists = [tree.melange(marking, deals(n))[0] for n in range(4 * len(self.guess) or 1)]
+        for line in sorted(lines, key=lambda li: (li.plays, sum(s.times for s in li.steps))):
+            casts = [t for s in line.steps if (t := seat.net.transitions[s.transition]).kind == "cast"]
+            if any(tree.risque("me", m, t) > 0 for m in lists for t in casts):
+                continue
+            if not self._acts(seat.net, line) or self.planner._action_for(decision, seat.net, line.steps):
+                return line
+        return None
 
     def _followed(self, choice: Choice, decision: Decision, seat: _Seat, marking: Mapping[str, float],
                   prefer: Callable[[Line], bool] | None, again: Callable[..., Choice]) -> Choice:
@@ -648,6 +764,21 @@ class TurnTreeAgent(NetValueAgent):
 
     async def _priority(self, decision: Decision) -> DecisionResponse:
         stack = decision.game.raw.get("stack") or []
+        passing = decision.first("passPriority")
+        # an ability that waits on the stack resolves before the same permanent's is used again, or it may never
+        # (`repeat_guard` has the rule for Playbook v2); above an opponent's object it may be used again
+        above = list(itertools.takewhile(lambda o: str(o.get("controller")) == decision.player_id, reversed(stack)))
+        waiting = {str((o.get("card") or {}).get("instanceId")) for o in above if o.get("abilityKind") == "activatedAbility"}
+        free = [a for a in decision.actions if a.kind != "activateAbility" or (a.raw.get("decisions") or {}).get("manaAbility")
+                or str(a.raw.get("cardInstanceId")) not in waiting]
+        if passing is not None and len(free) < len(decision.actions):
+            decision = self._narrowed(decision, free)
+        if stack and passing is not None and all(a.kind == "passPriority" or (a.raw.get("decisions") or {}).get("manaAbility")
+                                                 for a in decision.actions):
+            self.value_counters["forced"] += 1
+            self._explanation = {"kind": decision.kind, "choice": passing.label, "netPlan": {"model": "turn-tree-v5", "forced": True},
+                                 "reason": f"{passing.label}: nothing else to play."}
+            return decision.choose(passing)
         if stack and str(stack[-1].get("controller")) != decision.player_id:
             answer = await self._answered(decision, stack)
             if answer is not None:
@@ -683,10 +814,6 @@ class TurnTreeAgent(NetValueAgent):
         options = {c: a for c, a in options.items() if tree.vise("me", c, spell[1]) and tree.facon(root, "me", c, turn) is not None}
         if not options:
             return None
-        policy = await self.planner._ask_fallback(decision)
-        wanted = next((a for a in decision.actions if a.id == policy.action_id), None)
-        if wanted is not None and wanted.kind != "passPriority" and not any(wanted in a for a in options.values()):
-            return None  # another answer than a counterspell: Playbook v2's own
 
         def play(key: str, deal: Any) -> tuple[float, int]:
             m, order = tree.melange(root, deal)
@@ -712,6 +839,12 @@ class TurnTreeAgent(NetValueAgent):
         if means is None:
             return None
         best = max(means, key=lambda k: means[k])
+        if best == "pass":
+            other = await self._about(decision, [a for a in decision.actions if a.kind != "passPriority"
+                                                 and not (a.raw.get("decisions") or {}).get("manaAbility")
+                                                 and not any(a in way for way in options.values())])
+            if other is not None:
+                return self._unread(decision, other)
         said = f"{names[best]}: {means[best]:+.2f} over the next turns, against " + ", ".join(
             f"{means[k]:+.2f} ({names[k]})" for k in means if k != best)
         response = decision.choose(passing) if best == "pass" else \
@@ -751,9 +884,15 @@ def _same(a: DeckList, b: DeckList) -> bool:
 
 
 def _settled(got: Mapping[str, list[float]]) -> bool:
-    """One move is ahead of each other by three standard errors, with eight playouts each at least."""
+    """Each other move is behind the best one by three standard errors, or level with it (`LEVEL`, two of them
+    counted), with eight playouts each at least. The n-th playout of every move is on the same deal: what counts is
+    the difference on each deal."""
     if any(len(v) < 8 for v in got.values()):
         return False
-    stats = sorted(((statistics.mean(v), statistics.variance(v) / len(v)) for v in got.values()), reverse=True)
-    best, spread = stats[0]
-    return all(best - mean > 3 * math.sqrt(spread + other) + 1e-6 for mean, other in stats[1:])
+    best = max(got, key=lambda k: statistics.mean(got[k]))
+    for key, values in got.items():
+        apart = [a - b for a, b in zip(got[best], values, strict=False)]  # (as many as the one tried least)
+        mean, error = statistics.mean(apart), math.sqrt(statistics.variance(apart) / len(apart))
+        if key != best and mean <= 3 * error + 1e-6 and abs(mean) + 2 * error > LEVEL:
+            return False
+    return True

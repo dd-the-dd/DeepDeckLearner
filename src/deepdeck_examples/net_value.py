@@ -779,8 +779,8 @@ class NetValueAgent(Agent):
             if point.kind == END:
                 self._lost("horizon")
             elif point.kind == PASS and passing is not None:
-                response = await planner._ask_fallback(decision)
-                wanted = next((a for a in others if a.id == response.action_id), None)
+                response = await self._instead_of_passing(decision, seat, others)
+                wanted = next((a for a in others if response is not None and a.id == response.action_id), None)
                 if wanted is None or wanted.label in plan.refused:
                     return self._premoved(decision, plan, decision.choose(passing))
                 self._lost("policy")
@@ -790,12 +790,16 @@ class NetValueAgent(Agent):
                     base: Mapping[str, object] = {}
                     played = decision.choose(actions[0])
                     if len(actions) > 1:
-                        played = await planner._ask_fallback(self._narrowed(decision, actions))
+                        played = await planner._ask_fallback(self._narrowed(decision, actions))  # (how to pay, whom to target)
                         base = getattr(self.fallback, "last_decision_explanation", None) or {}
                     return self._premoved(decision, plan, played, base)
                 self._lost("unmapped")
                 plan = None  # the Engine is not where the plan thinks
         return await self._decide(decision, seat, plan, point if plan is not None else None, response)
+
+    async def _instead_of_passing(self, decision: Decision, seat: _Seat, others: Sequence[Action]) -> DecisionResponse | None:
+        """What Playbook v2 plays where the plan passes; None when it is not asked."""
+        return await self.planner._ask_fallback(decision)
 
     @staticmethod
     def _narrowed(decision: Decision, actions: Sequence[Action]) -> Decision:

@@ -36,7 +36,7 @@ ENGINE_LOOP_REPEATS = 100
 """The most extra repeats of one action the Engine grants in a priority window (its
 `MAX_OPTIONAL_LOOP_ITERATIONS`): an action chosen again from a position with at least the same
 resources makes it ask a `loopIterations` number (0 to this), and once that allowance is used
-the action is refused (another one is played in its place)."""
+the action is refused, and nothing is played in its place."""
 LOOP_WINDOW_RESERVE = 32
 """Priority actions of a window kept for the moves around the loops (`LoopBudget.window`)."""
 ENGINE_SHORTCUT_CYCLES = 1000
