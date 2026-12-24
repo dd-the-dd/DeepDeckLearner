@@ -542,9 +542,10 @@ class TurnTreeAgent(NetValueAgent):
             return again(self._left(), prefer)  # (too few playouts to say anything: v3.2 has the time)
         tree = self._tree(seat, decision)
         root = dict(marking)
+        empty = not decision.game.raw.get("stack")
 
         def play(key: str, deal: Any) -> tuple[float, int]:
-            return tree.suite(moves[key], root, deal, self.turns)
+            return tree.suite(moves[key], root, deal, self.turns, empty)
 
         means = self._explore(tree, {k: moves[k].value for k in kept}, play, decision, marking, names)
         if means is None:
