@@ -624,7 +624,15 @@ class NetPlannerAgent(Agent):
             chosen = players or options
             return chosen[0] if chosen else None
         begun = block in (taken or {}).values()
-        for action in decision.actions_of("declareBlocker"):
+
+        def power(action: Action) -> float:
+            card = decision.game.card(action.attacker_id) if action.attacker_id else None
+            return float(getattr(card, "power", 0) or 0)
+
+        # The net gives the creatures it cannot name one power, their average: any of them is the one it blocks,
+        # and what gets through is the least when that is the strongest.
+        choices = decision.actions_of("declareBlocker")
+        for action in sorted(choices, key=power, reverse=True) if attacker is None else choices:
             of = (taken or {}).get(action.attacker_id or "")
             if of != block if begun else of is not None:
                 continue
