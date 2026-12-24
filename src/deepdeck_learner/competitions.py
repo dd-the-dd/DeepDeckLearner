@@ -28,8 +28,10 @@ from .database import connect
 from .local_seats import competition_player_id, local_player_ids
 from .memory_guard import admits_another_match
 from .play_settings import (
+    DEFAULT_MATCH_TIMEOUT_SECONDS,
     PLAYBOOK_FORMATS,
     local_play_settings,
+    match_timeout,
     playbook_field,
     playbook_suffix,
     playbook_variant,
@@ -1467,6 +1469,19 @@ class CompetitionService:
             self._save(c)
             return self.get(key)
 
+    def set_match_timeout(self, key: str, value: Any) -> dict[str, Any]:
+        """Change how long a match may last, at any point of an unfinished event.
+
+        A running match keeps the limit it started with; those that start after take the new one.
+        """
+        with self.lock:
+            c = self.get(key)
+            if c["status"] in {"completed", "deleting"}:
+                raise ValueError("This competition is over; its matches are no longer scheduled.")
+            c["playSettings"] = {**c["playSettings"], "matchTimeoutSeconds": match_timeout(value)}
+            self._save(c)
+            return self.get(key)
+
     def average_match_seconds(self, game_format: str) -> tuple[float, int] | None:
         """Mean wall-clock time of recent completed competition matches."""
         formats = {c["id"]: c.get("format", "legacy") for c in self.list()}
@@ -1776,7 +1791,7 @@ class CompetitionService:
                 "max_turns": settings["maxTurns"],
                 "match_timeout_seconds": settings["matchTimeoutSeconds"]
                 if has_human
-                else settings["matchTimeoutSeconds"] or 600,
+                else settings["matchTimeoutSeconds"] or DEFAULT_MATCH_TIMEOUT_SECONDS,
                 "competition_id": c["id"],
                 "competition_match_id": match["id"],
                 "competition_dispatch_id": match["dispatchId"],

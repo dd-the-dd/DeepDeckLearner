@@ -48,7 +48,7 @@ test('local play exposes the requested fast rhythms, match durations and turn pr
   expect(turns).toHaveValue('60');
   expect(within(turns).getAllByRole('option').map(option=>option.getAttribute('value'))).toEqual(['20','30','40','60','100']);
   const durations=within(screen.getByLabelText('Match safety limit')).getAllByRole('option').map(option=>option.getAttribute('value'));
-  expect(durations.filter(Boolean)).toEqual(['60','180','600']);
+  expect(durations.filter(Boolean)).toEqual(['60','180','600','1200','1800','3600']);
 });
 
 test('advanced setup sends the exact seed, opening seat and explicit safety limits', async () => {
@@ -72,7 +72,7 @@ test('Commander batches remain all AI, bounded and limited to mastered decks', a
   expect(screen.queryByLabelText(/^Human inactivity limit/)).toBeNull();
   fireEvent.change(screen.getByLabelText('Matches'), { target: { value: '7' } });
   fireEvent.click(screen.getByRole('button', { name: 'Run batch' }));
-  await waitFor(() => expect(api.startJob).toHaveBeenCalledWith(expect.objectContaining({ kind: 'playtest.batch', format: 'commander', games: 7, match_timeout_seconds: 600, seats: Array(4).fill({ kind: 'agent', agent_id: commanderAgent.id, deck_id: 'random' }) })));
+  await waitFor(() => expect(api.startJob).toHaveBeenCalledWith(expect.objectContaining({ kind: 'playtest.batch', format: 'commander', games: 7, match_timeout_seconds: 1200, seats: Array(4).fill({ kind: 'agent', agent_id: commanderAgent.id, deck_id: 'random' }) })));
 });
 
 test('each seat can independently become human without replacing another player', async () => {

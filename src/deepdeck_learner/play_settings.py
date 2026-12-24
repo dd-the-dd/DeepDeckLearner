@@ -55,6 +55,14 @@ def _integer(value: Any, label: str, minimum: int, maximum: int) -> int:
     return int(value)
 
 
+DEFAULT_MATCH_TIMEOUT_SECONDS = 1_200
+"""For a match between agents only: two that think 10 s per decision need about 10 minutes."""
+
+
+def match_timeout(value: Any) -> int:
+    return _integer(value, "Match safety limit in seconds", 30, 43_200)
+
+
 def local_play_settings(payload: dict[str, Any], *, seats: int, has_human: bool) -> dict[str, Any]:
     seed = payload.get("seed")
     if seed is None:
@@ -71,9 +79,11 @@ def local_play_settings(payload: dict[str, Any], *, seats: int, has_human: bool)
         idle = _integer(idle, "Human inactivity limit in seconds", 5, 600)
         if not has_human:
             raise ValueError("A human inactivity limit needs a human seat.")
-    limit = payload.get("match_timeout_seconds", None if has_human else 600)
+    limit = payload.get(
+        "match_timeout_seconds", None if has_human else DEFAULT_MATCH_TIMEOUT_SECONDS
+    )
     if limit is not None:
-        limit = _integer(limit, "Match safety limit in seconds", 30, 43_200)
+        limit = match_timeout(limit)
     elif not has_human:
         raise ValueError("AI-only matches need a match safety limit.")
     return {

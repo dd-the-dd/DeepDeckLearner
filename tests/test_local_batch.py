@@ -255,7 +255,7 @@ def test_batch_command_materializes_every_agent_seat(tmp_path: Path, monkeypatch
     assert spec["seats"][1]["decks"][0]["id"] == "control-v1"
     assert len(spec["seats"][0]["decks"][0]["cards"]) == 60
     assert raw["_job_details"]["total"] == 12
-    assert spec["gameTimeoutSeconds"] == 600
+    assert spec["gameTimeoutSeconds"] == 1_200
     assert spec["seats"][0]["policyRevision"] == tempo["revision"]
 
 
