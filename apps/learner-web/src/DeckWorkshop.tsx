@@ -242,7 +242,13 @@ function DeckEditor({
   }
 
   async function changeCard(index: number, patch: Partial<DeckWorkspaceCard>, expectedVersion = deck.version) {
-    const cards = deck.cards.map((card, cardIndex) => cardIndex === index ? { ...card, ...patch } : card);
+    // Moved to a zone that already holds the card: the copies join the ones there.
+    const moved = deck.cards[index];
+    const joined = patch.section && patch.section !== moved.section
+      ? deck.cards.findIndex((card, cardIndex) => cardIndex !== index && card.section === patch.section && card.name.toLocaleLowerCase() === moved.name.toLocaleLowerCase()) : -1;
+    const cards = joined >= 0
+      ? deck.cards.map((card, cardIndex) => cardIndex === joined ? { ...card, quantity: card.quantity + moved.quantity, tags: [...new Set([...card.tags, ...moved.tags])] } : card).filter((_, cardIndex) => cardIndex !== index)
+      : deck.cards.map((card, cardIndex) => cardIndex === index ? { ...card, ...patch } : card);
     await persist({ cards, expectedVersion }, 'Card updated.');
   }
 
@@ -305,7 +311,8 @@ function DeckEditor({
     </div>
     <DeckStudies key={`${deck.id}:study:${studyEpoch}`} value={studies} cards={deck.cards} serverState={deck.serverState} version={deck.version} disabled={saving} dirty={studyDirty} onSave={saveDetails} saveDisabled={Boolean(localConflict)} onChange={setStudies} onEditingChange={setStudyEditorOpen} onDiscard={()=>setStudies({combos:structuredClone(savedText.current.combos ?? []),openingHands:structuredClone(savedText.current.openingHands ?? [])})} openAssistant={openAssistant} latest={localConflict?{combos:localConflict.combos ?? [],openingHands:localConflict.openingHands ?? []}:undefined}/>
     {studyEditorOpen && <Notice>Apply or cancel the study note before saving the deck. Your form is not saved yet.</Notice>}
-    {(message || error) && <Notice tone={error ? 'error' : 'success'} role="status">{error || message}</Notice>}
+    {/* In view wherever the page is scrolled: a refused change must never look like a dead button. */}
+    {(message || error) && <div className={`deck-page-notice${error ? ' failed' : ''}`} key={error || message}><Notice tone={error ? 'error' : 'success'} role="status">{error || message}</Notice></div>}
   </div>;
 }
 
