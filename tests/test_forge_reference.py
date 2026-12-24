@@ -749,6 +749,8 @@ def test_repeat_guard_lets_a_free_activation_resolve_before_the_next() -> None:
     assert allowed([_waiting(), _waiting("triggeredAbility")])[1] == ["pass"]
     # The trigger milled three cards: the activation still waits below it.
     assert allowed([_waiting()], library=27)[1] == ["pass"]
+    # The first copy answers an opponent's spell: it still resolves before the next.
+    assert allowed([_waiting(controller="p2"), _waiting()])[1] == ["pass"]
     # The opponent answered: what to do about it stays the scorer's call.
     assert len(allowed([_waiting(), _waiting(controller="p2")])[1]) == 3
     # All resolved, and the library changed: the loop goes on.

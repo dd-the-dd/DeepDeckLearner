@@ -18,9 +18,9 @@ resources, and whether that is worth it stays the scorer's call.
 The stack is part of the state, so activating again while the first activation
 still waits there never meets a state again: the pile grows, nothing resolves,
 and each copy looks new. An activation that cost nothing (it changed nothing
-but the stack) is therefore dropped while one from the same source waits on a
-stack that holds only this player's objects: passing resolves it, and the
-source can be activated again after that.
+but the stack) is therefore dropped while one from the same source waits with
+no opponent's object above it: passing resolves it, and the source can be
+activated again after that.
 """
 
 from __future__ import annotations
@@ -107,16 +107,16 @@ def action_key(action: Action) -> str:
 
 
 def _waiting_sources(decision: Decision) -> set[str]:
-    """The permanents whose activated ability waits on a stack of only this player's objects."""
-    stack = [item for item in decision.game.raw.get("stack") or [] if isinstance(item, dict)]
-    if any(str(item.get("controller")) != decision.player_id for item in stack):
-        return set()
-    return {
-        str(card.get("instanceId", ""))
-        for item in stack
-        if item.get("abilityKind") == "activatedAbility"
-        and isinstance(card := item.get("card"), dict)
-    }
+    """The permanents whose activated ability waits above the opponents' last object, if any."""
+    waiting: set[str] = set()
+    # The top of the stack is its last object.
+    for item in reversed(decision.game.raw.get("stack") or []):
+        if not isinstance(item, dict) or str(item.get("controller")) != decision.player_id:
+            break
+        card = item.get("card")
+        if item.get("abilityKind") == "activatedAbility" and isinstance(card, dict):
+            waiting.add(str(card.get("instanceId", "")))
+    return waiting
 
 
 def _source(action: Action) -> str:
