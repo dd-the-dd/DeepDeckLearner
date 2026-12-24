@@ -239,6 +239,8 @@
 .competition-standings button.standing-options, .competition-standings button.standing-disqualify { margin-left:6px; min-height:0 !important; padding:2px 6px !important; border:0 !important; background:none !important; box-shadow:none !important; color:var(--dd-muted); font-size:12px; font-weight:400; }
 .competition-standings button.standing-options { opacity:.55; letter-spacing:.05em; }
 .competition-standings tr:hover button.standing-options, .competition-standings button.standing-options:focus-visible { opacity:1; }
+.competition-standings .standing-confirm > td { white-space:normal; scroll-margin:16px; }
+.competition-standings .standing-confirm .confirm-panel { margin:0; max-width:620px; }
 .competition-standings button.standing-disqualify { text-decoration:underline; text-underline-offset:2px; }
 .competition-match button.match-end { margin-left:8px; min-height:0 !important; padding:3px 8px !important; font-size:11px; font-weight:500; }
 .competition-match button.match-end { margin:8px 0 0; }

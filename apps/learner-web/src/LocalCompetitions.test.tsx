@@ -993,6 +993,8 @@ test('disqualifying an entrant is confirmed first, then shown in the standings',
   expect(screen.queryByRole('button', {name: /Disqualify/})).toBeNull();
   fireEvent.click(options);
   fireEvent.click(screen.getByRole('button', {name: 'Disqualify Combo pilot'}));
+  // Right under the entrant's own row, not above a table that may be 32 rows long.
+  expect(screen.getByRole('alertdialog', {name: /Combo pilot/}).closest('tr')?.previousElementSibling).toHaveTextContent('Combo pilot');
   expect(api.disqualifyCompetitionEntrant).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole('button', {name: 'Disqualify'}));
   expect(await screen.findByText('Disqualified')).toBeInTheDocument();
