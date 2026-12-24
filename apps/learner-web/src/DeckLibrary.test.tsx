@@ -83,18 +83,42 @@ test('sorting, filters, tri-state tags and tag series', () => {
 
 test('folders open, the selection bar tags the whole selection tri-state', async () => {
   renderLibrary();
-  expect(screen.getByText('Tick decks or folders, then edit, tag, move or delete them together.')).toBeInTheDocument();
+  expect(screen.getByText('Tick decks or folders, then tag, move or delete them together. Click a deck to open it.')).toBeInTheDocument();
   fireEvent.click(screen.getByRole('button', { name: /Open folder Legacy/ }));
   expect(screen.getByRole('button', { name: /Open folder Storm/ })).toBeInTheDocument();
   fireEvent.click(screen.getByRole('checkbox', { name: 'Select Esper control' }));
   fireEvent.click(screen.getByRole('checkbox', { name: 'Select Tempo brew' }));
   expect(screen.getByText('2 decks selected')).toBeInTheDocument();
-  expect(screen.getByRole('button', { name: 'Edit' })).toBeDisabled();
+  expect(screen.queryByRole('button', { name: 'Edit' })).toBeNull();
   fireEvent.click(screen.getByRole('button', { name: 'Tags ▾' }));
   const menu = screen.getByRole('menu', { name: 'Tag 2 decks' });
   expect(within(menu).getByRole('menuitemcheckbox', { name: /contender/ })).toHaveAttribute('aria-checked', 'mixed');
   fireEvent.click(within(menu).getByRole('menuitemcheckbox', { name: /contender/ }));
   await waitFor(() => expect(api.tagDecks).toHaveBeenCalledWith({ leagueIds: ['L2', 'L3'], localIds: [], add: ['contender'], remove: [] }));
+});
+
+test('a click opens a deck: yours in the editor, copied here first if needed, another player\'s to read', async () => {
+  const onOpenDownloaded = vi.fn(); const onOpenLocal = vi.fn();
+  vi.mocked(api.pullDecks).mockResolvedValueOnce({ pulled: [{ id: 'L2', localDeckId: 'localdeck-cccccccccccc', name: 'Esper control' }], skipped: [] });
+  const other = download('v-other', 'X9', 'Someone else');
+  render(<DeckLibrary league={league} connected workspaces={workspaces} downloaded={[other]} onOpenLocal={onOpenLocal} onOpenDownloaded={onOpenDownloaded} onCreate={vi.fn()} onChanged={vi.fn(async () => undefined)} />);
+  fireEvent.click(screen.getByRole('button', { name: 'Show' }));
+  fireEvent.click(screen.getByText('Someone else').closest('li')!);
+  expect(onOpenDownloaded).toHaveBeenCalledWith(other);
+  fireEvent.click(screen.getByRole('radio', { name: 'All decks' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Ruby storm' }));
+  expect(onOpenLocal).toHaveBeenLastCalledWith('localdeck-aaaaaaaaaaaa');
+  fireEvent.click(screen.getByRole('button', { name: 'Esper control' }));
+  await waitFor(() => expect(onOpenLocal).toHaveBeenLastCalledWith('localdeck-cccccccccccc'));
+});
+
+test('an open folder closes with a visible button', () => {
+  renderLibrary();
+  fireEvent.click(screen.getByRole('button', { name: /Open folder Legacy/ }));
+  fireEvent.click(screen.getByRole('button', { name: /Open folder Storm/ }));
+  fireEvent.click(screen.getByRole('button', { name: /Back to Legacy/ }));
+  fireEvent.click(screen.getByRole('button', { name: /Close folder/ }));
+  expect(screen.getByRole('button', { name: /Open folder Legacy/ })).toBeInTheDocument();
 });
 
 test('the stamp puts a tag on each deck clicked, takes it off on a second click, and undoes a failure', async () => {

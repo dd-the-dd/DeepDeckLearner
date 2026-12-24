@@ -1237,6 +1237,13 @@ export async function autocompleteCards(query: string): Promise<string[]> {
   return (await json<{ data: string[] }>(await fetch(`/api/v1/catalog/cards/autocomplete?${params}`))).data;
 }
 
+export type DeckContentsCard = { name: string; quantity: number; section: string };
+
+/** The cards of a deck kept on this computer, to read them. */
+export async function loadDeckContents(deckId: string): Promise<DeckContentsCard[]> {
+  return (await json<{ cards: DeckContentsCard[] }>(await fetch(`/api/v1/catalog/decks/${encodeURIComponent(deckId)}/presentation`))).cards;
+}
+
 export async function downloadDeck(versionId: string): Promise<{ versionId: string; name: string; format: string; cardCount: number; rawCardCount: number; path: string }> {
   return json(await authorizedFetch(`/api/v1/catalog/decks/${encodeURIComponent(versionId)}/download`, {
     method: 'POST',

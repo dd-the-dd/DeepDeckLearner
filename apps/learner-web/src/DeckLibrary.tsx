@@ -138,9 +138,9 @@ export default function DeckLibrary({ league, leagueError, loading = false, conn
     finally { setBusy(false); }
   }
 
-  async function edit() {
-    const row = pickedRows[0];
-    if (!row) return;
+  /** Your deck opens in the editor, copied here first if needed; another player's opens to read. */
+  async function open(row: LibraryRow) {
+    if (busy) return;
     if (row.localId) return onOpenLocal(row.localId);
     if (row.downloaded) return onOpenDownloaded(row.downloaded);
     setBusy(true); setNotice(null);
@@ -177,6 +177,9 @@ export default function DeckLibrary({ league, leagueError, loading = false, conn
   }
   /** While stamping, a click anywhere on a deck stamps it instead of opening or ticking it. */
   const stampClick = (row: LibraryRow) => (stamp ? (event: MouseEvent) => { event.preventDefault(); event.stopPropagation(); stampDeck(row); } : undefined);
+  /** A click anywhere on a deck opens it, except on its own controls. */
+  const openClick = (event: MouseEvent, row: LibraryRow) => { if (!(event.target as HTMLElement).closest('button, input, a, label')) void open(row); };
+  const openTitle = (row: LibraryRow) => (row.downloaded ? 'View this deck' : 'Open in the deck editor');
   const startStamp = (tag: string) => { setStamp(tag); setPicked(new Set()); setMenu(null); setNewName(''); setNotice(null); };
   async function endStamp() {
     setStamp('');
@@ -254,6 +257,7 @@ export default function DeckLibrary({ league, leagueError, loading = false, conn
   return <section className="dl" aria-labelledby="dl-title">
     <header className="dl-head">
       <nav className="dl-crumbs" aria-label="Folder">
+        {folder && !flat && <button type="button" className="dl-tool dl-back" onClick={() => openFolder(path.length > 1 ? path[path.length - 2].id : null)}><span aria-hidden="true">←</span> {path.length > 1 ? `Back to ${path[path.length - 2].name}` : 'Close folder'}</button>}
         <h2 id="dl-title">{folder && !flat ? <button type="button" className="dl-link" onClick={() => openFolder(null)}>My decks</button> : <>My decks {!loading && <small>{rows.length}</small>}</>}</h2>
         {!flat && path.map((step, index) => <span key={step.id}><span aria-hidden="true">›</span> {index === path.length - 1 ? <strong aria-current="location">{step.name}</strong> : <button type="button" className="dl-link" onClick={() => openFolder(step.id)}>{step.name}</button>}</span>)}
       </nav>
@@ -293,9 +297,8 @@ export default function DeckLibrary({ league, leagueError, loading = false, conn
 
     {stamp ? <div className="dl-bar on dl-stamp-bar" role="status"><span>Stamping</span> <TagChip tag={stamp} /> <span className="dl-bar-hint">Click a deck to add this tag, click again to remove it.</span><button type="button" className="dl-clear" onClick={() => void endStamp()}>Done</button></div> : <div className={`dl-bar${picked.size ? ' on' : ''}`}>
       <Tick state={allState} label="Select every deck and folder shown" onChange={toggleAll} disabled={!shownKeys.length} />
-      {!picked.size ? <span className="dl-bar-hint">Tick decks or folders, then edit, tag, move or delete them together.</span> : <>
+      {!picked.size ? <span className="dl-bar-hint">Tick decks or folders, then tag, move or delete them together. Click a deck to open it.</span> : <>
         <strong>{what} selected</strong>
-        <button type="button" className="dl-bar-btn" disabled={busy || pickedRows.length !== 1 || pickedFolders.length > 0} title="One deck at a time" onClick={() => void edit()}>Edit</button>
         <div className="dl-anchor"><button type="button" className="dl-bar-btn dl-bar-menu" aria-haspopup="menu" aria-expanded={menu === 'tags'} disabled={busy || !taggable.length} onClick={() => setMenu(menu === 'tags' ? null : 'tags')}>Tags ▾</button>
           {menu === 'tags' && <div className="dl-pop" role="menu" aria-label={`Tag ${what}`}>
             <span className="dl-pop-head">Tag {plural(taggable.length, 'deck')}</span>
@@ -340,11 +343,11 @@ export default function DeckLibrary({ league, leagueError, loading = false, conn
 
     {layout === 'tiles' && shownRows.length > 0 && <ul className="dl-tiles">{shownRows.map((row) => {
       const on = stamp ? row.tags.includes(stamp) : picked.has(row.key);
-      return <li key={row.key} className={`${on ? 'sel' : ''}${stamp ? ' stamping' : ''}`} onClickCapture={stampClick(row)}>
+      return <li key={row.key} className={`${on ? 'sel' : ''}${stamp ? ' stamping' : ''}`} onClickCapture={stampClick(row)} onClick={(event) => openClick(event, row)}>
         <Tick state={on ? 'true' : 'false'} label={stamp ? `Stamp ${row.name}` : `Select ${row.name}`} onChange={() => toggle(row.key)} />
         <KeyCardFan row={row} />
         <div className="dl-info">
-          <div className="dl-title"><button type="button" className="dl-name" onClick={() => { setPicked(new Set([row.key])); void (row.localId ? onOpenLocal(row.localId) : row.downloaded ? onOpenDownloaded(row.downloaded) : undefined); }} disabled={!stamp && !row.localId && !row.downloaded} title={row.localId || row.downloaded ? 'Open in the deck editor' : 'Tick it and choose Edit to copy it here and open it'}>{row.name}</button>
+          <div className="dl-title"><button type="button" className="dl-name" onClick={() => void open(row)} title={openTitle(row)}>{row.name}</button>
             <span className="dl-rating" title={row.rating == null ? 'No official game yet' : `League rating: mu − 3 sigma, from ${plural(row.ratingGames, 'official game')}`}>Rating <strong>{rating(row)}</strong></span></div>
           <div className="dl-meta">
             {flat && row.folderId !== null && <span className="dl-muted"><FolderIcon />{folderName(row)}</span>}
@@ -367,9 +370,9 @@ export default function DeckLibrary({ league, leagueError, loading = false, conn
       </thead>
       <tbody>{shownRows.map((row) => {
         const on = stamp ? row.tags.includes(stamp) : picked.has(row.key);
-        return <tr key={row.key} className={`${on ? 'sel' : ''}${stamp ? ' stamping' : ''}`} onClickCapture={stampClick(row)}>
+        return <tr key={row.key} className={`${on ? 'sel' : ''}${stamp ? ' stamping' : ''}`} onClickCapture={stampClick(row)} onClick={(event) => openClick(event, row)}>
           <td className="dl-col-tick"><Tick state={on ? 'true' : 'false'} label={stamp ? `Stamp ${row.name}` : `Select ${row.name}`} onChange={() => toggle(row.key)} /></td>
-          <td className="dl-cell-name">{row.name}{connected && !row.here && <small className="dl-muted"> · League only</small>}</td>
+          <td className="dl-cell-name"><button type="button" className="dl-name" onClick={() => void open(row)} title={openTitle(row)}>{row.name}</button>{connected && !row.here && <small className="dl-muted"> · League only</small>}</td>
           {flat && <td className="dl-muted">{folderName(row)}</td>}
           <td>{formatLabel(row.format)}</td>
           <td><ManaColors colors={row.colors} /></td>

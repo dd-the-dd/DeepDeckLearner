@@ -22,9 +22,9 @@ def replaced_folder(root: Path) -> Path:
     return root / ".deepdeck" / "replaced-decks"
 
 
-def _downloads(root: Path) -> dict[str, list[Path]]:
-    """The downloaded lists of each League deck."""
-    result: dict[str, list[Path]] = {}
+def _downloads(root: Path) -> dict[tuple[str, str], list[Path]]:
+    """The downloaded lists of each League deck, by deck and format."""
+    result: dict[tuple[str, str], list[Path]] = {}
     for path in (root / ".deepdeck" / "decks").glob("*.json"):
         if path.stem.startswith("localdeck-"):
             continue
@@ -33,22 +33,25 @@ def _downloads(root: Path) -> dict[str, list[Path]]:
         except (OSError, ValueError):
             continue
         if isinstance(deck, dict) and deck.get("deckId"):
-            result.setdefault(str(deck["deckId"]), []).append(path)
+            key = (str(deck["deckId"]), str(deck.get("format")).lower())
+            result.setdefault(key, []).append(path)
     return result
 
 
 def replace_downloads(root: Path, in_use: set[str] | None = None) -> dict[str, str]:
     """Replace the lists of synchronized decks; return replaced id -> local deck id.
 
-    `in_use` lists stay: an unfinished competition still draws them."""
+    `in_use` lists stay: an unfinished competition still draws them. So does a list of another
+    format than the deck has now: its agents could not play the new one."""
     downloads = _downloads(root)
     if not downloads:
         return {}
     replaced: dict[str, str] = {}
     paths: dict[str, Path] = {}
     for summary in list_decks(root):
-        league_id = (find_deck(root, str(summary["id"])).get("sync") or {}).get("deckId")
-        for path in downloads.get(str(league_id), []):
+        deck = find_deck(root, str(summary["id"]))
+        key = (str((deck.get("sync") or {}).get("deckId")), str(deck.get("format")).lower())
+        for path in downloads.get(key, []):
             if path.stem not in (in_use or set()):
                 replaced[path.stem], paths[path.stem] = str(summary["id"]), path
     if not replaced:

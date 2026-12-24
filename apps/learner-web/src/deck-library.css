@@ -126,3 +126,13 @@ button.deck-tag { cursor: pointer; font-size: 13px; padding: 4px 11px; }
 .dl .stamping, .dl .stamping button { cursor: copy; }
 .dl-stamp-bar { flex-wrap: wrap; }
 .dl-tool[aria-pressed="true"] { border-color: var(--gold); color: var(--gold); }
+.dl-tiles > li:not(.stamping), .dl-table tbody tr:not(.stamping) { cursor: pointer; }
+.dl-tiles > li:hover .dl-name, .dl-table tbody tr:hover .dl-name { text-decoration: underline; }
+.dl-cell-name .dl-name { font-size: 14px; }
+.dl-back { margin-right: 6px; }
+.deck-reader-actions { display: flex; flex-wrap: wrap; gap: 10px; }
+.deck-reader-zones { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 20px; }
+.deck-reader-zones h3 { margin: 0 0 6px; font: 600 16px Georgia, serif; }
+.deck-reader-zones ul { list-style: none; margin: 0; padding: 0; }
+.deck-reader-zones li { display: flex; gap: 10px; border-top: 1px solid var(--line); padding: 5px 0; font-size: 14px; }
+.deck-reader-zones li strong { min-width: 1.6em; text-align: right; }
