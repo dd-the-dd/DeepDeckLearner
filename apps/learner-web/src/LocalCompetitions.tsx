@@ -16,7 +16,7 @@ import Notice from './Notice';
 import FormatPicker from './FormatPicker';
 import { formatLabel } from './deck-search';
 import EmptyState from './EmptyState';
-import { ApiError, controlLocalCompetition, retryCompetitionMatch, setCompetitionParallelMatches, createLocalCompetition, deleteLocalCompetition, loadJob, loadLocalCompetition, loadLocalCompetitions, loadStatus, planLocalCompetition, watchRoute,
+import { ApiError, controlLocalCompetition, retryCompetitionMatch, endCompetitionMatch, disqualifyCompetitionEntrant, setCompetitionParallelMatches, createLocalCompetition, deleteLocalCompetition, loadJob, loadLocalCompetition, loadLocalCompetitions, loadStatus, planLocalCompetition, watchRoute,
   type CompetitionEntrant, type CompetitionMatch, type CompetitionPlan, type CompetitionStanding, type DeckSummary, type Job, type LocalCompetition, type LocalCompetitionKind, type ProgrammaticAgent, type Range } from './api';
 
 export const COMPETITION_FORMATS: Array<{id: LocalCompetitionKind; name: string; description: string}> = [
@@ -382,8 +382,8 @@ export function EntrantDraw({entrant}: {entrant?: CompetitionEntrant}) {
   return <small className="entrant-draw">{entrant.randomAgent ? `Random agent: ${agent}` : agent}{entrant.deckName ? ` · ${entrant.randomDeck ? 'random deck: ' : ''}${entrant.deckName}` : ''}</small>;
 }
 
-function Standings({rows, people}: {rows: CompetitionStanding[]; people?: Map<string, CompetitionEntrant>}) {
-  return <div className="competition-table-scroll"><table className="competition-standings"><thead><tr><th>Rank</th><th>Entrant</th><th>W–L–D</th><th>Points</th><th>Games</th><th>Byes</th><th title="Game-win percentage">Game %</th><th title="Opponents’ match-win percentage">Opp. match %</th><th title="Opponents’ game-win percentage">Opp. game %</th></tr></thead><tbody>{rows.map(r => <tr key={r.id}><td>{r.rank}</td><th scope="row"><EntrantBadge name={r.name} persona={people?.get(r.id)?.persona}><EntrantDraw entrant={people?.get(r.id)} /></EntrantBadge></th><td>{r.wins}–{r.losses}–{r.draws}</td><td><strong>{r.points}</strong></td><td>{r.gameWins}–{r.gameLosses}</td><td>{r.byes}</td><td>{(r.gwp * 100).toFixed(1)}%</td><td>{(r.omw * 100).toFixed(1)}%</td><td>{(r.ogw * 100).toFixed(1)}%</td></tr>)}</tbody></table></div>;
+function Standings({rows, people, onDisqualify}: {rows: CompetitionStanding[]; people?: Map<string, CompetitionEntrant>; onDisqualify?: (id: string) => void}) {
+  return <div className="competition-table-scroll"><table className="competition-standings"><thead><tr><th>Rank</th><th>Entrant</th><th>W–L–D</th><th>Points</th><th>Games</th><th>Byes</th><th title="Game-win percentage">Game %</th><th title="Opponents’ match-win percentage">Opp. match %</th><th title="Opponents’ game-win percentage">Opp. game %</th></tr></thead><tbody>{rows.map(r => <tr key={r.id}><td>{r.rank}</td><th scope="row"><EntrantBadge name={r.name} persona={people?.get(r.id)?.persona}><EntrantDraw entrant={people?.get(r.id)} /></EntrantBadge>{people?.get(r.id)?.disqualified ? <span className="slot-badge disqualified">Disqualified</span> : onDisqualify && <button type="button" className="danger subtle standing-disqualify" aria-label={`Disqualify ${r.name}`} title="Give every match they have left to the opponent" onClick={() => onDisqualify(r.id)}>Disqualify</button>}</th><td>{r.wins}–{r.losses}–{r.draws}</td><td><strong>{r.points}</strong></td><td>{r.gameWins}–{r.gameLosses}</td><td>{r.byes}</td><td>{(r.gwp * 100).toFixed(1)}%</td><td>{(r.omw * 100).toFixed(1)}%</td><td>{(r.ogw * 100).toFixed(1)}%</td></tr>)}</tbody></table></div>;
 }
 
 
@@ -500,7 +500,7 @@ export function RoundRobinMatrix({competition, onReplays}: {competition: LocalCo
         <tbody>{competition.entrants.map(row => <tr key={row.id}><th scope="row"><EntrantBadge name={`#${row.seed} ${row.name}`} persona={row.persona} size={22} /></th>{competition.entrants.map(column => <td key={column.id}>
           {row.id === column.id ? <span aria-label="Same entrant">—</span> : (pairs.get(JSON.stringify([row.id, column.id])) ?? []).map(match => {
             const seat = match.players.indexOf(row.id);
-            const result = match.status !== 'done' ? match.status === 'playing' ? 'Live' : match.status === 'error' ? 'Needs attention' : 'Not played'
+            const result = match.status !== 'done' ? match.status === 'playing' ? `Live${match.liveScore ? ` ${match.liveScore.wins[seat]}–${match.liveScore.wins[1 - seat]}` : ''}` : match.status === 'error' ? 'Needs attention' : 'Not played'
               : match.winner === row.id ? 'Win' : match.winner ? 'Loss' : 'Draw';
             const score = match.status === 'done' && match.score ? `${match.score[seat]}–${match.score[1 - seat]}` : null;
             const text = `${result}${score ? ` ${score}` : ''}`;
@@ -531,7 +531,12 @@ export default function CompetitionHistory({initialId, onCreate, onWatch, onRepl
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState('');
   const [needsForce, setNeedsForce] = useState(false);
-  useEffect(() => { setConfirmDelete(false); setDeleteError(''); setNeedsForce(false); }, [selectedId]);
+  /** The match being ended (with the chosen outcome), or the entrant being disqualified. */
+  const [decision, setDecision] = useState<{match: string; winner?: string | null} | {entrant: string} | null>(null);
+  const [deciding, setDeciding] = useState(false);
+  const [decisionError, setDecisionError] = useState('');
+  const openDecision = (value: typeof decision) => { setDecision(value); setDecisionError(''); };
+  useEffect(() => { setConfirmDelete(false); setDeleteError(''); setNeedsForce(false); setDecision(null); setDecisionError(''); }, [selectedId]);
   const requestEpoch = useRef(0);
   const viewEpoch = useRef(0);
   const controlPending = useRef(false);
@@ -564,6 +569,26 @@ export default function CompetitionHistory({initialId, onCreate, onWatch, onRepl
     }
     catch (reason) {
       if (view === viewEpoch.current) setActionError(reason instanceof Error ? reason.message : 'Could not retry the match.');
+    }
+  }
+  async function decide() {
+    if (!selected || !decision || controlPending.current) return;
+    if ('match' in decision && decision.winner === undefined) { setDecisionError('Choose how this match ends.'); return; }
+    controlPending.current = true;
+    requestEpoch.current += 1;
+    const view = viewEpoch.current;
+    setDeciding(true); setDecisionError('');
+    try {
+      const updated = 'match' in decision ? await endCompetitionMatch(selected.id, decision.match, decision.winner ?? null) : await disqualifyCompetitionEntrant(selected.id, decision.entrant);
+      if (view === viewEpoch.current) { setSelected(updated); setDecision(null); }
+    }
+    catch (reason) {
+      if (view === viewEpoch.current) setDecisionError(reason instanceof Error ? reason.message : 'The change is not confirmed. Check the competition before retrying.');
+    }
+    finally {
+      requestEpoch.current += 1;
+      controlPending.current = false;
+      if (mounted.current) setDeciding(false);
     }
   }
   async function changeParallel(value: number) {
@@ -636,17 +661,28 @@ export default function CompetitionHistory({initialId, onCreate, onWatch, onRepl
     : state === 'clinched' ? <span className="slot-badge qualified" title="Sure to make the playoffs; the seed can still change">Qualified</span>
     : state === 'projected' ? <span className="slot-badge projected" title="Estimated from the current results: subject to change">Seed estimated</span> : null;
   const playoffSeed = (p: string) => selected?.playoffSeeds?.includes(p) ? selected.playoffSeeds.indexOf(p) + 1 : people.get(p)?.seed ?? Infinity;
+  const isOpen = !!selected && !['completed', 'deleting'].includes(selected.status);
+  const canDisqualify = isOpen && selected.format !== 'commander' && selected.entrants.filter(p => !p.disqualified).length > 1;
+  /** Under a match: how should it end? Nothing changes before the confirmation. */
+  const endPanel = (m: CompetitionMatch) => decision && 'match' in decision && decision.match === m.id ? <ConfirmPanel className="end-match-panel" title="End this match now?" confirmLabel="End match" busyLabel="Ending…" busy={deciding} error={decisionError || undefined} onConfirm={() => void decide()} onCancel={() => openDecision(null)}>
+      <p>{m.status === 'playing' ? 'The running game stops; what was played stays in Replays. ' : ''}The competition goes on.</p>
+      {m.players.filter((p): p is string => !!p).map(p => <label key={p}><input type="radio" name={`end-${m.id}`} checked={decision.winner === p} onChange={() => setDecision({match: m.id, winner: p})} /> {people.get(p)?.name} wins</label>)}
+      {!['winners', 'losers', 'final'].includes(m.stage) && <label><input type="radio" name={`end-${m.id}`} checked={decision.winner === null} onChange={() => setDecision({match: m.id, winner: null})} /> No result: no points for anybody</label>}
+    </ConfirmPanel> : null;
   const matchCard = (m: CompetitionMatch, pairing?: string) => selected ? <article key={m.id} className={`competition-match ${m.status}${m.projected ? ' projected' : ''}`}>
-          <header><small>{m.group ? `${selected.groupStandings?.find(g => g.id === m.group)?.name ?? m.group} · ` : ''}{pairing ? `${m.projected && !selected.matches.some(r => r.id === m.id) ? 'Projected · ' : ''}${pairing}` : m.projected && !selected.matches.some(r => r.id === m.id) ? 'Projected' : m.id}{m.rematch ? ' · repeat opponent' : ''}</small><span className="match-header-end">{m.status==='dispatching'?'Preparing table…':m.status}
+          <header><small>{m.group ? `${selected.groupStandings?.find(g => g.id === m.group)?.name ?? m.group} · ` : ''}{pairing ? `${m.projected && !selected.matches.some(r => r.id === m.id) ? 'Projected · ' : ''}${pairing}` : m.projected && !selected.matches.some(r => r.id === m.id) ? 'Projected' : m.id}{m.rematch ? ' · repeat opponent' : ''}</small><span className="match-header-end">{m.status==='dispatching'?'Preparing table…':m.cancelled?'no result':m.forfeit?'forfeit':m.status==='playing'&&m.liveScore?.gameNumber?`playing · game ${m.liveScore.gameNumber}`:m.status}
             {m.status === 'playing' && m.jobId && (() => {const human = m.players.some(p=>p && people.get(p)?.kind==='human'); return <button type="button" className="match-icon live" aria-label={human ? 'Play match' : 'Watch live'} title={human ? 'Play match' : 'Watch live'} onClick={() => void watch(m.jobId!)}>●</button>;})()}
             {m.replayId && <button type="button" className="match-icon replay" aria-label="Watch replay" title="Watch replay" onClick={() => onReplays(m.replayId!)}><svg viewBox="0 0 10 10" aria-hidden="true" focusable="false"><path d="M2.5 1.5 L8.5 5 L2.5 8.5 Z" /></svg>Replay</button>}</span></header>
           {m.status==='dispatching' && <p role="status">Preparing decks and Oracle rules. The first launch can take longer; this match is already queued.</p>}
           {m.seriesWins && <small>Series match wins · first to {selected.parameters.playoffWins}</small>}
-          {(m.players.length ? m.players : [null, null]).map((p, i) => <div key={i} data-slot={i} className={p && p === m.winner ? 'match-winner' : ''}><span>{p ? <><small>#{['winners', 'losers', 'final'].includes(m.stage) && selected.playoffSeeds?.includes(p) ? selected.playoffSeeds.indexOf(p) + 1 : people.get(p)?.seed}</small> <EntrantBadge name={people.get(p)?.name ?? ''} persona={people.get(p)?.persona} size={22} />{m.projected && slotBadge(m.slotStates?.[i])}{m.deckNames?.[i] && !people.get(p)?.name?.includes(m.deckNames[i]) && <small className="match-deck-name">{m.deckNames[i]}</small>}</> : m.status === 'pending' || m.status === 'skipped' ? 'To be determined' : 'Bye'}</span><strong>{m.seriesWins?.[i] ?? m.score?.[i] ?? (p && p === m.winner ? '✓' : '–')}</strong></div>)}
+          {m.seriesWins && m.liveScore && <small>Match being played: {m.liveScore.wins.join('–')}</small>}
+          {(m.players.length ? m.players : [null, null]).map((p, i) => <div key={i} data-slot={i} className={p && p === m.winner ? 'match-winner' : ''}><span>{p ? <><small>#{['winners', 'losers', 'final'].includes(m.stage) && selected.playoffSeeds?.includes(p) ? selected.playoffSeeds.indexOf(p) + 1 : people.get(p)?.seed}</small> <EntrantBadge name={people.get(p)?.name ?? ''} persona={people.get(p)?.persona} size={22} />{m.projected && slotBadge(m.slotStates?.[i])}{m.deckNames?.[i] && !people.get(p)?.name?.includes(m.deckNames[i]) && <small className="match-deck-name">{m.deckNames[i]}</small>}</> : m.status === 'pending' || m.status === 'skipped' ? 'To be determined' : 'Bye'}</span><strong>{m.seriesWins?.[i] ?? m.liveScore?.wins[i] ?? m.score?.[i] ?? (p && p === m.winner ? '✓' : '–')}</strong></div>)}
           {m.projected && m.slotStates?.some(state => state === 'projected' || state === 'clinched') && <small className="projection-note">Projection · subject to change</small>}
           {!!m.seriesGames?.length && <details><summary>Series matches & replays</summary><div className="match-log-popover">{m.seriesGames.map((game, i) => <p key={i}>Match {i + 1}: {people.get(game.winner)?.name}{game.score ? ` · ${game.score.join('–')}` : ''}{game.replayId && <button type="button" onClick={() => onReplays(game.replayId!)}>Replay match {i + 1}</button>}</p>)}</div></details>}
           {!!m.attempts?.some(attempt=>attempt.error && attempt.replayId) && <details><summary>Interrupted attempts & recordings</summary><div className="match-log-popover">{m.attempts.map((attempt,index)=>attempt.error && attempt.replayId ? <p key={index}>Attempt {index+1}: {attempt.error} <button type="button" onClick={()=>onReplays(attempt.replayId!)}>Replay interrupted attempt {index+1}</button></p> : null)}</div></details>}
           {m.status === 'error' && <button type="button" className="secondary" title="Forget this match's failed attempts and queue it again; their recordings stay in Replays" onClick={() => void retryMatch(m.id)}>Retry match</button>}
+          {isOpen && !m.projected && ['ready', 'playing', 'error'].includes(m.status) && !(decision && 'match' in decision && decision.match === m.id) && <button type="button" className="danger subtle match-end" onClick={() => openDecision({match: m.id})}>End match…</button>}
+          {endPanel(m)}
           {m.status === 'skipped' && <small>Not needed: the undefeated finalist won.</small>}
         </article> : null;
   return <div className="competition-history">
@@ -685,7 +721,11 @@ export default function CompetitionHistory({initialId, onCreate, onWatch, onRepl
         {selected.type.includes('round_robin') && <RoundRobinMatrix competition={selected} onReplays={onReplays} />}
         {selected.groupStandings?.map(group => <section className="setup-card" key={group.id}><h3>{group.name} standings</h3><Standings rows={group.standings} people={people} /></section>)}
         {['round_robin_cut', 'swiss_cut', 'groups_cut', 'random_season_cut'].includes(selected.type) && !!selected.qualifyingStandings?.length && <section className="setup-card"><h3>Qualification standings · playoff seeds</h3><Standings rows={selected.qualifyingStandings} people={people} /></section>}
-        <section className="setup-card"><h3>{selected.type.includes('round_robin') || selected.type.startsWith('swiss') ? 'Standings' : 'Entrant statistics'}</h3><Standings rows={selected.standings ?? []} people={people} /><details><summary>How are standings calculated?</summary><p>Match win: 3 points; draw: 1; loss: 0. Byes award 3 points and count as 2–0 for percentage tiebreakers, but are not played matches. Ties: opponents’ match percentage, game percentage, opponents’ game percentage, then initial seed. Percentages use a 33% floor. Unknown game scores are not invented.</p><p>Recreational Swiss pairing minimizes repeat opponents first, then score differences. This is not an EventLink-certified pairing system. Elimination champions are determined by the bracket, not by accumulated points.</p></details></section>
+        <section className="setup-card"><h3>{selected.type.includes('round_robin') || selected.type.startsWith('swiss') ? 'Standings' : 'Entrant statistics'}</h3>
+        {decision && 'entrant' in decision && <ConfirmPanel title={`Disqualify “${people.get(decision.entrant)?.name}”?`} confirmLabel="Disqualify" busyLabel="Disqualifying…" busy={deciding} error={decisionError || undefined} onConfirm={() => void decide()} onCancel={() => openDecision(null)}>
+          <p>This cannot be undone. Their running match stops, and every match they have left goes to the opponent. Results already played stay. They rank last and cannot reach the playoffs.</p>
+        </ConfirmPanel>}
+        <Standings rows={selected.standings ?? []} people={people} onDisqualify={canDisqualify ? id => { openDecision({entrant: id}); } : undefined} /><details><summary>How are standings calculated?</summary><p>Match win: 3 points; draw: 1; loss: 0. Byes award 3 points and count as 2–0 for percentage tiebreakers, but are not played matches. Ties: opponents’ match percentage, game percentage, opponents’ game percentage, then initial seed. Percentages use a 33% floor. Unknown game scores are not invented.</p><p>Recreational Swiss pairing minimizes repeat opponents first, then score differences. This is not an EventLink-certified pairing system. Elimination champions are determined by the bracket, not by accumulated points.</p></details></section>
         {stages.map(stage => {const matches = stageMatches(stage); const rounds = [...new Set(matches.map(m => m.round))]; const bracket = ['winners', 'losers', 'final'].includes(stage);
           const title = (round: number, last = false) => stage === 'final' && round === 2 ? 'Final reset · if needed' : last && stage === 'winners' && selected.type !== 'double' ? 'Final' : `Round ${round}`;
           return <section className="setup-card competition-stage" key={stage}><h3>{stageLabel[stage] ?? stage}{!selected.matches.some(m => m.stage === stage) && ' · projection'}</h3>

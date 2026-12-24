@@ -235,6 +235,12 @@
 .competition-match.projected { border-style:dashed; }
 .slot-badge { display:inline-block; margin-left:6px; padding:1px 6px; border-radius:999px; font-size:10px; font-weight:600; line-height:1.4; letter-spacing:.02em; vertical-align:1px; white-space:nowrap; }
 .slot-badge.qualified { background:#2f7d4f; color:#fff; }
+.slot-badge.disqualified { border:1px solid var(--dd-muted); color:var(--dd-muted); }
+.competition-standings button.standing-disqualify, .competition-match button.match-end { margin-left:8px; min-height:0 !important; padding:3px 8px !important; font-size:11px; font-weight:500; }
+.competition-match button.match-end { margin:8px 0 0; }
+.confirm-panel.end-match-panel label { display:grid; grid-template-columns:16px 1fr; gap:8px; align-items:center; margin:6px 0; font-size:12px; }
+.confirm-panel.end-match-panel input[type=radio] { appearance:auto; width:16px; min-width:0; height:16px; min-height:0; margin:0; padding:0; box-shadow:none; }
+.confirm-panel.end-match-panel p { font-size:12px; }
 .slot-badge.projected { border:1px dashed var(--dd-muted); color:var(--dd-muted); font-weight:500; }
 .projection-note { color:var(--dd-muted); font-style:italic; }
 .competition-match { position:relative; padding:10px 12px; border:1px solid var(--dd-line); border-radius:6px; background:var(--dd-card); }
