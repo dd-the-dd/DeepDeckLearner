@@ -11,7 +11,7 @@ vi.mock('./api', async (importOriginal) => {
   return {
     ...original,
     signInLeague: vi.fn(), signOutLeague: vi.fn(), loadDeckWorkspaces: vi.fn(), loadDeckWorkspace: vi.fn(),
-    loadServerDeckWorkspaces: vi.fn(), loadDeckLibrary: vi.fn(), importServerDeckWorkspace: vi.fn(), saveDeckWorkspace: vi.fn(), syncDeckWorkspace: vi.fn(),
+    loadServerDeckWorkspaces: vi.fn(), loadDeckLibrary: vi.fn(), importServerDeckWorkspace: vi.fn(), loadDeckSiteCopy: vi.fn(), saveDeckWorkspace: vi.fn(), syncDeckWorkspace: vi.fn(),
   };
 });
 
@@ -31,6 +31,7 @@ beforeEach(() => {
   vi.mocked(api.loadDeckLibrary).mockResolvedValue({ folders: [], decks: [{ id: 'league-1', name: 'My Tempo', format: 'legacy', tags: [], localDeckId: deck.id, localChanged: true }] });
   vi.mocked(api.saveDeckWorkspace).mockImplementation(async (_, payload) => ({ ...structuredClone(deck), ...payload } as DeckWorkspace));
   vi.mocked(api.syncDeckWorkspace).mockResolvedValue(structuredClone(deck));
+  vi.mocked(api.loadDeckSiteCopy).mockResolvedValue(structuredClone(deck));
 });
 afterEach(cleanup);
 
@@ -122,6 +123,30 @@ describe('Deck synchronization', () => {
     expect(api.syncDeckWorkspace).toHaveBeenCalledTimes(1);
     fireEvent.click(screen.getByRole('button', { name: 'Use this local version' }));
     await waitFor(() => expect(api.syncDeckWorkspace).toHaveBeenLastCalledWith(deck.id, 'sync', true,1));
+  });
+
+  test('a conflict shows what differs and can be combined line by line', async () => {
+    vi.mocked(api.syncDeckWorkspace).mockRejectedValueOnce(new api.ApiError('The site draft changed.', 409));
+    vi.mocked(api.loadDeckSiteCopy).mockResolvedValue({ name: 'Site Tempo', description: deck.description, format: 'legacy', cards: [{ ...deck.cards[0], quantity: 56 }, { name: 'Brainstorm', quantity: 4, section: 'main', tags: ['draw'] }] });
+    vi.mocked(api.saveDeckWorkspace).mockImplementation(async (_, payload) => ({ ...structuredClone(deck), ...payload, version: 2 }) as DeckWorkspace);
+    await openEditor();
+    fireEvent.click(screen.getByRole('button', { name: 'Publish for League' }));
+    fireEvent.click(await screen.findByRole('radio', { name: 'Brainstorm (Main deck): keep the site, 4×' }));
+    expect(screen.getByRole('radio', { name: 'Deck name: keep this computer, My Tempo' })).toBeChecked();
+    fireEvent.click(screen.getByRole('radio', { name: 'Island (Main deck): keep the site, 56×' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Combine my choices' }));
+    await waitFor(() => expect(api.saveDeckWorkspace).toHaveBeenCalledWith(deck.id, expect.objectContaining({ name: 'My Tempo', expectedVersion: 1, cards: [{ ...deck.cards[0], quantity: 56 }, { name: 'Brainstorm', quantity: 4, section: 'main', tags: ['draw'] }] })));
+    await waitFor(() => expect(api.syncDeckWorkspace).toHaveBeenLastCalledWith(deck.id, 'publish', true, 2));
+  });
+
+  test('a conflict can still be settled when the site copy cannot be read', async () => {
+    vi.mocked(api.syncDeckWorkspace).mockRejectedValueOnce(new api.ApiError('The site draft changed.', 409));
+    vi.mocked(api.loadDeckSiteCopy).mockRejectedValue(new Error('offline'));
+    await openEditor();
+    fireEvent.click(screen.getByRole('button', { name: 'Save to site' }));
+    expect(await screen.findByText(/could not be compared: offline/)).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Use site version' })).toBeEnabled();
+    expect(screen.queryByRole('button', { name: 'Combine my choices' })).toBeNull();
   });
 
   test('returning to the library saves edited deck details first', async () => {
@@ -263,7 +288,7 @@ describe('Deck synchronization', () => {
     fireEvent.click(screen.getByRole('button',{name:'+ Add combo note'}));
     fireEvent.change(screen.getByLabelText('Study cards · one copy per line'),{target:{value:'Island'}});
     fireEvent.click(screen.getByRole('button',{name:'Apply study note to draft'}));
-    fireEvent.click(screen.getByRole('button',{name:'＋'}));
+    fireEvent.click(screen.getByRole('button',{name:'Add one Island'}));
     await waitFor(()=>expect(api.saveDeckWorkspace).toHaveBeenCalledOnce());
     expect(vi.mocked(api.saveDeckWorkspace).mock.calls[0][1]).not.toHaveProperty('combos');
     await screen.findByText('Card updated.');

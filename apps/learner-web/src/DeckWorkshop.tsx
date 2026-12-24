@@ -8,9 +8,13 @@ import DeckStudies, {type StudyDraft} from './DeckStudies';
 import { DeckPlaybookPanel } from './DeckPlaybookStatus';
 import DeckKeyCards from './DeckKeyCards';
 import DeckLibrary from './DeckLibrary';
+import DeckCards, { DeckCardPreview, DeckCurve } from './DeckCards';
+import DeckConflict from './DeckConflict';
+import { copies, deckListText, DECK_SECTIONS, isGamePiece } from './deck-page';
+import './deck-page.css';
 import DeckSyncAll from './DeckSyncAll';
 import {mergeStudyNotes} from './deck-studies';
-import { DeckArtwork, ManaColors, ManaCost } from './DeckVisuals';
+import { DeckArtwork, ManaColors } from './DeckVisuals';
 import Notice from './Notice';
 import { formatLabel } from './deck-search';
 import EmptyState from './EmptyState';
@@ -29,6 +33,7 @@ import {
   saveDeckWorkspace,
   syncDeckWorkspace,
   searchDeckPage,
+  type DeckSiteCopy,
   type DeckSummary,
   type DeckWorkspace,
   type DeckWorkspaceCard,
@@ -41,13 +46,6 @@ import {
 type Format = 'legacy' | 'commander';
 type Section = DeckWorkspaceCard['section'];
 
-const SECTIONS: Array<{ id: Section; label: string }> = [
-  { id: 'main', label: 'Main deck' },
-  { id: 'sideboard', label: 'Sideboard' },
-  { id: 'considering', label: 'Considering' },
-  { id: 'commander', label: 'Commander' },
-  { id: 'companion', label: 'Companion' },
-];
 const cardTags = (text: string) => [...new Set(text.split(',').map(t=>t.trim()).filter(Boolean))];
 
 function colors(deck: DeckSummary) {
@@ -118,7 +116,7 @@ function DeckEditor({
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
   const [conflict, setConflict] = useState<'sync' | 'publish' | 'pull' | null>(null);
-  const visible = deck.cards.map((card, index) => ({ card, index })).filter(({ card }) => card.section === section);
+  const [preview, setPreview] = useState('');
   const total = useMemo(() => deck.cards.filter((card) => card.section !== 'considering' && !card.isGamePiece && !card.isToken).reduce((sum, card) => sum + card.quantity, 0), [deck.cards]);
 
   useEffect(() => {
@@ -199,7 +197,7 @@ function DeckEditor({
     } finally {setSaving(false);}
   }
 
-  async function synchronize(action: 'sync' | 'publish' | 'pull', replace = false) {
+  async function synchronize(action: 'sync' | 'publish' | 'pull', replace = false, combined: Partial<DeckSiteCopy> = {}) {
     if(studyEditorOpen) {setError('Apply or cancel the open study note before synchronizing.');return;}
     if (tagDraft) {setError('Finish saving the card tags before synchronizing.');return;}
     if (localConflict) {setError('Resolve the local version conflict before synchronizing.');return;}
@@ -209,9 +207,9 @@ function DeckEditor({
     try {
       // Save text fields first as card edits already persist automatically.
       // A pull must not overwrite unsent form edits without conflict protection.
-      if (detailsDirty || studyDirty) {
+      if (detailsDirty || studyDirty || Object.keys(combined).length) {
         savingDetails = true;
-        const saved = await saveDeckWorkspace(deck.id, { name: deck.name, description: deck.description, ...labelPayload, ...(studyDirty?studyPayload:{}), expectedVersion: deck.version });
+        const saved = await saveDeckWorkspace(deck.id, { name: deck.name, description: deck.description, ...labelPayload, ...(studyDirty?studyPayload:{}), ...combined, expectedVersion: deck.version });
         accept(saved);
         expectedVersion = saved.version;
         savingDetails = false;
@@ -251,48 +249,57 @@ function DeckEditor({
     await persist({ cards: deck.cards.filter((_, cardIndex) => cardIndex !== index) }, `${name} removed.`);
   }
 
-  return <div className="deck-editor-shell">
-    <header className="deck-editor-header">
-      <button className="text-action" type="button" disabled={saving} onClick={() => void leaveEditor()}>← Library</button>
-      <div><span className="section-kicker">Local deck · {formatLabel(deck.format)}</span><h2>{deck.name}</h2><p>{total} playable cards · revision {deck.version}</p></div>
-      <div className="deck-editor-actions"><button className="secondary-action" type="button" onClick={openAssistant}>✦ Ask the deck assistant</button><AsyncActionButton className="primary-action" loading={saving} disabled={Boolean(localConflict) || studyEditorOpen} loadingLabel="Saving…" onClick={() => void saveDetails()}>Save deck</AsyncActionButton></div>
-    </header>
+  const main = deck.cards.filter((card) => !['considering', 'sideboard'].includes(card.section) && !isGamePiece(card));
+  const side = deck.cards.filter((card) => card.section === 'sideboard' && !isGamePiece(card));
+  const shown = deck.cards.find((card) => card.name === preview) ?? deck.cards[0];
+  const sync = deck.syncStatus;
+  async function copyList() {
+    try { await navigator.clipboard.writeText(deckListText(deck.cards)); setError(''); setMessage('Deck list copied.'); }
+    catch { setError('The deck list could not be copied. Allow clipboard access and try again.'); }
+  }
 
-    <DeckLegalityNotice legality={deck.legality} />
-    {onCreateAgent && <section className="deck-agent-handoff" aria-label="Create a deck specialist"><div><strong>Give this deck its own agent</strong><p>Prepare a private Python agent with this saved deck attached. Choose its strategy next; nothing is created, published or launched yet.</p>{unsaved && <small>Save your deck and finish open notes or card tags before continuing.</small>}{!total && <small>Add playable cards before preparing an agent.</small>}</div><button type="button" disabled={saving || unsaved || Boolean(localConflict) || !total} onClick={()=>onCreateAgent(savedText.current)}>Create an agent for this deck →</button></section>}
-
-    {localConflict && <section className="sync-conflict local-deck-conflict" role="alert"><strong>This local deck has a newer version</strong><p>Your draft is preserved. The copilot or another window saved revision {localConflict.version}. Load it, or explicitly reapply only your edited details and card tags. Unsaved card actions must be repeated after loading the latest deck.</p><div><button type="button" disabled={saving} onClick={()=>{accept(localConflict);setError('');setMessage('Latest local deck loaded. The unsaved draft was discarded.');}}>Load latest deck</button><button type="button" disabled={saving || !unsaved} onClick={()=>void keepDraftDetails()}>Keep my edited details</button></div>{tagDraft && <p>Unsaved tags for {tagDraft.name}: <code>{tagDraft.text}</code></p>}</section>}
-    <section className="deck-sync-bar" aria-label="Deck synchronization">
-      <div><span className={`sync-indicator ${deck.syncStatus?.linked ? 'linked' : ''}`} /><div><strong>{deck.syncStatus?.needsPublishing === false ? 'Published on the League' : deck.syncStatus?.linked ? deck.syncStatus.needsUpload ? 'Local changes to sync' : 'Site draft saved · not published' : 'Private local draft'}</strong><small>{deck.syncStatus?.syncedAt ? `Last synced ${new Date(deck.syncStatus.syncedAt).toLocaleString()}` : 'Keep your list here, or connect it to your League account.'}</small></div></div>
-      {account?.valid ? <div className="sync-buttons"><AsyncActionButton loading={saving} loadingLabel="Syncing…" onClick={() => void synchronize('sync')}>Save to site</AsyncActionButton><AsyncActionButton className="primary-action" loading={saving} loadingLabel="Publishing…" onClick={() => void synchronize('publish')}>Publish for League</AsyncActionButton>{deck.syncStatus?.linked && <button type="button" disabled={saving} onClick={() => void synchronize('pull')}>Download site changes</button>}</div> : <button className="secondary-action" type="button" onClick={openSettings}>Connect to sync</button>}
+  return <div className="deck-page">
+    <nav className="deck-page-breadcrumb" aria-label="Breadcrumb"><button className="text-action" type="button" disabled={saving} onClick={() => void leaveEditor()}>← Library</button><span>{formatLabel(deck.format)} / {deck.name} · {total} playable cards · revision {deck.version}</span></nav>
+    <section className="deck-page-header" aria-label="Deck settings">
+      <fieldset className="deck-page-identity" disabled={saving}>
+        <input aria-label="Deck name" className="deck-page-title" value={deck.name} placeholder="Untitled deck" onChange={(event) => setDeck({ ...deck, name: event.target.value })} />
+        <FormatPicker ariaLabel="Deck format" value={deck.format} onChange={(format) => { if (format !== deck.format) void persist({ format }, `Format changed to ${formatLabel(format)}.`); }} />
+        <textarea aria-label="Game plan" rows={2} value={deck.description} onChange={(event) => setDeck({ ...deck, description: event.target.value })} placeholder="What should this deck accomplish? The assistant uses this plan when teaching an agent." />
+      </fieldset>
+      <div className="deck-page-save"><span>{saving ? 'Saving…' : unsaved ? 'Unsaved changes' : 'Saved on this computer'}</span><AsyncActionButton className="primary-action" loading={saving} disabled={Boolean(localConflict) || studyEditorOpen} loadingLabel="Saving…" onClick={() => void saveDetails()}>Save deck</AsyncActionButton></div>
+      <dl className="deck-page-summary"><div><dt>Main</dt><dd>{copies(main)}</dd></div><div><dt>Sideboard</dt><dd>{copies(side)}</dd></div><div><dt>League</dt><dd>{sync?.needsPublishing === false ? 'Published' : sync?.linked ? 'Draft' : 'Not sent'}</dd></div></dl>
+      <div className="deck-page-tools" aria-label="Deck tools">
+        <button type="button" onClick={openAssistant}>✦ Ask the deck assistant</button>
+        <button type="button" disabled={!total} onClick={() => void copyList()}>Copy list</button>
+        {onCreateAgent && <button type="button" title="Prepare a private Python agent with this saved deck attached. Nothing is published or launched yet." disabled={saving || unsaved || Boolean(localConflict) || !total} onClick={() => onCreateAgent(savedText.current)}>Create an agent for this deck →</button>}
+      </div>
+      {onCreateAgent && (unsaved || !total) && <small className="deck-page-hint">{total ? 'Save your deck and finish open notes or card tags before creating its agent.' : 'Add playable cards before preparing an agent.'}</small>}
     </section>
-    {conflict && <section className="sync-conflict" role="alert"><strong>Choose which version to keep</strong><p>{error} A backup is kept before replacing either draft.</p><div><button type="button" disabled={saving} onClick={() => void synchronize('pull', true)}>Use site version</button><button type="button" disabled={saving} onClick={() => void synchronize(conflict === 'publish' ? 'publish' : 'sync', true)}>Use this local version</button><button type="button" onClick={() => { setConflict(null); setError(''); }}>Cancel</button></div></section>}
 
-    <div className="deck-editor-layout">
-      <aside className="deck-editor-meta feature-card">
-        <fieldset disabled={saving} style={{border:0,padding:0,margin:0,minWidth:0,display:'grid',gap:16}}>
-        <label>Deck name<input value={deck.name} onChange={(event) => setDeck({ ...deck, name: event.target.value })} /></label>
-        <label>Format<FormatPicker ariaLabel="Deck format" value={deck.format} onChange={(format) => { if (format !== deck.format) void persist({ format }, `Format changed to ${formatLabel(format)}.`); }} /></label>
-        <label>Game plan<textarea rows={6} value={deck.description} onChange={(event) => setDeck({ ...deck, description: event.target.value })} placeholder="What should this deck accomplish? The assistant uses this intent when teaching an agent." /></label>
-        {supportsEntityLabels(initial) ? <EntityLabels tags={entityTags} collections={entityCollections} onChange={(field, value) => field === 'tags' ? setEntityTags(value) : setEntityCollections(value)} /> : <p>Restart the app after your active games finish to enable tags and collections.</p>}
-        </fieldset><div className="deck-health"><span><i className={total > 0 ? 'ready' : ''} />{total > 0 ? 'Ready for experiments' : 'Add cards to play'}</span><small>Deck size, copy limits and the banned list are checked on every save.</small></div>
-        <DeckPlaybookPanel deckId={deck.id} format={deck.format} />
+    <section className="deck-sync-bar" aria-label="Deck synchronization">
+      <div><span className={`sync-indicator ${sync?.linked ? 'linked' : ''}`} /><div><strong>{sync?.needsPublishing === false ? 'Published on the League' : sync?.linked ? sync.needsUpload ? 'Local changes to sync' : 'Site draft saved · not published' : 'Private local draft'}</strong><small>{sync?.syncedAt ? `Last synced ${new Date(sync.syncedAt).toLocaleString()}` : 'Keep your list here, or connect it to your League account.'}</small></div></div>
+      {account?.valid ? <div className="sync-buttons"><AsyncActionButton loading={saving} loadingLabel="Syncing…" onClick={() => void synchronize('sync')}>Save to site</AsyncActionButton><AsyncActionButton className="primary-action" loading={saving} loadingLabel="Publishing…" onClick={() => void synchronize('publish')}>Publish for League</AsyncActionButton>{sync?.linked && <button type="button" disabled={saving} onClick={() => void synchronize('pull')}>Download site changes</button>}</div> : <button className="secondary-action" type="button" onClick={openSettings}>Connect to sync</button>}
+    </section>
+    {conflict && <DeckConflict deck={deck} reason={error} busy={saving} onUseSite={() => void synchronize('pull', true)} onUseLocal={() => void synchronize(conflict === 'publish' ? 'publish' : 'sync', true)} onCombine={(changes) => void synchronize(conflict === 'publish' ? 'publish' : 'sync', true, changes)} onCancel={() => { setConflict(null); setError(''); }} />}
+    {localConflict && <section className="sync-conflict local-deck-conflict" role="alert"><strong>This local deck has a newer version</strong><p>Your draft is preserved. The copilot or another window saved revision {localConflict.version}. Load it, or explicitly reapply only your edited details and card tags. Unsaved card actions must be repeated after loading the latest deck.</p><div><button type="button" disabled={saving} onClick={()=>{accept(localConflict);setError('');setMessage('Latest local deck loaded. The unsaved draft was discarded.');}}>Load latest deck</button><button type="button" disabled={saving || !unsaved} onClick={()=>void keepDraftDetails()}>Keep my edited details</button></div>{tagDraft && <p>Unsaved tags for {tagDraft.name}: <code>{tagDraft.text}</code></p>}</section>}
+    <DeckLegalityNotice legality={deck.legality} />
+    <fieldset className="deck-page-labels" disabled={saving}>{supportsEntityLabels(initial) ? <EntityLabels tags={entityTags} collections={entityCollections} onChange={(field, value) => field === 'tags' ? setEntityTags(value) : setEntityCollections(value)} /> : <p>Restart the app after your active games finish to enable tags and collections.</p>}</fieldset>
+
+    <section className="deck-page-add feature-card" aria-label="Add cards">
+      <form className="deck-card-search" onSubmit={(event) => { event.preventDefault(); void addCard(query); }}><span>＋</span><input aria-label="Card to add" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Add a card…" disabled={saving} /><select aria-label="Add to zone" value={section} onChange={(event) => setSection(event.target.value as Section)}>{DECK_SECTIONS.filter((item) => deck.format === 'commander' || item.id !== 'commander').map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}</select><button type="submit" disabled={!query.trim() || saving}>Add</button>{suggestions.length > 0 && <div className="card-suggestions">{suggestions.slice(0, 8).map((name) => <button type="button" onClick={() => void addCard(name)} key={name}>{name}</button>)}</div>}</form>
+      <CardResearch key={deck.id} deckId={deck.id} format={deck.format} zone={DECK_SECTIONS.find((item) => item.id === section)?.label || section} disabled={saving} onAdd={(name) => addCard(name, true)} />
+    </section>
+    <div className="deck-page-layout">
+      <div className="deck-page-side">
+        <DeckCardPreview card={shown} />
+        <DeckCurve cards={deck.cards} />
         <DeckKeyCards cards={deck.cards} value={deck.keyCards ?? []} disabled={saving} onChange={(keyCards) => void persist({ keyCards }, 'Key cards saved.')} />
-      </aside>
-
-      <section className="deck-card-editor feature-card">
-        <nav className="deck-zone-tabs">{SECTIONS.filter((item) => deck.format === 'commander' || item.id !== 'commander').map((item) => { const count = deck.cards.filter((card) => card.section === item.id && !card.isGamePiece && !card.isToken).reduce((sum, card) => sum + card.quantity, 0); return <button type="button" className={section === item.id ? 'active' : ''} onClick={() => setSection(item.id)} key={item.id}>{item.label}<span>{count}</span></button>; })}</nav>
-        {visible.some(({ card }) => card.isGamePiece || card.isToken) && <Notice>Tokens and markers stay available as game pieces. They do not count toward the deck or sideboard size.</Notice>}
-        <form className="deck-card-search" onSubmit={(event) => { event.preventDefault(); void addCard(query); }}><span>＋</span><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder={`Add a card to ${section}…`} disabled={saving} /><button type="submit" disabled={!query.trim() || saving}>Add</button>{suggestions.length > 0 && <div className="card-suggestions">{suggestions.slice(0, 8).map((name) => <button type="button" onClick={() => void addCard(name)} key={name}>{name}</button>)}</div>}</form>
-        <CardResearch key={deck.id} deckId={deck.id} format={deck.format} zone={SECTIONS.find((item) => item.id === section)?.label || section} disabled={saving} onAdd={(name) => addCard(name, true)} />
-        {visible.length ? <div className="deck-card-list">{visible.map(({ card, index }) => <article key={`${card.name}-${card.section}`}>
-          <div className="card-mini-art">{card.imageUri ? <img src={card.imageUri} alt="" /> : <span>{card.name.slice(0, 1)}</span>}</div>
-          <div className="deck-card-copy"><strong>{card.name}</strong><small>{card.typeLine || 'Resolving card metadata…'} {card.manaCost && <ManaCost value={card.manaCost} />}</small><input aria-label={`Tags for ${card.name}`} disabled={saving || Boolean(tagDraft && (tagDraft.name!==card.name || tagDraft.section!==card.section))} value={tagDraft?.name===card.name && tagDraft.section===card.section?tagDraft.text:card.tags.join(', ')} placeholder="Tags: removal, combo-piece…" onChange={event=>setTagDraft({name:card.name,section:card.section,text:event.target.value,version:tagDraft?.version ?? deck.version})} onBlur={(event) => { const tags = cardTags(event.target.value); if (tags.join('|') !== card.tags.join('|')) void changeCard(index, { tags }, tagDraft?.version ?? deck.version); else setTagDraft(null); }} /></div>
-          <select aria-label={`Zone for ${card.name}`} value={card.section} onChange={(event) => void changeCard(index, { section: event.target.value as Section })}>{SECTIONS.map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}</select>
-          <div className="quantity-stepper"><button type="button" disabled={saving} onClick={() => card.quantity === 1 ? void removeCard(index) : void changeCard(index, { quantity: card.quantity - 1 })}>−</button><strong>{card.quantity}</strong><button type="button" disabled={saving} onClick={() => void changeCard(index, { quantity: card.quantity + 1 })}>＋</button></div>
-          <button className="remove-card" type="button" onClick={() => void removeCard(index)} aria-label={`Remove ${card.name}`}>×</button>
-        </article>)}</div> : <EmptyState icon="◇" title="This zone is empty">Search for an exact card name above or ask the assistant to shape the list.</EmptyState>}
-      </section>
+        <DeckPlaybookPanel deckId={deck.id} format={deck.format} />
+      </div>
+      {deck.cards.length ? <DeckCards cards={deck.cards} commander={deck.format === 'commander'} disabled={saving} onPreview={(card) => setPreview(card.name)}
+        onQuantity={(index, quantity) => void changeCard(index, { quantity })} onSection={(index, target) => void changeCard(index, { section: target })} onRemove={(index) => void removeCard(index)}
+        tagField={(card, index) => <input aria-label={`Tags for ${card.name}`} disabled={saving || Boolean(tagDraft && (tagDraft.name!==card.name || tagDraft.section!==card.section))} value={tagDraft?.name===card.name && tagDraft.section===card.section?tagDraft.text:card.tags.join(', ')} placeholder="Add tags" onChange={event=>setTagDraft({name:card.name,section:card.section,text:event.target.value,version:tagDraft?.version ?? deck.version})} onBlur={(event) => { const tags = cardTags(event.target.value); if (tags.join('|') !== card.tags.join('|')) void changeCard(index, { tags }, tagDraft?.version ?? deck.version); else setTagDraft(null); }} />} />
+        : <EmptyState icon="◇" title="This deck is empty">Search for an exact card name above or ask the assistant to shape the list.</EmptyState>}
     </div>
     <DeckStudies key={`${deck.id}:study:${studyEpoch}`} value={studies} cards={deck.cards} serverState={deck.serverState} version={deck.version} disabled={saving} dirty={studyDirty} onSave={saveDetails} saveDisabled={Boolean(localConflict)} onChange={setStudies} onEditingChange={setStudyEditorOpen} onDiscard={()=>setStudies({combos:structuredClone(savedText.current.combos ?? []),openingHands:structuredClone(savedText.current.openingHands ?? [])})} openAssistant={openAssistant} latest={localConflict?{combos:localConflict.combos ?? [],openingHands:localConflict.openingHands ?? []}:undefined}/>
     {studyEditorOpen && <Notice>Apply or cancel the study note before saving the deck. Your form is not saved yet.</Notice>}

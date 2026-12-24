@@ -203,7 +203,9 @@ export type DeckWorkspaceCard = {
   manaCost?: string;
   manaValue?: number;
   imageUri?: string;
+  colors?: string[];
   colorIdentity?: string[];
+  oracleText?: string;
 };
 
 export type DeckWorkspace = {
@@ -1102,6 +1104,12 @@ export async function syncDeckWorkspace(deckId: string, action: 'sync' | 'publis
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({...(action === 'pull' ? { replaceLocalDraft: replace } : { replaceSiteDraft: replace }), ...(expectedVersion !== undefined?{expectedVersion}:{})}),
   })));
+}
+
+/** The League's current draft of a local deck, read to compare both before settling a conflict. */
+export type DeckSiteCopy = Pick<DeckWorkspace, 'name' | 'description' | 'format' | 'cards'>;
+export async function loadDeckSiteCopy(deckId: string): Promise<DeckSiteCopy> {
+  return json(await fetch(`/api/v1/deck-workshop/decks/${encodeURIComponent(deckId)}/site-copy`));
 }
 
 export async function loadDeckWorkspace(deckId: string): Promise<DeckWorkspace> {

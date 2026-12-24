@@ -170,6 +170,90 @@ def _site_format(value: Any) -> str:
     return result
 
 
+def _site_cards(state: dict[str, Any]) -> list[dict[str, Any]]:
+    """A site draft's cards in the Learner's shape."""
+    cards = []
+    for raw in state.get("cards", []):
+        selected = raw.get("selectedOption") or {}
+        section = raw.get("section") or next(
+            (
+                section
+                for field, section in (
+                    ("isCommander", "commander"),
+                    ("isCompanion", "companion"),
+                    ("isConsidering", "considering"),
+                    ("isSideboard", "sideboard"),
+                )
+                if raw.get(field)
+            ),
+            "main",
+        )
+        printing = (
+            raw.get("scryfallId")
+            or selected.get("scryfallId")
+            or raw.get("printingId")
+            or raw.get("cardId")
+            or raw.get("id")
+        )
+        cards.append(
+            {
+                **raw,
+                "entryId": raw.get("id"),
+                "scryfallId": printing,
+                "cardId": printing,
+                "oracleId": raw.get("oracleId") or raw.get("oracle_id"),
+                "section": section,
+                "quantity": int(raw.get("quantity", 1)),
+                "tags": raw.get("tags", []),
+                "typeLine": raw.get("typeLine") or raw.get("type_line", ""),
+                "manaCost": raw.get("manaCost") or raw.get("mana_cost", ""),
+                "manaValue": raw.get("manaValue", raw.get("cmc", 0)),
+                "colorIdentity": raw.get("colorIdentity", raw.get("color_identity", [])),
+                "imageUri": raw.get("imageUri")
+                or raw.get("imageUrl")
+                or raw.get("image_uris", {}).get("normal", ""),
+            }
+        )
+    return cards
+
+
+def _recovered_workspace(client: Any, deck_id: str) -> dict[str, Any] | None:
+    """The site draft that names this never-linked local deck, if the League has one."""
+    return next(
+        (
+            item
+            for item in request(client, "GET", "me/deck-sessions")
+            if isinstance(item, dict)
+            and item.get("state", {}).get("deepdeckLearner", {}).get("localDeckId") == deck_id
+        ),
+        None,
+    )
+
+
+def site_copy(root: Path, deck_id: str) -> dict[str, Any]:
+    """The League's current draft of a local deck, to compare both before settling a conflict.
+    Writes nothing."""
+    deck = find_deck(root, deck_id)
+    sync = deck.get("sync", {})
+    _check_binding(root, sync)
+    with deck_sync_client(root) as client:
+        workspace_id = sync.get("workspaceId")
+        remote = (
+            request(client, "GET", f"me/deck-sessions/{_safe_id(workspace_id)}")
+            if workspace_id
+            else _recovered_workspace(client, deck_id)
+        )
+    if remote is None:
+        raise LeagueAccountError("This deck has no copy on the site yet.")
+    state = remote.get("state", {})
+    return {
+        "name": remote.get("name") or "",
+        "description": remote.get("description") or "",
+        "format": _site_format(state.get("format")),
+        "cards": _site_cards(state),
+    }
+
+
 def list_server_workspaces(root: Path) -> list[dict[str, Any]]:
     with deck_sync_client(root) as client:
         result = request(client, "GET", "me/deck-sessions")
@@ -200,17 +284,7 @@ def sync_deck(
                     )
             else:
                 # Recover an uncertain create response instead of creating another deck.
-                items = request(client, "GET", "me/deck-sessions")
-                remote = next(
-                    (
-                        item
-                        for item in items
-                        if isinstance(item, dict)
-                        and item.get("state", {}).get("deepdeckLearner", {}).get("localDeckId")
-                        == deck_id
-                    ),
-                    None,
-                )
+                remote = _recovered_workspace(client, deck_id)
                 if remote:
                     workspace_id = _safe_id(remote.get("id"))
                     if not force and _remote_fingerprint(remote) != _remote_fingerprint(
@@ -321,48 +395,7 @@ def import_server_workspace(
         with deck_sync_client(root) as client:
             remote = request(client, "GET", f"me/deck-sessions/{workspace_id}")
         state = remote.get("state", {})
-        cards = []
-        for raw in state.get("cards", []):
-            selected = raw.get("selectedOption") or {}
-            section = raw.get("section") or next(
-                (
-                    section
-                    for field, section in (
-                        ("isCommander", "commander"),
-                        ("isCompanion", "companion"),
-                        ("isConsidering", "considering"),
-                        ("isSideboard", "sideboard"),
-                    )
-                    if raw.get(field)
-                ),
-                "main",
-            )
-            printing = (
-                raw.get("scryfallId")
-                or selected.get("scryfallId")
-                or raw.get("printingId")
-                or raw.get("cardId")
-                or raw.get("id")
-            )
-            cards.append(
-                {
-                    **raw,
-                    "entryId": raw.get("id"),
-                    "scryfallId": printing,
-                    "cardId": printing,
-                    "oracleId": raw.get("oracleId") or raw.get("oracle_id"),
-                    "section": section,
-                    "quantity": int(raw.get("quantity", 1)),
-                    "tags": raw.get("tags", []),
-                    "typeLine": raw.get("typeLine") or raw.get("type_line", ""),
-                    "manaCost": raw.get("manaCost") or raw.get("mana_cost", ""),
-                    "manaValue": raw.get("manaValue", raw.get("cmc", 0)),
-                    "colorIdentity": raw.get("colorIdentity", raw.get("color_identity", [])),
-                    "imageUri": raw.get("imageUri")
-                    or raw.get("imageUrl")
-                    or raw.get("image_uris", {}).get("normal", ""),
-                }
-            )
+        cards = _site_cards(state)
         notes = state.get("deepdeckLearner", {})
         deck = {
             **(current or {}),

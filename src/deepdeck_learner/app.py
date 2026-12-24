@@ -69,6 +69,7 @@ from .deck_sync import (
     plan_sync_all,
     prepare_league_decks,
     publish_deck,
+    site_copy,
     sync_deck,
 )
 from .deck_workshop import (
@@ -1547,6 +1548,14 @@ def create_app(root: Path | None = None) -> FastAPI:
             raise sync_error(error) from error
         adopt(deck_id)
         return pulled
+
+    @app.get("/api/v1/deck-workshop/decks/{deck_id}/site-copy")
+    def owned_site_copy(deck_id: str) -> dict[str, Any]:
+        """The League's draft of this deck, to compare before settling a conflict."""
+        try:
+            return site_copy(resolved_root, deck_id)
+        except (OSError, ValueError) as error:
+            raise sync_error(error) from error
 
     @app.get("/api/v1/deck-workshop/decks/{deck_id}")
     def workshop_deck(deck_id: str) -> dict[str, Any]:
