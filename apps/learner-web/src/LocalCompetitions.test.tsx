@@ -5,7 +5,7 @@ import * as api from './api';
 import type { DeckSummary, LocalCompetition, ProgrammaticAgent } from './api';
 import { agentChoices } from './agent-choices';
 
-vi.mock('./api', async original => ({...await original<typeof import('./api')>(), createLocalCompetition: vi.fn(), loadLocalCompetitions: vi.fn(), loadLocalCompetition: vi.fn(), controlLocalCompetition: vi.fn(), retryCompetitionMatch: vi.fn(), setCompetitionParallelMatches: vi.fn(), deleteLocalCompetition: vi.fn(), planLocalCompetition: vi.fn(), loadJob: vi.fn(), loadStatus: vi.fn(), loadDeckFolders: vi.fn(async () => ({similarity: 0.75, formats: []}))}));
+vi.mock('./api', async original => ({...await original<typeof import('./api')>(), createLocalCompetition: vi.fn(), loadLocalCompetitions: vi.fn(), loadLocalCompetition: vi.fn(), controlLocalCompetition: vi.fn(), retryCompetitionMatch: vi.fn(), endCompetitionMatch: vi.fn(), disqualifyCompetitionEntrant: vi.fn(), setCompetitionParallelMatches: vi.fn(), deleteLocalCompetition: vi.fn(), planLocalCompetition: vi.fn(), loadJob: vi.fn(), loadStatus: vi.fn(), loadDeckFolders: vi.fn(async () => ({similarity: 0.75, formats: []}))}));
 /** The entrant's compact DeckPicker: open its typeahead and click the deck. */
 function chooseDeck(label: string, name: string) { fireEvent.focus(screen.getByRole('combobox', {name: label})); fireEvent.click(screen.getByRole('option', {name: new RegExp(`^${name}`)})); }
 /** Enter just the two plain pilots (Add all agents also enters their Playbook variants). */
@@ -924,4 +924,67 @@ test('an AI entrant chooses its deck first: the agent follows the deck and lists
   expect(screen.getByLabelText('Entrant 1 name')).toHaveValue('Combo pilot · Sneak');
   const listed = (within(screen.getByLabelText('Entrant 1 agent')).getAllByRole('option') as HTMLOptionElement[]).map(o => o.value).filter(v => v && v !== 'random');
   expect(listed).toEqual(agentChoices(agents, {format: 'legacy', masters: 'deck-b'}).map(choice => choice.value));
+});
+
+test('a match being played shows the games won so far', async () => {
+  vi.mocked(api.loadLocalCompetition).mockResolvedValue({...competition, matches: [{...competition.matches[0], liveScore: {wins: [1, 0], gameNumber: 2}}]});
+  const {container} = render(<CompetitionHistory initialId="c1" onCreate={vi.fn()} onWatch={vi.fn()} onReplays={vi.fn()}/>);
+  expect(await screen.findByText('playing · game 2')).toBeInTheDocument();
+  expect([...container.querySelectorAll('[data-slot] strong')].map(node => node.textContent)).toEqual(['1', '0']);
+});
+
+test('ending a match asks who wins, and offers no empty result in a bracket', async () => {
+  vi.mocked(api.endCompetitionMatch).mockResolvedValue({...competition, matches: [{...competition.matches[0], status: 'done', winner: 'p2', forfeit: true}]});
+  render(<CompetitionHistory initialId="c1" onCreate={vi.fn()} onWatch={vi.fn()} onReplays={vi.fn()}/>);
+  fireEvent.click(await screen.findByRole('button', {name: 'End match…'}));
+  expect(screen.queryByLabelText(/No result/)).toBeNull();
+  fireEvent.click(screen.getByRole('button', {name: 'End match'}));
+  expect(screen.getByText('Choose how this match ends.')).toBeInTheDocument();
+  expect(api.endCompetitionMatch).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByLabelText('Combo pilot wins'));
+  fireEvent.click(screen.getByRole('button', {name: 'End match'}));
+  expect(await screen.findByText('forfeit')).toBeInTheDocument();
+  expect(api.endCompetitionMatch).toHaveBeenCalledWith('c1', 'm1', 'p2');
+});
+
+test('a Swiss match can end without a result', async () => {
+  vi.mocked(api.loadLocalCompetition).mockResolvedValue({...competition, type: 'swiss', matches: [{...competition.matches[0], stage: 'swiss'}]});
+  vi.mocked(api.endCompetitionMatch).mockResolvedValue({...competition, type: 'swiss', matches: [{...competition.matches[0], stage: 'swiss', status: 'done', cancelled: true}]});
+  render(<CompetitionHistory initialId="c1" onCreate={vi.fn()} onWatch={vi.fn()} onReplays={vi.fn()}/>);
+  fireEvent.click(await screen.findByRole('button', {name: 'End match…'}));
+  fireEvent.click(screen.getByLabelText(/No result/));
+  fireEvent.click(screen.getByRole('button', {name: 'End match'}));
+  expect(await screen.findByText('no result')).toBeInTheDocument();
+  expect(api.endCompetitionMatch).toHaveBeenCalledWith('c1', 'm1', null);
+});
+
+test('disqualifying an entrant is confirmed first, then shown in the standings', async () => {
+  const row = {seed: 1, played: 0, wins: 0, losses: 0, draws: 0, byes: 0, points: 0, gameWins: 0, gameLosses: 0, omw: 0, gwp: 0, ogw: 0};
+  const standings = [{...row, id: 'p1', name: 'Tempo pilot', rank: 1}, {...row, id: 'p2', name: 'Combo pilot', rank: 2}];
+  vi.mocked(api.loadLocalCompetition).mockResolvedValue({...competition, standings});
+  vi.mocked(api.disqualifyCompetitionEntrant).mockResolvedValue({...competition, standings, entrants: [competition.entrants[0], {...competition.entrants[1], disqualified: true}]});
+  render(<CompetitionHistory initialId="c1" onCreate={vi.fn()} onWatch={vi.fn()} onReplays={vi.fn()}/>);
+  fireEvent.click(await screen.findByRole('button', {name: 'Disqualify Combo pilot'}));
+  expect(api.disqualifyCompetitionEntrant).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('button', {name: 'Disqualify'}));
+  expect(await screen.findByText('Disqualified')).toBeInTheDocument();
+  expect(api.disqualifyCompetitionEntrant).toHaveBeenCalledWith('c1', 'p2');
+  expect(screen.queryByRole('button', {name: /^Disqualify /})).toBeNull();
+});
+
+test('AI names can be read in English everywhere on the page, and the choice is kept', async () => {
+  const row = {seed: 1, played: 0, wins: 0, losses: 0, draws: 0, byes: 0, points: 0, gameWins: 0, gameLosses: 0, omw: 0, gwp: 0, ogw: 0, rank: 1};
+  const native = '佐藤 健二 « 歌うドワーフ »'; const translated = 'Kenji Satō “Singing Dwarf”';
+  vi.mocked(api.loadLocalCompetition).mockResolvedValue({...competition, standings: [{...row, id: 'p1', name: native}], entrants: [{...competition.entrants[0], name: native, persona: {country: 'jp', portrait: 3, language: 'Japanese', englishName: translated}}, competition.entrants[1]]});
+  const page = <CompetitionHistory initialId="c1" onCreate={vi.fn()} onWatch={vi.fn()} onReplays={vi.fn()}/>;
+  const {unmount} = render(page);
+  expect(await screen.findAllByText(native)).toHaveLength(2);
+  fireEvent.click(screen.getByRole('button', {name: 'Show names in English'}));
+  expect(screen.getAllByText(translated)).toHaveLength(2);
+  expect(screen.queryByText(native)).toBeNull();
+  expect(screen.getByText('Combo pilot')).toBeInTheDocument();
+  unmount(); render(page);
+  expect(await screen.findAllByText(translated)).toHaveLength(2);
+  fireEvent.click(screen.getByRole('button', {name: 'Show original names'}));
+  expect(screen.getAllByText(native)).toHaveLength(2);
 });

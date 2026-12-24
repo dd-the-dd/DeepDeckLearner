@@ -949,6 +949,8 @@ export default function LocalPixiRenderer({ deckSelections, cardCatalog: replayC
       return sceneWithStackPlayback(
         {
           ...base,
+          // A new key tells the live broadcast that the next game of the series starts.
+          gameKey: String(view.sessionId ?? ''),
           controls: { ...base.controls, ...quickPlayControls },
           log: isReplay ? undefined : gameLog,
           replay: isReplay,

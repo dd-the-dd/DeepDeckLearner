@@ -51,6 +51,8 @@ FORMATS = {
 # Qualifying phase, then a single-elimination bracket seeded from its standings.
 CUT_TYPES = {"round_robin_cut", "swiss_cut", "groups_cut", "random_season_cut"}
 PLAYOFF_STAGES = {"winners", "losers", "final"}
+# Matches the organizer can still end without playing them out.
+UNDECIDED = {"ready", "playing", "dispatching", "error"}
 # Matches of an AI-only event that may play at the same time. Each match is a
 # separate worker process; the Engine runs one thread per game session.
 DEFAULT_PARALLEL_MATCHES = 4
@@ -130,6 +132,28 @@ def start_playoffs(c: dict[str, Any], players: list[str], *, double: bool = Fals
         match_id = add_match(c, "winners", 1, slots[i : i + 2])
         if size == 2:
             c["finalMatch"] = match_id
+
+
+def withdrawn(c: dict[str, Any]) -> set[str]:
+    """Entrants the organizer disqualified."""
+    return {p["id"] for p in c["entrants"] if p.get("disqualified")}
+
+
+def settle_without_playing(c: dict[str, Any], match: dict[str, Any], winner: str | None) -> None:
+    """Decide a match nobody finishes: a forfeit win, or no result at all.
+
+    No game score is invented. Without a winner the match counts for nobody.
+    """
+    match.update(
+        status="done",
+        winner=winner,
+        loser=next((p for p in match["players"] if p and p != winner), None)
+        if winner and len(match["players"]) == 2
+        else None,
+        score=None,
+        finishedAt=now(),
+        **({"forfeit": True} if winner else {"cancelled": True}),
+    )
 
 
 def now() -> str:
@@ -271,6 +295,7 @@ def standings(
             m["status"] not in {"done", "bye"}
             or (stage and m["stage"] != stage)
             or (group and m.get("group") != group)
+            or m.get("cancelled")
         ):
             continue
         players = [p for p in m["players"] if p]
@@ -311,7 +336,10 @@ def standings(
         opponents = row.pop("opponents")
         row["omw"] = sum(rows[p]["mwp"] for p in opponents) / len(opponents) if opponents else floor
         row["ogw"] = sum(ranked_gwp[p] for p in opponents) / len(opponents) if opponents else floor
-    ranked_rows = sorted(rows.values(), key=lambda r: tiebreak_key(c, r, ranked_gwp[r["id"]]))
+    out = withdrawn(c)
+    ranked_rows = sorted(
+        rows.values(), key=lambda r: (r["id"] in out, *tiebreak_key(c, r, ranked_gwp[r["id"]]))
+    )
     for rank, row in enumerate(ranked_rows, 1):
         row["rank"] = rank
     return ranked_rows
@@ -325,16 +353,17 @@ def qualifying_stage(kind: str) -> str:
 
 
 def qualification(c: dict[str, Any]) -> list[dict[str, Any]]:
+    out = withdrawn(c)
     if c["type"] == "groups_cut":
         rows = []
         for group in c["groups"]:
-            for row in standings(c, "groups", group=group["id"])[
-                : c["parameters"]["qualifiersPerGroup"]
-            ]:
+            table = [r for r in standings(c, "groups", group=group["id"]) if r["id"] not in out]
+            for row in table[: c["parameters"]["qualifiersPerGroup"]]:
                 rows.append({**row, "group": group["name"], "groupRank": row["rank"]})
         rows.sort(key=lambda r: (r["groupRank"], -r["mwp"], *tiebreak_key(c, r, r["gwp"])[1:]))
         return [{**row, "rank": i} for i, row in enumerate(rows, 1)]
-    return standings(c, qualifying_stage(c["type"]))[: c["parameters"]["cut"]]
+    table = [r for r in standings(c, qualifying_stage(c["type"])) if r["id"] not in out]
+    return table[: c["parameters"]["cut"]]
 
 
 def random_season_round(c: dict[str, Any], players: list[str], number: int) -> None:
@@ -629,6 +658,7 @@ def create_competition(payload: dict[str, Any]) -> dict[str, Any]:
 def advance(c: dict[str, Any]) -> None:
     """Propagate byes/dependencies, then generate the next adaptive round."""
     by_id = {m["id"]: m for m in c["matches"]}
+    out = withdrawn(c)
     for m in c["matches"]:
         if m["status"] != "pending":
             continue
@@ -652,8 +682,11 @@ def advance(c: dict[str, Any]) -> None:
         else:
             m["players"] = players
             present = [p for p in players if p]
+            active = [p for p in present if p not in out]
             if len(present) < 2:
-                m.update(status="bye", winner=present[0] if present else None)
+                m.update(status="bye", winner=active[0] if active else None)
+            elif len(present) == 2 and len(active) < 2:
+                settle_without_playing(c, m, active[0] if active else None)
             else:
                 m["status"] = "ready"
     if any(
@@ -669,20 +702,26 @@ def advance(c: dict[str, Any]) -> None:
     ):
         round_no = max(m["round"] for m in c["matches"] if m["stage"] == "season")
         if round_no < c["parameters"]["rounds"]:
-            random_season_round(c, [p["id"] for p in c["entrants"]], round_no + 1)
+            random_season_round(
+                c, [p["id"] for p in c["entrants"] if p["id"] not in out], round_no + 1
+            )
             advance(c)
             return
     if kind == "swiss_cut" and not c.get("playoffSeeds"):
         # Swiss rounds paired by match points, then the top cut by the Swiss standings.
         round_no = max(m["round"] for m in c["matches"] if m["stage"] == "swiss")
         if round_no < c["parameters"]["rounds"]:
-            players = [r["id"] for r in standings(c, "swiss")]
+            players = [r["id"] for r in standings(c, "swiss") if r["id"] not in out]
             paired_round(c, "swiss", players, round_no + 1)
             advance(c)
             return
     if kind in CUT_TYPES and not c.get("playoffSeeds"):
         qualifiers = [r["id"] for r in qualification(c)]
         c["playoffSeeds"] = qualifiers
+        if len(qualifiers) == 1:
+            # Everybody else was disqualified: there is no bracket to play.
+            c.update(champion=qualifiers[0], status="completed", finishedAt=now())
+            return
         start_playoffs(c, qualifiers)
         advance(c)
         return
@@ -703,9 +742,12 @@ def advance(c: dict[str, Any]) -> None:
                 for i, player in enumerate(survivors):
                     row, column = divmod(i, count)
                     commander_tables[column if row % 2 == 0 else count - 1 - column].append(player)
-                next_tables = commander_tables
+                next_tables: list[list[Any]] = [*commander_tables]
             else:
                 next_tables = list(pairs)
+                if len(survivors) % 2:
+                    # Both players of a table were disqualified: the middle seed has no opponent.
+                    next_tables.append([survivors[len(survivors) // 2], None])
             for players in next_tables:
                 key = add_match(c, "winners", last_round + 1, players)
                 if len(survivors) == size:
@@ -717,7 +759,8 @@ def advance(c: dict[str, Any]) -> None:
         players = [
             r["id"]
             for r in table
-            if kind != "loss_limit" or r["losses"] < c["parameters"]["losses"]
+            if r["id"] not in out
+            and (kind != "loss_limit" or r["losses"] < c["parameters"]["losses"])
         ]
         if (kind == "swiss" and round_no < c["parameters"]["rounds"]) or (
             kind == "loss_limit" and len(players) > 1
@@ -725,9 +768,16 @@ def advance(c: dict[str, Any]) -> None:
             paired_round(c, kind, players, round_no + 1)
             advance(c)
             return
-        c["champion"] = players[0] if kind == "loss_limit" else table[0]["id"]
-    elif c.get("finalMatch"):
-        c["champion"] = next(m["winner"] for m in c["matches"] if m["id"] == c["finalMatch"])
+        c["champion"] = players[0] if kind == "loss_limit" and players else table[0]["id"]
+    elif c.get("reseedingPlayoffs") or c.get("finalMatch"):
+        # A disqualification can leave one survivor before the planned final, or none.
+        won = [
+            m
+            for m in c["matches"]
+            if m["stage"] in PLAYOFF_STAGES and m["winner"] and m["winner"] not in out
+        ]
+        last = max(won, key=lambda m: (m["id"] == c.get("finalMatch"), m["round"]), default=None)
+        c["champion"] = last["winner"] if last else table[0]["id"]
     else:
         c["champion"] = table[0]["id"]
     c["status"] = "completed"
@@ -980,6 +1030,8 @@ class CompetitionService:
         c.pop("standings", None)
         c.pop("qualifyingStandings", None)
         c.pop("groupStandings", None)
+        for match in c.get("matches", []):
+            match.pop("liveScore", None)
         with self._connect() as db:
             db.execute(
                 "INSERT OR REPLACE INTO local_competitions VALUES (?, ?)", (c["id"], json.dumps(c))
@@ -1003,6 +1055,7 @@ class CompetitionService:
                     )
                     if recording:
                         attempt["replayId"] = recording
+        self._attach_live_scores(c)
         c["standings"] = standings(c)
         c["qualifyingStandings"] = (
             qualification(c)
@@ -1016,6 +1069,22 @@ class CompetitionService:
 
         c["projection"] = projected_bracket(c)
         return c
+
+    def _attach_live_scores(self, c: dict[str, Any]) -> None:
+        """Games won so far in each match being played (read only, never saved)."""
+        kinds = {p["id"]: p.get("kind", "agent") for p in c["entrants"]}
+        for match in c.get("matches", []):
+            if match["status"] != "playing" or not match.get("jobId"):
+                continue
+            job = self.manager.get(match["jobId"]) or {}
+            live = (job.get("details") or {}).get("liveScore")
+            if not isinstance(live, dict) or not isinstance(live.get("wins"), dict):
+                continue
+            seats = local_player_ids(kinds[player] for player in match["players"])
+            match["liveScore"] = {
+                "wins": [int(live["wins"].get(seat, 0)) for seat in seats],
+                "gameNumber": live.get("gameNumber"),
+            }
 
     def list(self) -> list[dict[str, Any]]:
         with self._connect() as db:
@@ -1067,9 +1136,9 @@ class CompetitionService:
 
     @staticmethod
     def _name_entrants(c: dict[str, Any]) -> None:
-        """A memorable character for every AI entrant still named after its pilot: a first name
-        and a nickname ("Gontran « Gobelin Comptable »"), unique in the competition and the same
-        for the same agent, variant and deck. Every AI entrant gets a `persona` (country flag and
+        """A memorable character for every AI entrant still named after its pilot: a name and a
+        nickname in a language of their country ("Gontran Lefèvre « Gobelin Comptable »"), unique
+        in the competition and the same for the same agent, variant and deck. Every AI entrant gets a `persona` (country flag and
         portrait seed); a name the player typed is kept, and the pilot's technical name stays in
         `pilotName`."""
         from .competition_names import entrant_persona
@@ -1085,7 +1154,7 @@ class CompetitionService:
             )
             if rename:
                 p["name"] = str(persona.pop("name"))
-                taken.add(str(persona["nickname"]).casefold())
+                taken.update((str(persona["nickname"]).casefold(), p["name"].casefold()))
             p["persona"] = persona
 
     def _draw_random_entrants(self, c: dict[str, Any]) -> None:
@@ -1265,6 +1334,95 @@ class CompetitionService:
             self._save(c)
             self._start()
             return self.get(key)
+
+    def end_match(self, key: str, match_id: str, winner: str | None) -> dict[str, Any]:
+        """Stop a match for good and go on with the event.
+
+        The organizer gives the win to one player (a forfeit), or records no result, which a
+        playoff match cannot have: somebody must advance.
+        """
+        with self.lock:
+            c = self.get(key)
+            match = next((m for m in c["matches"] if m["id"] == match_id), None)
+            if match is None:
+                raise KeyError(match_id)
+            self._check_open(c)
+            if match["status"] not in UNDECIDED:
+                raise ValueError("Only a match that is waiting or being played can be ended.")
+            if winner is None and match["stage"] in PLAYOFF_STAGES:
+                raise ValueError("A playoff match needs a winner: choose who advances.")
+            if winner is not None and winner not in [p for p in match["players"] if p]:
+                raise ValueError("The winner must be a player of this match.")
+            stopped = self._settle(c, [(match, winner)])
+        self._stop_workers(stopped)
+        return self.get(key)
+
+    def disqualify(self, key: str, player_id: str) -> dict[str, Any]:
+        """Remove an entrant: every match they have left goes to the opponent.
+
+        Results already played stay. The entrant ranks last and cannot qualify.
+        """
+        with self.lock:
+            c = self.get(key)
+            entrant = next((p for p in c["entrants"] if p["id"] == player_id), None)
+            if entrant is None:
+                raise KeyError(player_id)
+            self._check_open(c)
+            if c["format"] == "commander":
+                raise ValueError("A Commander table needs its four players: end the match instead.")
+            if entrant.get("disqualified"):
+                raise ValueError("This entrant is already disqualified.")
+            if len(c["entrants"]) - len(withdrawn(c)) < 2:
+                raise ValueError("The last entrant cannot be disqualified.")
+            entrant["disqualified"] = True
+            out = withdrawn(c)
+            stopped = self._settle(
+                c,
+                [
+                    (m, next((p for p in m["players"] if p and p not in out), None))
+                    for m in c["matches"]
+                    if m["status"] in UNDECIDED and player_id in m["players"]
+                ],
+            )
+        self._stop_workers(stopped)
+        return self.get(key)
+
+    @staticmethod
+    def _check_open(c: dict[str, Any]) -> None:
+        if c["status"] in {"completed", "deleting"}:
+            raise ValueError("This competition is over; its results can no longer change.")
+
+    def _settle(
+        self, c: dict[str, Any], decided: builtins.list[tuple[dict[str, Any], str | None]]
+    ) -> builtins.list[str]:
+        """Record the decisions and move the event on; returns the jobs left to stop."""
+        keys = {match["id"] for match, _ in decided}
+        stopped = [job["jobId"] for job in active_jobs(c) if job["matchId"] in keys]
+        for match, winner in decided:
+            if match.get("jobId") in stopped:
+                # Keeps the interrupted recording reachable from the match.
+                match["attempts"].append(
+                    {"jobId": match["jobId"], "error": "Ended by the organizer."}
+                )
+            settle_without_playing(c, match, winner)
+        set_active_jobs(c, [job for job in active_jobs(c) if job["matchId"] not in keys])
+        if c.get("error") and not any(m["status"] == "error" for m in c["matches"]):
+            c["error"] = None
+        if c["status"] == "pausing" and not active_jobs(c):
+            c["status"] = "paused"
+        advance(c)
+        self._save(c)
+        self._start()
+        return stopped
+
+    def _stop_workers(self, job_ids: builtins.list[str]) -> None:
+        """Outside the lock: a worker may take seconds to save its interrupted recording."""
+        for job_id in job_ids:
+            if not self.manager.terminate(job_id):
+                raise RuntimeError(
+                    "The decision is recorded, but a match worker could not be stopped. "
+                    "Stop it from Resources."
+                )
 
     def set_parallel_matches(self, key: str, value: Any) -> dict[str, Any]:
         """Change how many matches play at once, at any point of an unfinished event.
