@@ -23,6 +23,7 @@ const STOP_REASON_LABELS: Record<string, string> = {
   completed: "itérations terminées",
   breakpoint: "point d'arrêt",
   divergence: "la partie a divergé",
+  noFurtherEffect: "plus aucun effet",
   randomness: "hasard",
   gameEnded: "fin de partie",
   windowEnded: "fin de la fenêtre de priorité",

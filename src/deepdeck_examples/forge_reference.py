@@ -11,6 +11,8 @@ from typing import TYPE_CHECKING, Any
 
 from deepdeck_agent import Action, Agent, Card, Decision, DecisionResponse, DecisionResult, Game
 
+from oracle_ai.decision_choices import PROPOSE_LOOP_SHORTCUT
+
 from .cast_scorer import CAST_EQUITY_SCALE, CastScore, CastScorer
 from .combat_plan import AttackPlanner, BlockPlanner, welcomes_trades
 from .engine_targets import EngineDecision, compatible_decision
@@ -731,7 +733,13 @@ class ForgeReferenceAgent(Agent):
         graph = WeightedDecisionGraph(
             self._policy_for(decision), advisor, soft_counters=self._soft_counters
         )
-        actions = self._repeat_guard.allowed(decision, self._strategic_actions(decision))
+        # A shortcut `loop_shortcut_response` did not propose is no move to score.
+        offered = [
+            action
+            for action in self._strategic_actions(decision)
+            if action.kind != PROPOSE_LOOP_SHORTCUT
+        ]
+        actions = self._repeat_guard.allowed(decision, offered)
         valuer = (
             self._valuer(decision)
             if self._cast_equity or any(action.kind == "activateAbility" for action in actions)

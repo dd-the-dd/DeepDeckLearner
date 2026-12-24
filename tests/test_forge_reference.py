@@ -704,6 +704,70 @@ def test_repeat_guard_keeps_an_equip_loop_that_draws_cards() -> None:
     assert all(len(ids) == 2 for ids in kept)
 
 
+def _redirect_decision(targets: list[str], stack: list[dict], library: int = 30) -> Decision:
+    """A free activation (Nomads en-Kor) aimed at each of `targets`, above `stack`."""
+    state = game(battlefield=[card("nomads", "Free Redirector", "Creature", power=1, toughness=1)])
+    raw = dict(state.raw)
+    raw["stack"] = stack
+    raw["players"] = [
+        {**player, "library": [{"instanceId": f"lib-{n}"} for n in range(library)]}
+        for player in raw["players"]
+    ]
+    options = [
+        {
+            "id": f"redirect:{target}",
+            "kind": "activateAbility",
+            "cardInstanceId": "nomads",
+            "targets": {"target": {"permanent": {"instanceId": target}}},
+        }
+        for target in targets
+    ]
+    return decision(
+        "priority", [*options, {"id": "pass", "kind": "passPriority"}], type(state)(raw, "p1")
+    )
+
+
+def _waiting(kind: str = "activatedAbility", controller: str = "p1") -> dict:
+    return {"controller": controller, "abilityKind": kind, "card": {"instanceId": "nomads"}}
+
+
+def test_repeat_guard_lets_a_free_activation_resolve_before_the_next() -> None:
+    from deepdeck_examples.repeat_guard import RepeatGuard
+
+    guard = RepeatGuard()
+    targets = ["nomads", "illusionist"]
+
+    def allowed(stack: list[dict], library: int = 30) -> tuple[Decision, list[str]]:
+        choice = _redirect_decision(targets, stack, library)
+        return choice, [action.id for action in guard.allowed(choice, choice.actions)]
+
+    choice, ids = allowed([])
+    assert ids == ["redirect:nomads", "redirect:illusionist", "pass"]
+    guard.record(choice, choice.actions[1])
+    # Each copy piled up is a new stack, whatever its target: none is played until it resolves.
+    assert allowed([_waiting()])[1] == ["pass"]
+    assert allowed([_waiting(), _waiting("triggeredAbility")])[1] == ["pass"]
+    # The trigger milled three cards: the activation still waits below it.
+    assert allowed([_waiting()], library=27)[1] == ["pass"]
+    # The first copy answers an opponent's spell: it still resolves before the next.
+    assert allowed([_waiting(controller="p2"), _waiting()])[1] == ["pass"]
+    # The opponent answered: what to do about it stays the scorer's call.
+    assert len(allowed([_waiting(), _waiting(controller="p2")])[1]) == 3
+    # All resolved, and the library changed: the loop goes on.
+    assert len(allowed([], library=27)[1]) == 3
+
+
+def test_repeat_guard_keeps_a_paid_activation_above_another() -> None:
+    from deepdeck_examples.repeat_guard import RepeatGuard
+
+    guard = RepeatGuard()
+    choice = _redirect_decision(["illusionist"], [])
+    guard.record(choice, choice.actions[0])
+    # The activation cost something (here, a card of the library).
+    after = _redirect_decision(["illusionist"], [_waiting()], library=29)
+    assert len(guard.allowed(after, after.actions)) == 2
+
+
 @pytest.mark.asyncio
 async def test_control_preserves_removal_for_a_relevant_threat() -> None:
     removal = card(
