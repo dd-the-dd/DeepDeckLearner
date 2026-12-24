@@ -77,7 +77,7 @@ def _data(response: httpx.Response) -> Any:
 def account_client(root: Path) -> Iterator[httpx.Client]:
     session = _session(root)
     if not session.get("cookies"):
-        raise LeagueAuthenticationError("Sign in to your League account to synchronize decks.")
+        raise LeagueAuthenticationError("Add your League account API key in Settings to synchronize decks.")
     with httpx.Client(
         base_url=platform_url() + "/",
         cookies=session["cookies"],
@@ -224,7 +224,7 @@ def account_status(root: Path) -> dict[str, Any]:
                 "configured": False,
                 "valid": False,
                 "user": None,
-                "reason": "Sign in to synchronize your decks.",
+                "reason": "Add your League account API key in Settings to synchronize decks.",
             }
         with account_client(root) as client:
             user = request(client, "GET", "me")

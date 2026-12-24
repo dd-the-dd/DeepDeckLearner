@@ -1,21 +1,20 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 
-import AccountConnection from './AccountConnection';
 import DeckWorkshop from './DeckWorkshop';
 import * as api from './api';
-import type { DeckWorkspace, DeckWorkspaceSummary, LeagueAccount } from './api';
+import type { DeckWorkspace, DeckWorkspaceSummary, AccountStatus } from './api';
 
 vi.mock('./api', async (importOriginal) => {
   const original = await importOriginal<typeof import('./api')>();
   return {
     ...original,
-    signInLeague: vi.fn(), signOutLeague: vi.fn(), loadDeckWorkspaces: vi.fn(), loadDeckWorkspace: vi.fn(),
+    loadDeckWorkspaces: vi.fn(), loadDeckWorkspace: vi.fn(),
     loadServerDeckWorkspaces: vi.fn(), loadDeckLibrary: vi.fn(), importServerDeckWorkspace: vi.fn(), loadDeckSiteCopy: vi.fn(), saveDeckWorkspace: vi.fn(), syncDeckWorkspace: vi.fn(),
   };
 });
 
-const account: LeagueAccount = { configured: true, valid: true, reason: 'Connected', user: { id: 'player-1', displayName: 'League Player' } };
+const account: AccountStatus = { configured: true, valid: true, reason: 'Connected' };
 const deck: DeckWorkspace = {
   schemaVersion: 'deepdeck-local-deck/v1', id: 'localdeck-123456789abc', name: 'My Tempo', description: 'Stay ahead', format: 'legacy', version: 1,
   cards: [{ name: 'Island', quantity: 60, section: 'main', tags: ['mana-source'] }], combos: [], openingHands: [], origin: { kind: 'local' }, createdAt: '', updatedAt: '',
@@ -58,46 +57,6 @@ test('a deck containing only game pieces cannot prepare an agent',async()=>{
   fireEvent.click(await screen.findByRole('button',{name:'My Tempo'}));
   expect(await screen.findByRole('button',{name:'Create an agent for this deck →'})).toBeDisabled();
   expect(screen.getByText('Add playable cards before preparing an agent.')).toBeInTheDocument();
-});
-
-describe('League account connection', () => {
-  test('sign-in uses account credentials and an explicit agent-key choice, without storing the password', async () => {
-    vi.mocked(api.signInLeague).mockResolvedValue(account);
-    const changed = vi.fn();
-    render(<AccountConnection account={null} agentAccount={null} onChanged={changed} />);
-    fireEvent.change(screen.getByLabelText('Email or username'), { target: { value: 'player' } });
-    fireEvent.change(screen.getByLabelText('Password'), { target: { value: 'private-password' } });
-    fireEvent.click(screen.getByRole('checkbox'));
-    fireEvent.click(screen.getByRole('button', { name: 'Connect my account' }));
-    await waitFor(() => expect(api.signInLeague).toHaveBeenCalledWith('player', 'private-password', false));
-    await waitFor(() => expect(changed).toHaveBeenCalledOnce());
-    expect(screen.queryByLabelText('Password')).toBeNull();
-    expect(screen.getByText('Deck synchronization connected')).toBeVisible();
-    expect(screen.getByRole('status')).toHaveTextContent('Account connected');
-    expect(JSON.stringify(window.localStorage)).not.toContain('private-password');
-  });
-
-  test('a server error leaves a readable explanation and does not invent a connected state', async () => {
-    vi.mocked(api.signInLeague).mockRejectedValue(new Error('The League sign-in service is unavailable.'));
-    render(<AccountConnection account={null} agentAccount={null} onChanged={vi.fn()} />);
-    fireEvent.change(screen.getByLabelText('Email or username'), { target: { value: 'player' } });
-    fireEvent.change(screen.getByLabelText('Password'), { target: { value: 'private-password' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Connect my account' }));
-    expect(await screen.findByRole('alert')).toHaveTextContent('unavailable');
-    expect(screen.queryByText('Deck synchronization connected')).toBeNull();
-  });
-  test('a successful sign-in with a failed refresh stays connected without asking for the password again', async () => {
-    vi.mocked(api.signInLeague).mockResolvedValue(account);
-    render(<AccountConnection account={null} agentAccount={null} onChanged={vi.fn().mockRejectedValue(new Error('refresh unavailable'))} />);
-    fireEvent.change(screen.getByLabelText('Email or username'),{target:{value:'player'}});
-    fireEvent.change(screen.getByLabelText('Password'),{target:{value:'private-password'}});
-    fireEvent.click(screen.getByRole('button',{name:'Connect my account'}));
-    expect(await screen.findByText('Deck synchronization connected')).toBeVisible();
-    expect(await screen.findByText(/account change succeeded/)).toBeVisible();
-    expect(screen.queryByRole('alert')).toBeNull();
-    expect(api.signInLeague).toHaveBeenCalledOnce();
-    expect(screen.getByRole('link',{name:'Open DeepDeck League ↗'})).toHaveAttribute('href','https://deepdeckleague.com');
-  });
 });
 
 describe('Deck synchronization', () => {

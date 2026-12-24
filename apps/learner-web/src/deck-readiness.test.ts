@@ -9,7 +9,7 @@ test('a legal card cut to bring the sideboard back to 15 is never called not leg
   const [issue] = deckIssues(deck([{name: 'Wasteland', reason: 'sideboard_limit'}]), {kind: 'local'});
   expect(issue).toEqual({level: 'warning', reason: 'Plays an adjusted copy · Sideboard over 15 cards, left out: Wasteland'});
   expect(issue.reason).not.toMatch(/not legal/i);
-  const [league] = deckIssues(deck([{name: 'Wasteland', reason: 'copy_limit'}]), {kind: 'league', signedIn: true});
+  const [league] = deckIssues(deck([{name: 'Wasteland', reason: 'copy_limit'}]), {kind: 'league', connected: true});
   expect(league).toEqual({level: 'error', reason: 'Over the copy limit: Wasteland'});
 });
 
