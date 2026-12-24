@@ -844,6 +844,13 @@ def test_batch_views_are_compact_and_terminal() -> None:
                     "lastKnownDefinition": {"name": "Large definition omitted."},
                 },
                 {"kind": "costReduction", "amount": 1},
+                {
+                    "kind": "dungeonPosition",
+                    "playerId": "player-1",
+                    "dungeonId": "builtin-dungeon:undercity",
+                    "room": "Arena",
+                },
+                {"kind": "cityBlessing", "playerId": "player-1"},
             ],
         },
     }
@@ -857,7 +864,15 @@ def test_batch_views_are_compact_and_terminal() -> None:
             "kind": "exiledWithSource",
             "sourceCardInstanceId": "chrome-mox",
             "cardInstanceId": "imprinted",
-        }
+        },
+        # The players' marker cards: the dungeon room, the city's blessing.
+        {
+            "kind": "dungeonPosition",
+            "playerId": "player-1",
+            "dungeonId": "builtin-dungeon:undercity",
+            "room": "Arena",
+        },
+        {"kind": "cityBlessing", "playerId": "player-1"},
     ]
     assert _terminal(live) is False
     live["decision"] = None

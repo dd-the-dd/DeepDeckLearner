@@ -496,6 +496,10 @@ def _compact_card(card: Any) -> dict[str, Any] | None:
 
 
 LINKED_EXILE_KINDS = frozenset({"exiledWith", "exiledWithSource"})
+PLAYER_MARKER_KINDS = frozenset(
+    {"dungeonPosition", "initiative", "monarch", "cityBlessing", "ringEmblem"}
+)
+"""What the table draws as a player's marker card (`PIXI_MARKER_MODIFIERS` in Pixi)."""
 
 
 def _linked_exile_records(modifiers: Any) -> list[dict[str, Any]]:
@@ -521,6 +525,17 @@ def _linked_exile_records(modifiers: Any) -> list[dict[str, Any]]:
     ]
 
 
+def _player_markers(modifiers: Any) -> list[dict[str, Any]]:
+    """The dungeon rooms and designations of the players, for their marker cards."""
+    return [
+        deepcopy(modifier)
+        for modifier in (modifiers if isinstance(modifiers, list) else [])
+        if isinstance(modifier, dict)
+        and modifier.get("kind") in PLAYER_MARKER_KINDS
+        and modifier.get("playerId")
+    ]
+
+
 def compact_view(view: dict[str, Any]) -> dict[str, Any]:
     state = view.get("state", {})
     state = state if isinstance(state, dict) else {}
@@ -543,9 +558,12 @@ def compact_view(view: dict[str, Any]) -> dict[str, Any]:
             "phase",
         }
     }
-    links = _linked_exile_records(state.get("ruleModifiers"))
-    if links:
-        compact_state["ruleModifiers"] = links
+    shown = [
+        *_linked_exile_records(state.get("ruleModifiers")),
+        *_player_markers(state.get("ruleModifiers")),
+    ]
+    if shown:
+        compact_state["ruleModifiers"] = shown
     compact_players: list[dict[str, Any]] = []
     for player in state.get("players", []):
         if not isinstance(player, dict):
