@@ -634,22 +634,32 @@ test('Every deck expands an entrant into one per mastered deck; Add all decks pi
   ]);
 });
 
-test('Add all decks gives each deck the default agent when it masters it, the automatic agent otherwise', async () => {
+test('Add all decks never gives a deck to another agent than the chosen one', async () => {
   sessionStorage.clear();
   const deckC = {id: 'deck-c', name: 'Reanimator', format: 'legacy', version: 1};
   const field = [agents[0], {...agents[1], decks: [...agents[1].decks, deckC]}] as ProgrammaticAgent[];
   render(<CompetitionBuilder agents={field} decks={field.flatMap(a => a.decks) as DeckSummary[]} engineUrl="http://127.0.0.1:8787" ready onCreated={vi.fn()} />);
   fireEvent.change(screen.getByLabelText('Default agent'), {target: {value: 'pilot-b::playbook'}});
   fireEvent.click(screen.getByRole('button', {name: 'Add all decks'}));
-  expect(screen.getByText('Combo pilot · Playbook does not master Delver: another agent pilots it.')).toBeInTheDocument();
+  expect(screen.getByText('Not added, Combo pilot · Playbook does not play: Delver.')).toBeInTheDocument();
   expect(JSON.parse(sessionStorage.getItem('deepdeck.competition.defaultAgent') ?? '{}')).toEqual({legacy: 'pilot-b::playbook'});
   fireEvent.click(screen.getByRole('button', {name: 'Start competition'}));
   await waitFor(() => expect(api.createLocalCompetition).toHaveBeenCalled());
   expect(vi.mocked(api.createLocalCompetition).mock.calls[0][0].entrants).toEqual([
-    {agent_id: 'pilot-a', deck_id: 'deck-a', name: 'Tempo pilot · Delver'},
     {agent_id: 'pilot-b', deck_id: 'deck-b', name: 'Combo pilot · Playbook · Sneak', playbook: true},
     {agent_id: 'pilot-b', deck_id: 'deck-c', name: 'Combo pilot · Playbook · Reanimator', playbook: true},
   ]);
+  sessionStorage.clear();
+});
+
+test('Add random decks draws only decks the chosen agent plays, and says which stay out', async () => {
+  sessionStorage.clear();
+  render(<CompetitionBuilder agents={agents} decks={agents.flatMap(a => a.decks) as DeckSummary[]} engineUrl="http://127.0.0.1:8787" ready onCreated={vi.fn()} />);
+  fireEvent.change(screen.getByLabelText('Default agent'), {target: {value: 'pilot-b::playbook'}});
+  fireEvent.click(screen.getByRole('button', {name: /^Add 4 random decks/}));
+  expect(screen.getByText('Only 1 deck was not entered yet. Not added, Combo pilot · Playbook does not play: Delver.')).toBeInTheDocument();
+  expect(screen.getByLabelText('Entrant 1 agent')).toHaveValue('pilot-b::playbook');
+  expect(screen.queryByLabelText('Entrant 2 agent')).not.toBeInTheDocument();
   sessionStorage.clear();
 });
 
@@ -667,7 +677,6 @@ test('both Playbook variants of one pilot enter side by side, and v2 can be the 
   expect(vi.mocked(api.createLocalCompetition).mock.calls[0][0].entrants).toEqual([
     {agent_id: 'pilot-a', deck_id: 'random', name: 'Tempo pilot · Playbook', playbook: true},
     {agent_id: 'pilot-a', deck_id: 'random', name: 'Tempo pilot · Playbook v2', playbook: 'v2'},
-    {agent_id: 'pilot-a', deck_id: 'deck-a', name: 'Tempo pilot · Delver'},
     {agent_id: 'pilot-b', deck_id: 'deck-b', name: 'Combo pilot · Playbook v2 · Sneak', playbook: 'v2'},
   ]);
   sessionStorage.clear();
