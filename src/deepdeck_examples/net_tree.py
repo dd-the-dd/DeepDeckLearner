@@ -8,6 +8,8 @@ At a decision of my main phases:
    best so far or was tried least. It stops with the clock, or once one move is clearly ahead.
 3. The best average wins, and its line is the plan: it is followed until something unexpected happens.
 
+The opening hand is weighed the same way (`net_mulligan`): keep, mulligan, and the cards put on the bottom.
+
 An opponent's spell on the stack is weighed the same way (`_answered`): let it resolve, or counter it. Elsewhere
 (the opponent's steps, attacks and blocks) Playbook v3.2 decides, in a second at most.
 
@@ -34,7 +36,7 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import Any
 
-from deepdeck_agent import Action, Agent, Decision, DecisionResponse
+from deepdeck_agent import Action, Agent, Decision, DecisionResponse, Game
 
 from .effect_graph.petri_net import NetTooLarge
 from .effect_graph.scenarios import Choice, Line
@@ -42,8 +44,9 @@ from .effect_graph.turn_tree import TurnTree
 from .effect_graph.win_share import OutOfTime
 from .net_adversary import AdversarialPlannerAgent, Holdings
 from .net_ahead import Job
+from .net_mulligan import HAND, SMALLEST, OpeningHands, clearly_worse
 from .net_planner import _fold
-from .net_value import NetValueAgent, _Ready, _Seat
+from .net_value import NetValueAgent, _NoNet, _Ready, _Seat
 
 CANDIDATES = 8
 TURNS = 4
@@ -57,6 +60,10 @@ DEALS = 400
 UNSEEN = 1e-3
 """The chance given to a card seen that a deck's list does not have."""
 PREPARE_SECONDS = 100.0
+MULLIGAN_SECONDS = 15.0
+"""Before the first game, for what a mulligan of my deck is worth."""
+FREE_MULLIGANS = {"commander", "duelcommander"}
+"""Formats whose first mulligan costs no card: Playbook v2 decides there."""
 KEPT_NETS, KEPT_TRANSITIONS = 3, 15_000
 """The last nets kept, fewer when they are large; the last one and the one in use always are."""
 LARGE = 14_000
@@ -237,6 +244,11 @@ class TurnTreeAgent(NetValueAgent):
         """The ids of the cards each seat brought: which seat is mine, before the game says so."""
         self._at: tuple[Decision, _Seat, Mapping[str, float]] | None = None
         self._trees: dict[int, tuple[Any, TurnTree]] = {}
+        self.hands: OpeningHands | None = None
+        self._hands_of: Counter[str] = Counter()
+        """The deck `hands` was made for."""
+        self._bottom: list[str] = []
+        """The cards to put on the bottom of the hand just kept."""
 
     def face(self, decks: Mapping[str, Sequence[Mapping[str, Any]]], library: Sequence[DeckList]) -> None:
         """The lists at the table, before a game, and the decks to guess from. In "discover" the list at the
@@ -294,6 +306,97 @@ class TurnTreeAgent(NetValueAgent):
         while job is not None and not job.done and time.perf_counter() < until:
             await asyncio.sleep(0.05)
         self._collect()
+        try:
+            self._open_hands()
+        except Exception as error:  # noqa: BLE001 - Playbook v2 takes the mulligans then
+            self._note(error)
+
+    def _open_hands(self) -> None:
+        """What a mulligan of my deck is worth, once per deck."""
+        planner = self.planner
+        assert isinstance(planner, _TreePlanner)
+        deck = _names_of(planner._deck)
+        if deck == self._hands_of or sum(deck.values()) < 2 * HAND:
+            return
+        self.hands, self._hands_of = None, deck
+        rules = {str(c.get("name")): c for c in planner._deck}
+        hidden = {"name": "Hidden card", "typeLine": ""}
+        first = list(deck.elements())[:HAND]
+        seats = [{"id": seat, "life": 20, "hand": hand, "handCount": HAND, "libraryCount": sum(deck.values()) - HAND,
+                  "library": [{**hidden, "instanceId": f"{seat}{i}"} for i in range(sum(deck.values()) - HAND)],
+                  "battlefield": [], "graveyard": [], "exile": [], "manaPool": {}, "landPlaysRemaining": 1}
+                 for seat, hand in (("me", [{"instanceId": f"h{i}", "owner": "me", "controller": "me", "definition": rules[n]}
+                                            for i, n in enumerate(first)]),
+                                    ("them", [{**hidden, "instanceId": f"o{i}"} for i in range(HAND)]))]
+        raw = {"turnNumber": 1, "activePlayer": 0, "step": "untap", "stack": [], "players": seats,
+               "combat": {"attackers": [], "blockers": []}}
+        asked = Decision("opening", "me", {"id": "opening", "kind": "priority", "playerId": "me", "options": []}, Game(raw, "me"))
+        self._started, self._budget = time.perf_counter(), 1000 * MULLIGAN_SECONDS
+        assumed, planner.assumed = planner.assumed, []  # (the net of my deck alone)
+        try:
+            with self.ahead.held():
+                seat = self._seat(asked)
+                mine = [c for c in planner._deck if c.get("name")]
+                tree = TurnTree(self._search(seat.net, seat.andor).e, Counter(), mine, [])
+                tree.combats = 0
+                hands = OpeningHands(tree, seat.marking, deck)
+                hands.prepare(MULLIGAN_SECONDS)
+                self.hands = hands
+        except _NoNet:
+            self.value_counters["mulligan.noNet"] += 1
+        finally:
+            planner.assumed = assumed
+
+    async def _answer(self, decision: Decision) -> DecisionResponse:
+        response = await super()._answer(decision)
+        if decision.kind not in ("mulligan", "mulliganBottom") or self.hands is None:
+            return response  # (Playbook v2 is asked first all the same: it follows the games)
+        try:
+            return (self._opening(decision, self.hands) if decision.kind == "mulligan" else self._sent_down(decision)) or response
+        except Exception as error:  # noqa: BLE001 - Playbook v2's choice stands
+            self._note(error)
+            return response
+
+    def _opening(self, decision: Decision, hands: OpeningHands) -> DecisionResponse | None:
+        """Keep, or take a mulligan; None to leave it to Playbook v2."""
+        self._bottom = []
+        cards = [str(c.name) for c in decision.game.me.hand]
+        taken = decision.request_id.rsplit(":", 1)[-1]
+        size = HAND - int(taken) if taken.isdigit() else 0
+        keep, again = decision.first("keepHand"), decision.first("takeMulligan")
+        if keep is None or size < 1 or len(cards) != HAND or Counter(cards) - hands.deck or \
+                str(decision.game.raw.get("gameMode", "")).casefold() in FREE_MULLIGANS:
+            return None
+        self._started, self._budget = time.perf_counter(), self._allowed()
+        found = hands.weigh(cards, size, seconds=self._left())
+        if found is None:
+            self.value_counters["mulligan.short"] += 1
+            return None
+        worth, bottom = found
+        other = hands.after.get(size - 1)
+        kept = again is None or size <= SMALLEST or other is None or not clearly_worse(worth, other)
+        self.value_counters["mulligan.kept" if kept else "mulligan.taken"] += 1
+        self._bottom = bottom if kept else []
+        against = f"; a mulligan to {size - 1} is worth {other.mean:+.0%} (±{other.error:.0%})" if other is not None else ""
+        said = f"{'Keep' if kept else 'Mulligan'}: these cards are worth {worth.mean:+.0%} (±{worth.error:.0%}, {worth.playouts} playouts){against}."
+        self._explanation = {"kind": decision.kind, "choice": "keepHand" if kept else "takeMulligan", "reason": said,
+                             "netPlan": {"model": "turn-tree-v5", "hand": round(worth.mean, 3), "playouts": worth.playouts,
+                                         "mulligan": None if other is None else round(other.mean, 3), "bottom": self._bottom}}
+        action = keep if kept or again is None else again
+        return decision.choose(action)
+
+    def _sent_down(self, decision: Decision) -> DecisionResponse | None:
+        """The next card the hand was kept without."""
+        for name in self._bottom:
+            action = next((a for a in decision.actions_of("bottomCard")
+                           if getattr(decision.card_for(a), "name", None) == name), None)
+            if action is not None:
+                self._bottom.remove(name)
+                self._explanation = {"kind": decision.kind, "choice": action.label or action.id,
+                                     "reason": f"{name} goes to the bottom: the hand was kept without it.",
+                                     "netPlan": {"model": "turn-tree-v5"}}
+                return decision.choose(action)
+        return None
 
     def _asked(self, raw: Mapping[str, Any], player_id: str) -> Job | None:
         """As `NetValueAgent._asked`, tables included even before the game: they do not depend on the position
@@ -320,7 +423,8 @@ class TurnTreeAgent(NetValueAgent):
             self._note(error)
         mine = str(decision.game.raw.get("activePlayer")) in self._seat_names(decision)
         main = decision.kind == "priority" and "Main" in str(decision.game.step)
-        self.max_ms = self.full_ms if decision.kind == "priority" and (mine and main or decision.game.raw.get("stack")) \
+        self.max_ms = self.full_ms if decision.kind == "mulligan" or \
+            decision.kind == "priority" and (mine and main or decision.game.raw.get("stack")) \
             else min(self.full_ms, ELSEWHERE_MS)
         response = await super().make_decision(decision)
         if self.tree is not None:
