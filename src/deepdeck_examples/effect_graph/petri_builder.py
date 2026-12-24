@@ -286,7 +286,9 @@ def _graveyards_exiled(rules: Sequence[Any], t: Transition) -> list[str]:
             continue
         for effect in rule.get("effects") or []:
             cards = effect.get("cards") if isinstance(effect, Mapping) and effect.get("kind") == "moveCards" else None
-            zone = cards.get("zone") or {} if isinstance(cards, Mapping) and cards.get("kind") == "cardsInZone" else {}
+            if not isinstance(cards, Mapping) or cards.get("kind") != "cardsInZone":
+                continue
+            zone = cards.get("zone") or {}
             if zone.get("kind") == "graveyard" and not cards.get("where") and (effect.get("to") or {}).get("kind") == "exile":
                 found.append(str((zone.get("players") or zone.get("player") or {}).get("kind")))
     return found

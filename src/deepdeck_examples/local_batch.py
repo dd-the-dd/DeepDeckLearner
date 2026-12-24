@@ -261,7 +261,7 @@ def seat_variant(seat: dict[str, Any]) -> str | None:
 
 def _tree_variant(variant: str | None) -> str | None:
     """The Playbook v5 setting of a `seat_variant` ("v5-known-10s"); None for another variant."""
-    return variant.removeprefix("playbook-") if (variant or "").startswith("playbook-v5-") else None
+    return variant.removeprefix("playbook-") if variant and variant.startswith("playbook-v5-") else None
 
 
 def _deck_library(root: Path, game_format: str, engine_url: str) -> list[Any]:

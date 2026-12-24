@@ -3,8 +3,8 @@
 """The turns after a move, played out (Playbook v5, `net_tree.py`): a stack, priority to each player in turn,
 counterspells on counterspells, and choices made without seeing the other hand.
 
-EXPERIMENT, carried over from the research folder as it was measured there (its comments are in French); to be
-rewritten in the project's style before it goes to `main`.
+EXPERIMENT, carried over from the research folder as it was measured there (its comments are in French). Only what
+the agent calls is typed; still to be rewritten in the project's style.
 
 A spell of the net is cut in two (`TurnTree.coupe`): what is paid as it is announced, and what it does when it
 resolves. In between, the other player may answer (`parole`), and so on until both pass."""
@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 from math import comb
+from typing import Any
 
 from .cast_profile import matches, parse_cost
 from .petri import STEPS, Transition, const
@@ -22,7 +23,7 @@ from .win_share import ATTACKS, NO_LANDMARKS
 
 class _Base:
     def __init__(s,e,compte): s.e=e; s.net=e.net; s.c=compte; s.notes={}; s.coups={}; s.trace=None; s.coince=None; s.dus=[t for t in s.net.transitions.values() if t.kind in('delve','discard') and not t.urgent]; s.tirs=[t for t in s.net.transitions.values() if t.kind=='draw']
-    def note(s,root,m,q):
+    def note(s,root: Any,m: Any,q: str) -> float:
         k=marking_key(m)
         if k not in s.notes: s.notes[k]=s.e.signed(s.racine(root,m),m,"me")
         return s.notes[k] if q=="me" else -s.notes[k]
@@ -173,7 +174,7 @@ def filtre(card,w):
     return matches(card,w)
 class TurnTree(_Base):
     actif=True
-    def __init__(s,e,compte,M,O):
+    def __init__(s,e: Any,compte: Any,M: Any,O: Any) -> None:
         super().__init__(e,compte); s.cartes={"me":{c["name"]:c for c in M},"opponent":{c["name"]:c for c in O}}
         s.contres={q:{n:x for n,c in D.items() if (x:=contresort(c))} for q,D in s.cartes.items()}; s.coupes={}; s.journal=None
         s.rapides={}; s.taxes={}
@@ -202,7 +203,7 @@ class TurnTree(_Base):
             v=s.notes[k]=r
         return v if q=="me" else -v
     # -- un sort en deux morceaux
-    def coupe(s,t):
+    def coupe(s,t: Any) -> tuple[Any, Any]:
         if t.id not in s.coupes:
             q=t.side; mien=lambda p:p.split(":")[1:2]==[q] and p.split(":")[0] in("hand","mana","gy","window","storm","once","fired","adventure","exile","landDrops")
             ci=[(p,w) for p,w in t.inputs if mien(p)]; ei=[(p,w) for p,w in t.inputs if not mien(p)]
@@ -219,23 +220,23 @@ class TurnTree(_Base):
         try: n=s.net.fire(m,a)
         except Exception: return None,None
         return n,("effet",t,b)
-    def resout(s,m,obj):
+    def resout(s,m: Any,obj: Any) -> dict[str, float]:
         if obj[0]=="attend": return s.net.resolve_held(m)
         t,b=obj[1],obj[2]
         if all(m.get(p,0)>=w.value(m)>0 or w.value(m)<=0 for p,w in b.inputs): return s.net.settle(s.net.fire(m,b))
         return s.net.settle(s.cimetiere(m,t))                   # plus de cible: le sort ne fait rien
-    def cimetiere(s,m,t):
+    def cimetiere(s,m: Any,t: Any) -> dict[str, float]:
         m=dict(m) 
         if t.kind=="cast" and any(p==f"hand:{t.side}:{t.card}" for p,_ in t.inputs):
             for p in(f"gy:{t.side}:{t.card}",f"gy:{t.side}"): m[p]=m.get(p,0)+1
         return m
-    def contre(s,m,obj):
+    def contre(s,m: Any,obj: Any) -> dict[str, float]:
         t=obj[1]; m=dict(m)
         if obj[0]=="attend":
             for p in s.net.waiting(m): m[p]=0
         return s.net.settle({k:v for k,v in s.cimetiere(m,t).items() if v})
     # -- payer un contresort
-    def facon(s,m,q,nom,tour):
+    def facon(s,m: Any,q: str,nom: str,tour: Any) -> dict[str, float] | None:
         """La position une fois ce contresort paye (le moins cher d'abord: sans mana s'il le peut), None s'il ne peut pas."""
         x=s.contres[q][nom]; r=f"hand:{q}:{nom}"
         if m.get(r,0)<1: return None
@@ -268,7 +269,7 @@ class TurnTree(_Base):
                 for p in(f"gy:{q}:{nom}",f"gy:{q}"): n[p]=n.get(p,0)+1
                 return {k:v for k,v in n.items() if v}
         return None
-    def taxe(s,m,q,k):
+    def taxe(s,m: Any,q: str,k: int) -> dict[str, float] | None:
         """La position si q paie {k}, None s'il ne peut pas."""
         t=s.taxes.get((q,k))
         if t is None:
@@ -284,7 +285,7 @@ class TurnTree(_Base):
         for c in[p for p in n if p.startswith(f"mana:{q}:") and n[p]>0]:
             d=min(reste,n[c]); n[c]-=d; reste-=d
         n[f"mana:{q}"]-=k; return {a:b for a,b in n.items() if b}
-    def vise(s,q,nom,t):
+    def vise(s,q: str,nom: str,t: Any) -> bool:
         """Le contresort `nom` de q peut-il viser ce sort?"""
         return t.kind=="cast" and filtre(s.cartes[t.side].get(t.card,{}),s.contres[q][nom]["ou"])
     # -- ce que chacun croit de la main de l'autre
@@ -338,7 +339,7 @@ class TurnTree(_Base):
             return s.parole_contre(q,n,ct,obj,root,prof+1)
         x,ob=b[2]
         n=s.parole(q,x,ob,root,prof+1); return s.resout(n,obj)
-    def parole_contre(s,q,m,ct,obj,root,prof):
+    def parole_contre(s,q: str,m: Any,ct: Any,obj: Any,root: Any,prof: int) -> dict[str, float]:
         """q peut contrer le contresort `ct` qui vise son sort `obj`."""
         r=ct.side; perdu=s.contre(m,obj); v0=s.loin(root,perdu,q); O=[]; tour=s.e.where(m)[0]
         if prof<6:
@@ -446,7 +447,7 @@ class TurnTree(_Base):
         if s.actif and s.e.where(m)[0]==q: m=s.fenetre(s.autre(q),m,root); m=s.fenetre(q,m,root)
         return _Base.combat(s,q,m,root,ordre)
     def depart(s,l): return l
-    def suite(s,line,root,tirage,tours):
+    def suite(s,line: Any,root: Any,tirage: Any,tours: int) -> tuple[float, int]:
         """Rejoue mon coup depuis la racine, avec les reponses possibles, puis les tours suivants."""
         s.root=root; m=dict(root); cartes,ordre=tirage; ordre={k:list(v) for k,v in ordre.items()}
         for p,n in cartes.items(): m[p]=m.get(p,0)+n
@@ -470,12 +471,12 @@ class TurnTree(_Base):
             if not bon: break
             if t.kind!="attack": m=s.pioche(s.net.settle(m),ordre)
         return s.tours(m,root,ordre,tours)
-    def melange(s,m,tirage):
+    def melange(s,m: Any,tirage: Any) -> tuple[dict[str, float], dict[str, list[str]]]:
         """La position avec les cartes cachees de ce tirage."""
         cartes,ordre=tirage; m=dict(m)
         for p,n in cartes.items(): m[p]=m.get(p,0)+n
         return m,{k:list(v) for k,v in ordre.items()}
-    def tours(s,m,root,ordre,tours):
+    def tours(s,m: Any,root: Any,ordre: Any,tours: int) -> tuple[float, int]:
         """Joue la fin de ce tour, puis les suivants: `tours` en tout."""
         m=s.pioche(s.net.settle(m),ordre); o,i=s.e.where(m); T=1
         if len(s.notes)>20000: s.notes.clear()

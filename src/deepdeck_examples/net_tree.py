@@ -38,11 +38,12 @@ from typing import Any
 
 from deepdeck_agent import Action, Agent, Decision, DecisionResponse, Game
 
+from .effect_graph.holdings import Holdings
 from .effect_graph.petri_net import NetTooLarge
 from .effect_graph.scenarios import Choice, Line
 from .effect_graph.turn_tree import TurnTree
 from .effect_graph.win_share import OutOfTime
-from .net_adversary import AdversarialPlannerAgent, Holdings
+from .net_adversary import AdversarialPlannerAgent
 from .net_ahead import Job
 from .net_mulligan import HAND, SMALLEST, OpeningHands, clearly_worse
 from .net_planner import _fold
@@ -169,7 +170,7 @@ class _TreePlanner(AdversarialPlannerAgent):
         self._place: dict[int, int] = {}
         """By card (its id; the decks keep them): 0 it was seen, else the rank of the assumed deck it is from."""
 
-    def _built(self, deck: list[Mapping[str, Any]], mine: Sequence[Mapping[str, Any]],
+    def _built(self, deck: Sequence[Mapping[str, Any]], mine: Sequence[Mapping[str, Any]],
                seen: Sequence[Mapping[str, Any]], depth: int, most: int | None = None) -> Any:
         """The net; one too large to search is made again with the likeliest deck only, or the cards seen. The build
         stops at twice the size: finished, such a net took a gigabyte only to be refused."""
@@ -322,7 +323,8 @@ class TurnTreeAgent(NetValueAgent):
         rules = {str(c.get("name")): c for c in planner._deck}
         hidden = {"name": "Hidden card", "typeLine": ""}
         first = list(deck.elements())[:HAND]
-        seats = [{"id": seat, "life": 20, "hand": hand, "handCount": HAND, "libraryCount": sum(deck.values()) - HAND,
+        seats: list[dict[str, Any]] = [
+                 {"id": seat, "life": 20, "hand": hand, "handCount": HAND, "libraryCount": sum(deck.values()) - HAND,
                   "library": [{**hidden, "instanceId": f"{seat}{i}"} for i in range(sum(deck.values()) - HAND)],
                   "battlefield": [], "graveyard": [], "exile": [], "manaPool": {}, "landPlaysRemaining": 1}
                  for seat, hand in (("me", [{"instanceId": f"h{i}", "owner": "me", "controller": "me", "definition": rules[n]}
@@ -571,7 +573,7 @@ class TurnTreeAgent(NetValueAgent):
                 def interest(k: str, n: int = len(every) + 1, about: float = about) -> float:
                     tried = len(got[k])
                     return ((sum(got[k]) + PRIOR * (prior[k] - centre + about)) / (tried + PRIOR)
-                            + 0.35 * (math.log(n + 1) / (tried + 1)) ** 0.5)
+                            + 0.35 * math.sqrt(math.log(n + 1) / (tried + 1)))
 
                 key = next((k for k in got if not got[k]), None) or max(got, key=interest)
                 if len(got[key]) >= DEALS or _settled(got):
