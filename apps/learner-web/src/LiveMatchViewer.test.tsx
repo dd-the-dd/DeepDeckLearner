@@ -6,9 +6,9 @@ import type { Job } from './api';
 const rendererState = vi.hoisted(() => ({fail: false}));
 
 vi.mock('./api', async (original) => ({ ...await original<typeof import('./api')>(), loadJob: vi.fn(), stopJob: vi.fn() }));
-vi.mock('./LocalPixiRenderer', () => ({ default: ({ view, mode, onAction, playbackControls }: { view: { sessionId: string; revision:number; decision: unknown }; mode: string; onAction: (id: string) => void; playbackControls?: import('react').ReactNode }) => {
+vi.mock('./LocalPixiRenderer', () => ({ default: ({ view, mode, onAction, playbackControls, live }: { live?: unknown; view: { sessionId: string; revision:number; decision: unknown }; mode: string; onAction: (id: string) => void; playbackControls?: import('react').ReactNode }) => {
   if (rendererState.fail) throw new Error('Fixture projection failure');
-  return <div>{playbackControls}<span>Table {view.sessionId}</span><span>Frame {view.revision}</span><span>Decision {view.decision === null ? 'removed' : 'actionable'}</span><span>Mode {mode}</span><button type="button" onClick={() => onAction('not-allowed')}>Simulated action</button></div>;
+  return <div>{playbackControls}<span>Table {view.sessionId}</span><span>Frame {view.revision}</span><span>Decision {view.decision === null ? 'removed' : 'actionable'}</span><span>Mode {mode}</span><span data-testid="live">{JSON.stringify(live ?? null)}</span><button type="button" onClick={() => onAction('not-allowed')}>Simulated action</button></div>;
 } }));
 const job = { id: 'live-batch', kind: 'playtest.batch', label: 'AI batch', status: 'running', details: { sessionId: 'game-session:1', sessionStatus: 'playing', currentMatchIndex: 1, completed: 0, total: 3, engineUrl: 'http://127.0.0.1:8787', deckNames: ['Tempo', 'Combo'] } } as Job;
 
@@ -101,6 +101,31 @@ test('joins at the latest frame then buffers, pauses and paces fast AI actions w
   expect(screen.getByText('0 actions buffered')).toBeVisible();
   expect(screen.getByText('Decision removed')).toBeVisible();
   expect(api.stopJob).not.toHaveBeenCalled();
+});
+
+test('says who the Engine waits for only while the newest frame is on the table', async () => {
+  vi.useFakeTimers({shouldAdvanceTime:true});
+  const activity = {phase:'computing',startedAtUnixMs:7,elapsedMs:900};
+  vi.stubGlobal('fetch',vi.fn(async (url:string) => {
+    const sequences = url.endsWith('/spectator') ? [40] : url.endsWith('/40') ? [41,42] : [];
+    return {ok:true,status:200,json:async()=>({activity,frames:sequences.map(sequence=>({sequence,revision:sequence,state:{turnNumber:sequence,players:[]}})),hasMore:false})};
+  }));
+  render(<LiveMatchViewer initialJob={job} onClose={vi.fn()} />);
+  await screen.findByText('Frame 40');
+  const live = () => JSON.parse(screen.getByTestId('live').textContent ?? 'null');
+  expect(live()).toMatchObject({activity});
+  fireEvent.click(screen.getByRole('button',{name:'Pause viewing'}));
+  expect(live()).toBeNull();
+  await act(async()=>{await vi.advanceTimersByTimeAsync(850);});
+  fireEvent.click(screen.getByRole('button',{name:'Resume viewing'}));
+  expect(screen.getByText('2 actions buffered')).toBeVisible();
+  expect(live()).toBeNull();
+  await act(async()=>{await vi.advanceTimersByTimeAsync(1500);});
+  expect(screen.getByText('Frame 42')).toBeVisible();
+  expect(live()).toMatchObject({activity});
+  vi.mocked(api.loadJob).mockResolvedValue({...job,status:'completed'});
+  await act(async()=>{await vi.advanceTimersByTimeAsync(800);});
+  expect(live()).toBeNull();
 });
 
 test('watch dock controls: summary, speed radios with arrow keys, and jump to live all still drive playback', async () => {

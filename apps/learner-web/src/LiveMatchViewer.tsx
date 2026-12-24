@@ -4,7 +4,7 @@ import { loadJob, loadSavedReplay, type DeckPresentation, type Job } from './api
 import { latestEngineView, type EngineView } from './LocalPixiTable';
 import { replayFrameView } from './LocalPixiReplay';
 import { liveSeats, useMatchContext } from './matchContext';
-import { playerFlags } from './liveTable';
+import { playerFlags, type LiveActivity } from './liveTable';
 import Notice from './Notice';
 
 const LocalPixiRenderer = lazyWithReload(() => import('./LocalPixiRenderer'));
@@ -43,6 +43,9 @@ export default function LiveMatchViewer({ initialJob, onClose }: { initialJob: J
   const [speed, setSpeed] = useState(1);
   const [buffered, setBuffered] = useState(0);
   const [bufferWarning, setBufferWarning] = useState('');
+  // Who the Engine waits for, as of its newest frame; null while nothing is live.
+  const [live, setLive] = useState<LiveActivity | null>(null);
+  const lastFrameAt = useRef(0);
   const queue = useRef<EngineView[]>([]);
   const newest = useRef<EngineView | null>(null);
   const cursors = useRef(new Map<string, number>());
@@ -90,6 +93,7 @@ export default function LiveMatchViewer({ initialJob, onClose }: { initialJob: J
       const safe = {...incoming, schemaVersion: 'mtg-game-session/v1', decision: null};
       positions.set(safe.sessionId, safe.revision);
       if (streamed && matchFinished(safe)) streamedToEnd.current.add(safe.sessionId);
+      lastFrameAt.current = Date.now();
       if (!newest.current) setView(safe);
       else queue.current.push(safe);
       newest.current = safe;
@@ -131,6 +135,8 @@ export default function LiveMatchViewer({ initialJob, onClose }: { initialJob: J
     }
     async function poll() {
       let finished = false;
+      // Said again by each read of the running game; any other way out leaves nothing to wait for.
+      let waitingFor: LiveActivity | null = null;
       try {
         const observed = await loadJob(initialJob.id);
         if (!active) return;
@@ -159,11 +165,15 @@ export default function LiveMatchViewer({ initialJob, onClose }: { initialJob: J
           if (Array.isArray(packet.frames) && packet.frames.length) {
             if (packet.truncated) setBufferWarning('Some live frames expired before they could be received. The saved replay may contain the missing actions.');
             for (const frame of packet.frames) receive({...frame, sessionId: details.sessionId, revision: frame.sequence});
+            waitingFor = { activity: packet.activity, lastFrameAt: lastFrameAt.current };
             setNotice('Live · buffered, read-only spectator'); setError('');
             if (packet.hasMore && page < 3) continue;
             return;
           }
-          if (Array.isArray(packet.frames) && newest.current) return;
+          if (Array.isArray(packet.frames) && newest.current) {
+            waitingFor = { activity: packet.activity, lastFrameAt: lastFrameAt.current };
+            return;
+          }
           break;
         }
         const response = await fetch(sessionUrl, { signal: abort.signal });
@@ -175,9 +185,10 @@ export default function LiveMatchViewer({ initialJob, onClose }: { initialJob: J
         // Discard all actionable decisions before handing this state to Pixi.
         const accepted = latestEngineView(newest.current?.sessionId === incoming.sessionId ? newest.current : null, incoming);
         if (accepted) receive(accepted, false);
+        waitingFor = { activity: undefined, lastFrameAt: lastFrameAt.current };
         setNotice('Live · read-only spectator · basic snapshot stream'); setError('');
       } catch (reason) { if (active) setError(reason instanceof Error ? reason.message : 'The live connection was interrupted.'); }
-      finally { if (active && !finished) timer = setTimeout(() => void poll(), 750); }
+      finally { if (active) setLive(waitingFor); if (active && !finished) timer = setTimeout(() => void poll(), 750); }
     }
     void poll();
     return () => { active = false; clearTimeout(timer); abort.abort(); };
@@ -219,6 +230,6 @@ export default function LiveMatchViewer({ initialJob, onClose }: { initialJob: J
     <header className="replay-theater-header live-theater-bar"><button type="button" className="secondary-action" onClick={onClose} title="Leaving this viewer does not stop the batch. New matches appear automatically.">← Back to app</button><div><small>{terminal(job) ? 'Finished' : 'Live on this computer'} · {job.details?.currentMatchIndex ? `Match ${job.details.currentMatchIndex} / ${job.details.total ?? '?'}` : 'Preparing match'}</small><h2 id="live-match-title" title={matchup}>{matchup}</h2></div><span className="live-view-notice" role="status">{notice}</span><span className="live-view-progress">{job.details?.completed ?? 0}/{job.details?.total ?? 1} completed</span></header>
     {error && <Notice tone="error">{error} Retrying without affecting play.</Notice>}
     {bufferWarning && <p className="muted" role="status">{bufferWarning}</p>}
-    <div className="replay-stage"><LiveTableBoundary>{currentView ? <Suspense fallback={<p className="stage-loading">Loading the visual table…</p>}><LocalPixiRenderer flags={playerFlags(details)} deckSelections={decks} matchContext={matchContext} playing={!paused} matchup={matchup} mode="replay" spectatorPerspective={perspective} onSpectatorPerspectiveChange={setPerspective} soundEpoch={soundEpoch} playbackControls={playbackControls} view={currentView} onAction={() => {}} onExit={onClose} /></Suspense> : <p className="stage-loading">{notice}</p>}</LiveTableBoundary></div>
+    <div className="replay-stage"><LiveTableBoundary>{currentView ? <Suspense fallback={<p className="stage-loading">Loading the visual table…</p>}><LocalPixiRenderer live={buffered || paused ? null : live} flags={playerFlags(details)} deckSelections={decks} matchContext={matchContext} playing={!paused} matchup={matchup} mode="replay" spectatorPerspective={perspective} onSpectatorPerspectiveChange={setPerspective} soundEpoch={soundEpoch} playbackControls={playbackControls} view={currentView} onAction={() => {}} onExit={onClose} /></Suspense> : <p className="stage-loading">{notice}</p>}</LiveTableBoundary></div>
   </dialog>;
 }
