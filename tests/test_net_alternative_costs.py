@@ -7,6 +7,7 @@ from collections import Counter
 from typing import Any
 
 from deepdeck_agent import Decision, Game
+from test_net_adversary_follower_choices import Stub
 
 from deepdeck_examples.effect_graph.adversarial import AndOrSearch
 from deepdeck_examples.effect_graph.petri import build_petri_net, initial_marking
@@ -14,7 +15,6 @@ from deepdeck_examples.effect_graph.search import Step
 from deepdeck_examples.effect_graph.turn_tree import TurnTree
 from deepdeck_examples.effect_graph.win_share import WinShare
 from deepdeck_examples.net_adversary import AdversarialPlannerAgent
-from tests.test_net_adversary_follower_choices import Stub
 
 ME, THEM = "seat-1", "seat-2"
 SELF = {"kind": "self"}
