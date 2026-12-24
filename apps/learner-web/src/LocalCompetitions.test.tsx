@@ -971,3 +971,20 @@ test('disqualifying an entrant is confirmed first, then shown in the standings',
   expect(api.disqualifyCompetitionEntrant).toHaveBeenCalledWith('c1', 'p2');
   expect(screen.queryByRole('button', {name: /^Disqualify /})).toBeNull();
 });
+
+test('AI names can be read in English everywhere on the page, and the choice is kept', async () => {
+  const row = {seed: 1, played: 0, wins: 0, losses: 0, draws: 0, byes: 0, points: 0, gameWins: 0, gameLosses: 0, omw: 0, gwp: 0, ogw: 0, rank: 1};
+  const native = '佐藤 健二 « 歌うドワーフ »'; const translated = 'Kenji Satō “Singing Dwarf”';
+  vi.mocked(api.loadLocalCompetition).mockResolvedValue({...competition, standings: [{...row, id: 'p1', name: native}], entrants: [{...competition.entrants[0], name: native, persona: {country: 'jp', portrait: 3, language: 'Japanese', englishName: translated}}, competition.entrants[1]]});
+  const page = <CompetitionHistory initialId="c1" onCreate={vi.fn()} onWatch={vi.fn()} onReplays={vi.fn()}/>;
+  const {unmount} = render(page);
+  expect(await screen.findAllByText(native)).toHaveLength(2);
+  fireEvent.click(screen.getByRole('button', {name: 'Show names in English'}));
+  expect(screen.getAllByText(translated)).toHaveLength(2);
+  expect(screen.queryByText(native)).toBeNull();
+  expect(screen.getByText('Combo pilot')).toBeInTheDocument();
+  unmount(); render(page);
+  expect(await screen.findAllByText(translated)).toHaveLength(2);
+  fireEvent.click(screen.getByRole('button', {name: 'Show original names'}));
+  expect(screen.getAllByText(native)).toHaveLength(2);
+});

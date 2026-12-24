@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import AgentPicker from './AgentPicker';
 import { defaultAgentChoice, latestGeneralAgent, mastersDeck } from './agent-choices';
 import AsyncActionButton from './AsyncActionButton';
@@ -10,6 +10,7 @@ import DeckLegalityNotice from './DeckLegalityNotice';
 import { isFlaggedDeck } from './deck-readiness';
 import { agentOptions, bracketLayout, drawDistinct, reseededLayout, seededRandom, type BracketNode, type EntrantOption } from './competition-helpers';
 import HelpTip from './HelpTip';
+import { hasTranslations, inEnglish, readEnglishNames, saveEnglishNames } from './entrant-translation';
 import { EntrantBadge } from './PlayerPortrait';
 import { ParticipantKindPicker, ParticipantDeckPicker } from './ParticipantPicker';
 import Notice from './Notice';
@@ -516,12 +517,15 @@ export function RoundRobinMatrix({competition, onReplays}: {competition: LocalCo
 }
 
 export default function CompetitionHistory({initialId, onCreate, onWatch, onReplays, onSelect}: {initialId?: string; onCreate: () => void; onWatch: (job: Job) => void; onReplays: (id?: string) => void; onSelect?: (id: string) => void}) {
-  const [items, setItems] = useState<LocalCompetition[]>([]);
+  const [storedItems, setItems] = useState<LocalCompetition[]>([]);
+  const [english, setEnglish] = useState(readEnglishNames);
+  const items = useMemo(() => english ? storedItems.map(inEnglish) : storedItems, [english, storedItems]);
   const [selectedId, setSelectedId] = useState(initialId ?? '');
   // The URL (initialId) can change under us: back/forward between competitions.
   useEffect(() => { setSelectedId(current => { if (current === (initialId ?? '')) return current; setSelected(null); return initialId ?? ''; }); }, [initialId]);
   function choose(id: string) { setSelected(null); setSelectedId(id); onSelect?.(id); }
-  const [selected, setSelected] = useState<LocalCompetition | null>(null);
+  const [stored, setSelected] = useState<LocalCompetition | null>(null);
+  const selected = useMemo(() => stored && english ? inEnglish(stored) : stored, [english, stored]);
   const [loadError, setLoadError] = useState('');
   const [actionError, setActionError] = useState('');
   const [loading, setLoading] = useState(true);
@@ -711,6 +715,7 @@ export default function CompetitionHistory({initialId, onCreate, onWatch, onRepl
         {selected.status === 'running' && <AsyncActionButton loading={busy} loadingLabel="Pausing…" onClick={() => void control('pause')}>Pause after this match</AsyncActionButton>}
         {selected.status === 'pausing' && <span>Finishing the current match before pausing…</span>}
         {(selected.status === 'paused' || selected.status === 'pausing') && <AsyncActionButton loading={busy} loadingLabel="Resuming…" onClick={() => void control('resume')}>Resume competition</AsyncActionButton>}
+        {stored && hasTranslations(stored) && <button type="button" aria-pressed={english} title="Each AI player is named in a language of their country" onClick={() => { saveEnglishNames(!english); setEnglish(!english); }}>{english ? 'Show original names' : 'Show names in English'}</button>}
         <button type="button" onClick={() => onReplays()}>Open saved replays</button>
         {!confirmDelete && selected.status !== 'deleting' && <button type="button" className="danger subtle" onClick={() => {setConfirmDelete(true); setDeleteError(''); setNeedsForce(false);}}>Delete</button>}</div></section>
         {confirmDelete && <ConfirmPanel title={`Delete “${selected.name}”?`} confirmLabel={needsForce ? 'Stop the match and delete' : 'Delete permanently'} busyLabel="Deleting…" busy={deleting} error={deleteError || undefined}
