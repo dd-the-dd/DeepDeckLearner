@@ -5,3 +5,6 @@
 .confirm-panel ul { padding-left: 18px; }
 .confirm-panel-text { display: grid; gap: 8px; }
 .confirm-panel-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+/* Solid, so the one button that acts never looks disabled. */
+.confirm-panel .confirm-panel-actions button.danger { border-color: #8f2f36; background: #8f2f36; color: #fff; }
+.confirm-panel .confirm-panel-actions button.danger:hover:not(:disabled) { background: #7d3238; }
