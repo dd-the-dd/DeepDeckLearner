@@ -649,7 +649,7 @@ def _nobody(x: Sequence[float], y: Sequence[float]) -> float:
 
 
 def competition_event(competition: Mapping[str, Any], match_id: str) -> dict[str, Any] | None:
-    """Label, stage and score of a competition match, and its seats' pilots and records in seat order."""
+    """Label, stage and score of a competition match; its seats' pilots, records and current ranks."""
     match = next((m for m in competition.get("matches") or [] if m.get("id") == match_id), None)
     if match is None:
         return None
@@ -668,7 +668,8 @@ def competition_event(competition: Mapping[str, Any], match_id: str) -> dict[str
             "deckVersionId": entrant.get("deck_id"),
             "pilot": {"label": str(entrant.get("agentName") or entrant.get("name") or "Pilot"),
                       "kind": "human" if entrant.get("kind") == "human" else "ai"} if entrant else None,
-            "record": {"wins": int(row.get("wins", 0)), "losses": int(row.get("losses", 0))} if row else None,
+            "record": {key: int(row.get(key, 0)) for key in ("wins", "losses", "draws")} if row else None,
+            "rank": int(row["rank"]) if row and row.get("rank") else None,
         })
     return {"label": str(competition.get("name") or "Competition"), "stage": stage, "score": score_text,
             "seats": seats}

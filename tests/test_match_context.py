@@ -210,7 +210,7 @@ def test_competition_event_gives_stage_score_and_seat_records() -> None:
         "name": "Legacy Challenge",
         "entrants": [{"id": "e1", "name": "Alpha", "agentName": "IA v12", "deck_id": "aggro"},
                      {"id": "e2", "name": "Bea", "kind": "human", "deck_id": "reanimator"}],
-        "standings": [{"id": "e1", "wins": 3, "losses": 1}, {"id": "e2", "wins": 2, "losses": 2}],
+        "standings": [{"id": "e1", "rank": 1, "wins": 3, "losses": 1, "draws": 1}, {"id": "e2", "wins": 2, "losses": 2}],
         "matches": [{"id": "m1", "stage": "final", "round": 1, "players": ["e1", "e2"], "status": "playing",
                      "seriesWins": [1, 0]},
                     {"id": "m2", "stage": "swiss", "round": 2, "players": ["e2", "e1"], "status": "done", "score": [2, 1]}],
@@ -219,7 +219,8 @@ def test_competition_event_gives_stage_score_and_seat_records() -> None:
     assert final is not None
     assert (final["label"], final["stage"], final["score"]) == ("Legacy Challenge", "Grand final", "1-0")
     assert final["seats"][0] == {"deckVersionId": "aggro", "pilot": {"label": "IA v12", "kind": "ai"},
-                                 "record": {"wins": 3, "losses": 1}}
+                                 "record": {"wins": 3, "losses": 1, "draws": 1}, "rank": 1}
+    assert (final["seats"][1]["record"], final["seats"][1]["rank"]) == ({"wins": 2, "losses": 2, "draws": 0}, None)
     assert final["seats"][1]["pilot"] == {"label": "Bea", "kind": "human"}
     swiss = competition_event(competition, "m2")
     assert swiss is not None and swiss["stage"] == "Swiss · round 2" and swiss["score"] == "2-1"

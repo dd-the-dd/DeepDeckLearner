@@ -54,6 +54,7 @@ export function buildMatchContext(response: MatchContextResponse | null, seats: 
       ...deck,
       pilot: fromEvent?.pilot ?? seat.pilot ?? { label: 'AI', kind: 'ai' },
       record: fromEvent?.record ?? null,
+      rank: fromEvent?.rank ?? null,
       rating: null,
     };
   });
