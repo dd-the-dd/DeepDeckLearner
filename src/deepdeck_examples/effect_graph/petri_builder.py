@@ -188,6 +188,7 @@ class NetBuilder(BatchBuilder):
         self.suppressions_leave()
         self.left_this_turn()
         self.activation_gates()
+        self.mana_gates()
         self.riots()
         keepable = self.keepable_spells()
         self.owners_zones(deaths=True)

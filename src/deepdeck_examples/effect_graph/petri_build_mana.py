@@ -12,6 +12,7 @@ from dataclasses import replace
 from typing import Any
 
 from .petri_build_effects import EffectsBuilder
+from .petri_build_statics import _conjuncts
 from .petri_ir import (
     COLOR_LETTERS,
     GRAVEYARD_CASTS,
@@ -38,6 +39,28 @@ def _chosen_color_amount(rule: Mapping[str, Any]) -> Any:
         if isinstance(mana, Mapping) and mana.get("kind") == "chooseColor" and isinstance(mana.get("amount"), Mapping):
             return mana["amount"]
     return None
+
+
+def _conditional_mana(rule: Mapping[str, Any]) -> tuple[Mapping[str, Any], Mapping[str, Any], Mapping[str, Any]] | None:
+    """"Add {C}. If you control ..., add {C}{C} instead" (`conditionalMana`): the condition, the rule when
+    it holds and the rule when it does not. None for any other ability."""
+    from .cast_profile import _walk
+
+    found = [n["mana"] for n in _walk(rule.get("effects")) if n.get("kind") == "addMana"
+             and isinstance(n.get("mana"), Mapping) and n["mana"].get("kind") == "conditionalMana"]
+    if len(found) != 1 or not isinstance(found[0].get("condition"), Mapping):
+        return None
+    mana = found[0]
+
+    def put(node: Any, units: Any) -> Any:
+        if node is mana:
+            return units
+        if isinstance(node, Mapping):
+            return {k: put(v, units) for k, v in node.items()}
+        return [put(v, units) for v in node] if isinstance(node, list) else node
+
+    return mana["condition"], {**rule, "effects": put(rule["effects"], mana.get("then"))}, \
+        {**rule, "effects": put(rule["effects"], mana.get("else"))}
 
 
 def _counts_colors_spent(definition: Mapping[str, Any]) -> bool:
@@ -227,14 +250,24 @@ class ManaBuilder(EffectsBuilder):
     def mana_ability(self, side: str, name: str, index: int, rule: Mapping[str, Any],
                      definition: Mapping[str, Any]) -> None:
         inputs, outputs, reads, generic, _ = self.costs(side, name, rule)
-        added_by_choice = _mana_added(rule)
-        if not added_by_choice:
+        conditional = _conditional_mana(rule)
+        ways: list[tuple[str, str | None, Counter[str]]] = []
+        if conditional is None:
+            ways = [("", choice, added) for choice, added in _mana_added(rule)]
+        else:
+            # one way when the condition holds, one for each of its parts that fails (`mana_gates`)
+            condition, met, unmet = conditional
+            self.mana_conditions.append((side, name, index, condition))
+            ways = [("met", choice, added) for choice, added in _mana_added(met)]
+            for i in range(len(_conjuncts(condition))):
+                ways += [(f"unmet{i}", choice, added) for choice, added in _mana_added(unmet)]
+        if not ways:
             self.net.unclassified["manaAbility:noAddMana"] += 1
             return
         # its other effects (a painland's damage to its controller): the ability's own arcs
         ins, outs, _ = self.effect_arcs(side, name, index)
         amount = _chosen_color_amount(rule)
-        for choice, added in added_by_choice:
+        for way, choice, added in ways:
             made = _pool_arcs(side, added)
             if amount is not None and choice is not None:
                 # "add X mana of any one colour": X of the colour chosen (devotion to it, for one)
@@ -242,11 +275,12 @@ class ManaBuilder(EffectsBuilder):
                     if amount.get("kind") == "devotionToChosenColor" else self.quantity(amount, side)
                 made = [(f"mana:{side}:{choice}", weight), (f"mana:{side}", weight)]
             t = Transition(
-                f"mana:{side}:{name}:{index}{'' if choice is None else ':' + choice}", "mana", side, name,
+                f"mana:{side}:{name}:{index}{'' if choice is None else ':' + choice}"
+                f"{'~' + way if way.startswith('unmet') else ''}", "mana", side, name,
                 f"{name} adds {''.join(c * n for c, n in added.items()) if amount is None else 'X ' + str(choice)}",
                 inputs=[*inputs, *ins], reads=list(reads), generic=generic, guards=self.life_costs(side, rule),
                 outputs=[*outputs, *outs, *made],
-                provenance={"card": name, "ability": index, "path": f"rules[{index}]"},
+                provenance={"card": name, "ability": index, "path": f"rules[{index}]", **({"manaIf": way} if way else {})},
             )
             for anywhere in self.sacrificed_itself(t, side, name, rule):
                 for source in self.untapped_source(anywhere, side, name):

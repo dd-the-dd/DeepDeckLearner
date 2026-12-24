@@ -1784,6 +1784,22 @@ once and keep every card. The judge starts at the beginning of combat. The root'
 `JUDGE_AT_ONCE` (4000) expansions, the others `JUDGE_NODES`. The search gives up when its first
 `BARREN` (300) positions have no such plan. The relaxed plan is optimistic, so it only orders.
 
+**A whole line before combat** (`resource_bound.py`, `line_search.py`). A turn won by thirty small steps has
+no subgoal a few actions away: what it needs is to waste nothing. `ResourceBound.margin` counts the most
+life the resources left can still take this main phase, by a linear program on the net's state equation,
+less the opponent's life. `burn_lines` looks for a line with it, the opponent passing: positions are
+kept by the number of moves made, the largest margin first, each depth in its turn, and one below zero
+is dropped. The margin reads no combat, so where the cards cannot win without attacking the search ends at
+once. It takes `LINE_TIME` (0.5) of the planner's time while it lasts.
+
+`Replay` then plays the line in the judge's own tree against every answer the net allows at each step. An answer
+that only spent something nobody reads any more in this phase (`Spent`: a shield, mana, an untapped
+permanent) leaves the opponent no better than their pass, where the line is proven already, so it is
+not played out again. If the game goes there, the agent proves the rest of the line again from the real
+position (`SubgoalPlanner.line`, `subgoal.proven.again`). A line gets `LINE_SHARE` (0.9) of the time left;
+one that an answer breaks leaves that node unproven and the judge goes on from it. The margin only orders
+and prunes the search: the proof is verified against every reply like any other.
+
 **One block at a time.** A finish after combat has to beat every block. The proof numbers of an
 opponent's node add up over its children, so with many blocks the attack looks dearer than any
 move that puts it off, and the budget is spent on those. The judge therefore takes these positions by
