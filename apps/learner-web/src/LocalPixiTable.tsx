@@ -17,6 +17,7 @@ import { viewForLocalSeat } from './local-seat-privacy';
 import type { TargetPrompts } from './pixiInteraction';
 import { PositionBanner } from './PositionLoader';
 import type { PositionSummary } from './api';
+import { useLiveProgress, useWaitingSeconds } from './liveTable';
 import './local-seat-privacy.css';
 
 type EngineAction = {
@@ -161,7 +162,9 @@ async function concedeSession(engineUrl: string, sessionId: string, playerId: st
 // eslint-disable-next-line react-refresh/only-export-components -- exported for race-condition coverage.
 export function latestEngineView(current: EngineView | null, incoming: EngineView) {
   if (!current || current.sessionId !== incoming.sessionId) return incoming;
-  return incoming.revision >= current.revision ? incoming : current;
+  if (incoming.revision !== current.revision) return incoming.revision > current.revision ? incoming : current;
+  // Read again, unchanged: keep the same object, so the table is not rebuilt several times a second.
+  return JSON.stringify(incoming.matchState ?? null) === JSON.stringify(current.matchState ?? null) ? current : incoming;
 }
 
 function LoadingTable({ label }: { label: string }) {
@@ -178,7 +181,9 @@ function LoadingTable({ label }: { label: string }) {
   );
 }
 
-export default function LocalPixiTable({ deckVersionIds = [], humanPlayerIds, engineUrl, sessionId, matchup, onClose, leaveRequest = 0, position }: {
+export default function LocalPixiTable({ flags, deckVersionIds = [], humanPlayerIds, engineUrl, sessionId, matchup, onClose, leaveRequest = 0, position }: {
+  /** Each player's flag, by Engine player id. */
+  flags?: Record<string, { name: string; url: string }>;
   deckVersionIds?: string[];
   /** A table started from a position file: its goal and turn limit stay shown above the board. */
   position?: PositionSummary;
@@ -205,6 +210,13 @@ export default function LocalPixiTable({ deckVersionIds = [], humanPlayerIds, en
   const pendingPlayer = currentView?.decision?.playerId;
   const nextHuman = pendingPlayer && humans.includes(pendingPlayer) ? pendingPlayer : null;
   const handover = hotSeat && (!viewerId || Boolean(error) || Boolean(nextHuman && nextHuman !== viewerId));
+  // What the last click asked for, shown until the Engine answers it.
+  const [sent, setSent] = useState("");
+  const [nudge, setNudge] = useState(0);
+  const waiting = busy && !hotSeat;
+  const progress = useLiveProgress(engineEndpoint(engineUrl, sessionId), currentView, waiting);
+  const waited = useWaitingSeconds(waiting);
+  const computer = currentView?.state?.players?.filter(player => !humans.includes(player.id)) ?? [];
   const closeRequested = useRef(false);
   const deckVersionIdsKey = deckVersionIds.join("|");
 
@@ -245,8 +257,10 @@ export default function LocalPixiTable({ deckVersionIds = [], humanPlayerIds, en
     actionId: string,
     extra: Record<string, unknown> = {},
   ) => {
+    if (busy) setNudge(count => count + 1);
     if (!view || busy || handover || hotSeat && view.decision?.playerId !== viewerId) return;
     setBusy(true);
+    setSent(view.decision?.options?.find(option => option.id === actionId)?.label ?? "");
     setError("");
     try {
       acceptView(await submitSessionAction(engineUrl, view, actionId, extra));
@@ -277,6 +291,7 @@ export default function LocalPixiTable({ deckVersionIds = [], humanPlayerIds, en
     });
     if (!confirmed) return;
     setBusy(true);
+    setSent("Conceding…");
     setError("");
     try {
       acceptView(await concedeSession(engineUrl, sessionId, concedingPlayer));
@@ -291,6 +306,7 @@ export default function LocalPixiTable({ deckVersionIds = [], humanPlayerIds, en
   const submitSequence = useCallback(async (actionIds: string[]) => {
     if (!view || busy || handover || hotSeat && view.decision?.playerId !== viewerId) return;
     setBusy(true);
+    setSent("Declaring attackers…");
     setError("");
     try {
       await submitActionSequence(
@@ -357,12 +373,18 @@ export default function LocalPixiTable({ deckVersionIds = [], humanPlayerIds, en
   }, [deckVersionIdsKey]);
 
   return (
-    <section className="local-pixi-table" aria-label="Local playable table">
+    <section className={`local-pixi-table${waiting ? " is-waiting" : ""}`} aria-label="Local playable table">
       {/* Pixi draws its own "Back to lab" in the top bar; this one only covers the screens without it. */}
       {(!currentView || handover) && <button className="local-table-exit" type="button" disabled={closing} onClick={() => void leave()}>{closing ? 'Saving replay & closing…' : 'Back to lab'}</button>}
       {canConcede && !closing && <button className="local-table-concede" type="button" disabled={busy} onClick={() => void concede()}>Concede</button>}
       {confirmConcede.panel && <div className="local-table-concede-confirm">{confirmConcede.panel}</div>}
       {closing && currentView && !handover && <p className="local-table-closing" role="status">Saving replay & closing…</p>}
+      {waiting && <p key={nudge} className={`table-waiting${nudge ? " nudged" : ""}`} role="status">
+        <i aria-hidden="true" />
+        <span>{waited < 0.5 || !computer.length
+          ? sent || "Sending your choice…"
+          : `${computer.length === 1 ? computer[0].name : "The other players"} ${computer.length === 1 ? "is" : "are"} thinking… ${Math.floor(waited)} s`}</span>
+      </p>}
       <main className="local-game-stage">
         {position && <PositionBanner position={position} />}
         {(closeError || error) && <p className="form-error" role="alert">{closeError || (hotSeat ? 'The local table could not refresh or accept the action. Private hands are hidden while reconnecting; no action is automatically retried.' : error)}</p>}
@@ -384,7 +406,8 @@ export default function LocalPixiTable({ deckVersionIds = [], humanPlayerIds, en
                   key={hotSeat ? `${sessionId}:${viewerId}` : sessionId}
                   deckSelections={deckSelections}
                   matchup={matchup}
-                  view={hotSeat && viewerId ? viewForLocalSeat(currentView, viewerId) : currentView}
+                  flags={flags}
+                  view={hotSeat && viewerId ? viewForLocalSeat(currentView, viewerId) : progress ?? currentView}
                   controlledPlayerId={hotSeat ? viewerId ?? undefined : undefined}
                   onHideHand={hotSeat ? ()=>setAcknowledgedSeat(null) : undefined}
                   onAction={(actionId, extra) => void submit(actionId, extra)}

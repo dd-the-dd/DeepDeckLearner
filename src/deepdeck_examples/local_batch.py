@@ -84,9 +84,9 @@ class DecisionRecorder:
         return summarize_decisions(self.frames, unmatched_feedback=self.unmatched_feedback)
 
 
-# Against a person, the AI leaves each change of its own turn on the table this long before it
-# goes on: as long as the table shows each of its plays (OpponentPlayPanel.tsx).
-HUMAN_TABLE_HOLD_MS = 1_200
+# Against a person, the AI leaves this long between two of its own plays that change the table.
+# Time the person took to answer counts: a click never waits for this pause on top.
+HUMAN_TABLE_HOLD_MS = 900
 
 
 def _table_shown(game: Game) -> tuple[Any, ...]:
@@ -119,6 +119,7 @@ class RecordingAgent(Agent):
     ) -> None:
         self.table_hold_ms = table_hold_ms
         self._shown: tuple[Any, ...] | None = None
+        self._played_at: float | None = None
         self.delegate = delegate
         self.recorder = recorder
         self.decision_interval_ms = decision_interval_ms
@@ -131,7 +132,8 @@ class RecordingAgent(Agent):
         changed, self._shown = shown != self._shown, shown
         if not changed:
             return self.decision_interval_ms
-        hold = float(self.table_hold_ms)
+        since = 0.0 if self._played_at is None else (time.monotonic() - self._played_at) * 1000
+        hold = max(0.0, self.table_hold_ms - since)
         deadline = decision.deadline_unix_ms
         if deadline is not None:  # Never lose a decision to its pause.
             hold = min(hold, max(0.0, (deadline - time.time() * 1000) / 2))
@@ -244,6 +246,7 @@ class RecordingAgent(Agent):
                 diagnostics.update(status="cancelled", error="Local decision pacing was cancelled.")
                 diagnostics["durationMs"] = round((time.perf_counter() - started) * 1000, 3)
                 raise
+        self._played_at = time.monotonic()
         diagnostics["status"] = "returned"
         diagnostics["durationMs"] = round((time.perf_counter() - started) * 1000, 3)
         return response
@@ -1089,6 +1092,10 @@ async def _one_game(
                 "deckVersionIds": [deck["id"] for deck in decks],
                 "deckNames": [deck["name"] for deck in decks],
                 "participantNames": [seat["name"] for seat in spec["seats"]],
+                "participantCountries": [
+                    (seat.get("persona") or {}).get("country") for seat in spec["seats"]
+                ],
+                "playerIds": player_ids,
                 "sessionStatus": "playing",
                 "liveScore": None,
                 "humanPlayerIds": human_ids,

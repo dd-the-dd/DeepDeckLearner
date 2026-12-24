@@ -39,6 +39,7 @@ import LeagueKeyConnection from './LeagueKeyConnection';
 import LocalDiagnostics from './LocalDiagnostics';
 import SoundSettingsSection from './SoundSettingsSection';
 import LiveMatchViewer from './LiveMatchViewer';
+import { playerFlags } from './liveTable';
 import CompetitionHistory, { CompetitionBuilder } from './LocalCompetitions';
 import { ParticipantKindPicker } from './ParticipantPicker';
 import type { LocalCompetition } from './api';
@@ -870,7 +871,7 @@ export default function PlayerApp() {
     tableView = <TableLaunch key={activeJob.id} job={activeJob} onUpdate={observeActiveJob} onClose={() => { setActiveJob(null); returnToLab(); void refresh(); }} />;
   }
 
-  if (activeSession && activeJob) tableView = <div className="full-game"><Suspense fallback={<div className="stage-loading">Opening your table…</div>}><LocalPixiTable position={activeJob.details?.position} humanPlayerIds={activeJob.details?.humanPlayerIds} deckVersionIds={activeJob.details?.deckVersionIds ?? [activeJob.details?.playerDeck?.id ?? "", activeJob.details?.opponentDeck?.id ?? ""].filter(Boolean)} engineUrl={activeJob.details?.engineUrl ?? status?.engine.url ?? "http://127.0.0.1:8787"} sessionId={activeSession} matchup={activeJob.details?.matchup ?? `${activeJob.details?.playerDeck?.name ?? "Player"} vs ${activeJob.details?.opponentDeck?.name ?? "Agent"}`} leaveRequest={leaveRequest} onClose={async (finished) => {
+  if (activeSession && activeJob) tableView = <div className="full-game"><Suspense fallback={<div className="stage-loading">Opening your table…</div>}><LocalPixiTable flags={playerFlags(activeJob.details)} position={activeJob.details?.position} humanPlayerIds={activeJob.details?.humanPlayerIds} deckVersionIds={activeJob.details?.deckVersionIds ?? [activeJob.details?.playerDeck?.id ?? "", activeJob.details?.opponentDeck?.id ?? ""].filter(Boolean)} engineUrl={activeJob.details?.engineUrl ?? status?.engine.url ?? "http://127.0.0.1:8787"} sessionId={activeSession} matchup={activeJob.details?.matchup ?? `${activeJob.details?.playerDeck?.name ?? "Player"} vs ${activeJob.details?.opponentDeck?.name ?? "Agent"}`} leaveRequest={leaveRequest} onClose={async (finished) => {
     try { if (!finished && !jobResultRecorded(activeJob)) await stopJob(activeJob.id); }
     catch (reason) {
       // The table stays open with its error: put its URL back so the address bar matches.

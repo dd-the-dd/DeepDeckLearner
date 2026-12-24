@@ -1881,6 +1881,55 @@ input:focus {
   object-fit: cover;
 }
 
+/* A click was taken: the button gives way at once, then the table says who it waits for. */
+.local-pixi-table.is-waiting, .local-pixi-table.is-waiting * { cursor: progress; }
+.local-pixi-table.is-waiting .pixi-control-primary { opacity: .55; }
+
+.table-waiting {
+  position: fixed;
+  z-index: 2010;
+  top: 4.4rem;
+  left: 50%;
+  display: flex;
+  align-items: center;
+  gap: .6rem;
+  max-width: min(30rem, 70vw);
+  margin: 0;
+  padding: .5rem .9rem;
+  border-radius: 999px;
+  background: rgba(16, 18, 22, .94);
+  color: #fff;
+  font-size: .9rem;
+  font-variant-numeric: tabular-nums;
+  transform: translateX(-50%);
+  pointer-events: none;
+  /* An answer that comes back at once shows nothing. */
+  animation: table-waiting-in .15s ease-out .15s backwards;
+}
+
+.table-waiting span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.table-waiting i {
+  flex: none;
+  width: .9rem;
+  height: .9rem;
+  border: 2px solid rgba(255, 255, 255, .3);
+  border-top-color: #fff;
+  border-radius: 50%;
+  animation: table-waiting-spin .8s linear infinite;
+}
+
+.table-waiting.nudged { animation: table-waiting-nudge .25s ease-out; }
+
+@keyframes table-waiting-in { from { opacity: 0; } }
+@keyframes table-waiting-spin { to { transform: rotate(360deg); } }
+@keyframes table-waiting-nudge { 40% { transform: translateX(-50%) scale(1.08); } }
+
+@media (prefers-reduced-motion: reduce) {
+  .table-waiting, .table-waiting.nudged { animation: none; }
+  .table-waiting i { animation-duration: 3s; }
+}
+
 /* What the computer just played, beside the table. It never takes a click. */
 .opponent-play {
   position: fixed;
