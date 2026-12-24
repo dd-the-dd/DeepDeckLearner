@@ -18,13 +18,13 @@ def test_relaxed_human_defaults_have_no_hidden_two_hour_cutoff() -> None:
 
 
 def test_ai_only_defaults_stay_bounded() -> None:
-    assert local_play_settings({}, seats=4, has_human=False)["matchTimeoutSeconds"] == 600
+    assert local_play_settings({}, seats=4, has_human=False)["matchTimeoutSeconds"] == 1_200
     with pytest.raises(ValueError, match="AI-only"):
         local_play_settings({"match_timeout_seconds": None}, seats=2, has_human=False)
 
 
 @pytest.mark.parametrize("speed", ["1ms", "10ms", "100ms"])
-@pytest.mark.parametrize("limit", [60, 180, 600])
+@pytest.mark.parametrize("limit", [60, 180, 600, 1_200])
 def test_new_local_pacing_and_match_limits_are_preserved(speed, limit):
     settings = local_play_settings(
         {"ai_speed": speed, "match_timeout_seconds": limit}, seats=2, has_human=False

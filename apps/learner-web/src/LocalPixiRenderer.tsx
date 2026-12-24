@@ -34,6 +34,7 @@ import { missingArtworkRequests, resolveMissingArtwork, type ArtworkRequest } fr
 import { PIXI_LABELS } from './pixiLabels';
 import { useIdleControls } from './idleControls';
 import { gameLogEntries } from './gameLog';
+import OpponentPlayPanel from './OpponentPlayPanel';
 import SideboardScreen, { matchScoreLabel, noSideboardNote, sideboardDecision } from './SideboardScreen';
 import {
   cardOrderLegend,
@@ -686,12 +687,14 @@ function abstractResolutionLabel(action: any, projection: Projection) {
   return label;
 }
 
-export default function LocalPixiRenderer({ deckSelections, cardCatalog: replayCardCatalog, matchContext = null, matchup, mode = "play", view, onAction, onActionSequence, actionsBusy = false, onExit, spectatorPerspective, onSpectatorPerspectiveChange, soundEpoch = 0, controlledPlayerId, onHideHand, playbackControls, directorViews, frameIndex = 0, playing = true, onPlaybackRate, onHold }: {
+export default function LocalPixiRenderer({ flags, deckSelections, cardCatalog: replayCardCatalog, matchContext = null, matchup, mode = "play", view, onAction, onActionSequence, actionsBusy = false, onExit, spectatorPerspective, onSpectatorPerspectiveChange, soundEpoch = 0, controlledPlayerId, onHideHand, playbackControls, directorViews, frameIndex = 0, playing = true, onPlaybackRate, onHold }: {
   deckSelections: DeckPresentation[];
   cardCatalog?: Record<string, unknown>;
   /** Spectator views only (`mode="replay"`): decklists, top cards, plans and answers per seat. */
   matchContext?: MatchContext | null;
   matchup: string;
+  /** Each player's flag, by Engine player id, drawn before the name. */
+  flags?: Record<string, { name: string; url: string }>;
   mode?: "play" | "replay";
   controlledPlayerId?: string;
   onHideHand?: () => void;
@@ -917,6 +920,17 @@ export default function LocalPixiRenderer({ deckSelections, cardCatalog: replayC
     [projection.players],
   );
   const gameLog = useMemo(() => gameLogEntries(view, controlledPlayerId ?? localPlayerKey), [view, controlledPlayerId, localPlayerKey]);
+  // Kept by value: the host may rebuild the same flags at each render.
+  const flagsKey = JSON.stringify(flags ?? null);
+  const playerFlags = useMemo(() => JSON.parse(flagsKey) as typeof flags | null, [flagsKey]);
+  // Cards this player may see, by id: what the opponent's play panel can name and show.
+  const visibleCard = useCallback((id: string) => {
+    // The Engine sends every hand; the other players' stay face down here as on the table.
+    if ((projection.players ?? []).some((player: any) => player.role !== "human"
+      && (player.zones?.hand ?? []).some((card: any) => String(card?.id) === id && !card?.knownToViewer))) return null;
+    const card = projectedCardById(projection, id);
+    return card?.name && !card.faceDown && !card.state?.faceDown && !recordedCardIsHidden(card) ? { id, name: String(card.name), imageUrl: card.imageUrl } : null;
+  }, [projection]);
   const activeStackPlayback = stackPlaybackQueue[0];
   const [settledStackId, setSettledStackId] = useState('');
   const visualMarker = useMemo(() => ({ view, epoch: soundEpoch, stack: activeStackPlayback }), [view, soundEpoch, activeStackPlayback]);
@@ -949,6 +963,7 @@ export default function LocalPixiRenderer({ deckSelections, cardCatalog: replayC
       return sceneWithStackPlayback(
         {
           ...base,
+          players: playerFlags ? base.players.map((player: any) => ({ ...player, flag: playerFlags[player.id] })) : base.players,
           // A new key tells the live broadcast that the next game of the series starts.
           gameKey: String(view.sessionId ?? ''),
           controls: { ...base.controls, ...quickPlayControls },
@@ -963,7 +978,7 @@ export default function LocalPixiRenderer({ deckSelections, cardCatalog: replayC
         activeStackPlayback,
       );
     },
-    [activeStackPlayback, attackLocked, gameLog, interaction, isReplay, matchLabel, matchup, projection, quickPlayControls, spectatorPerspective, view, visualMarker],
+    [activeStackPlayback, attackLocked, playerFlags, gameLog, interaction, isReplay, matchLabel, matchup, projection, quickPlayControls, spectatorPerspective, view, visualMarker],
   );
   // One "Attack all" / "Clear attackers" sequence at a time; clicks meanwhile are ignored.
   const sequenceHandlerRef = useRef(onActionSequence);
@@ -1580,6 +1595,7 @@ export default function LocalPixiRenderer({ deckSelections, cardCatalog: replayC
         <img src={notePreview.imageUrl} alt="" />
       </div>}
     </aside>}
+    {!isReplay && !hoveredCard && !sideboarding && <OpponentPlayPanel sessionId={String(view.sessionId ?? '')} state={projection.state} cardById={visibleCard} image={card => <TableCardImage url={card.imageUrl} name={card.name} />} />}
     {hoveredCard?.imageUrl && <div className="pixi-hover-preview" aria-hidden="true">
       <TableCardImage url={hoveredCard.imageUrl} name={hoveredCard.name} />
     </div>}

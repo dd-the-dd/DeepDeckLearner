@@ -74,7 +74,8 @@ from byes. Knockout draws require an explicit retry, not a randomly chosen winne
 
 New local setups offer AI pacing of 1, 10 or 100 milliseconds (default 1ms),
 turn limits of 20, 30, 40, 60 or 100 (default 60), and timed-match limits of
-1, 3 or 10 minutes (AI-only default 10 minutes). Human tables retain the
+1, 3, 10, 20, 30 or 60 minutes (AI-only default 20 minutes; it can be changed on
+an unfinished event, for the matches that start after). Human tables retain the
 explicit relaxed/no-clock option. Previously saved values remain readable and
 accepted; existing competitions and replay metadata are not silently migrated.
 

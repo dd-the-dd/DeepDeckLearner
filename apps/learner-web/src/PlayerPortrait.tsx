@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react';
+import { isValidElement, type ReactNode } from 'react';
 import { seededRandom } from './competition-helpers';
 import './player-portrait.css';
 
@@ -98,6 +98,21 @@ export const FLAGS: Record<string, Flag> = {
   ch: { name: 'Switzerland', draw: <><rect width="24" height="16" fill="#da291c" /><rect x="10.5" y="3.5" width="3" height="9" fill="#fff" /><rect x="7.5" y="6.5" width="9" height="3" fill="#fff" /></> },
   ca: { name: 'Canada', draw: <>{bands(['#d80621', '#fff', '#d80621'], true, [1, 2, 1])}<path d="M12 3.5l1 2 1.5-.6-.6 2.6 1.6-1-.3 1.6 1.3.4-2.6 1.6.3 1.2H12.6v1.6h-1.2v-1.6H9.8l.3-1.2-2.6-1.6 1.3-.4-.3-1.6 1.6 1-.6-2.6 1.5.6z" fill="#d80621" /></> },
 };
+
+function svgText(node: ReactNode): string {
+  if (Array.isArray(node)) return node.map(svgText).join('');
+  if (!isValidElement<Record<string, unknown> & { children?: ReactNode }>(node)) return '';
+  const { children, ...attributes } = node.props;
+  if (typeof node.type !== 'string') return svgText(children);
+  return `<${node.type}${Object.entries(attributes).map(([key, value]) => ` ${key}="${String(value)}"`).join('')}/>`;
+}
+
+/** A flag as an image, for the table: Pixi draws the players' names itself. */
+// eslint-disable-next-line react-refresh/only-export-components -- shared with the table.
+export function flagImage(code?: string | null): { name: string; url: string } | undefined {
+  const flag = code ? FLAGS[code.toLowerCase()] : undefined;
+  return flag && { name: flag.name, url: `data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="24" height="16" viewBox="0 0 24 16">${svgText(flag.draw)}</svg>`)}` };
+}
 
 /** A small country flag, for fun; nothing for a country it cannot draw. */
 export function CountryFlag({ code, language }: { code?: string; language?: string }) {

@@ -583,6 +583,38 @@ def test_sync_all_plans_both_directions_and_applies_only_confirmed_items(
     assert report["toLeague"] == [] and report["skipped"][0]["key"] == local_only["id"]
 
 
+def test_sync_all_leaves_unchecked_decks_alone_until_checked_again(
+    tmp_path: Path, site: Site
+) -> None:
+    local = deck_workshop.create_deck(tmp_path, {"name": "Local Only", "format": "legacy"})
+    _site_deck(site, "site-only", "Site Only")
+    deck_sync.set_sync_excluded(tmp_path, ["site-only", local["id"]], True)
+    plan = deck_sync.plan_sync_all(tmp_path)
+    assert all(item["excluded"] for item in plan["items"])
+    # Left alone even if a page confirms them.
+    expected = {item["key"]: item["action"] for item in plan["items"]}
+    report = deck_sync.apply_sync_all(tmp_path, {}, expected)
+    assert report["toLocal"] == [] and report["toLeague"] == [] and len(report["skipped"]) == 2
+
+    deck_sync.set_sync_excluded(tmp_path, [local["id"]], False)
+    report = deck_sync.apply_sync_all(tmp_path, {}, expected)
+    assert [item["name"] for item in report["toLeague"]] == ["Local Only"]
+    # A copy made here another way keeps the choice of its site deck.
+    imported = deck_sync.import_server_workspace(tmp_path, "site-only")
+    items = {item["key"]: item for item in deck_sync.plan_sync_all(tmp_path)["items"]}
+    assert items[imported["id"]]["excluded"] is True and items[local["id"]]["excluded"] is False
+
+
+def test_the_unchecked_decks_route_checks_its_input(tmp_path: Path, monkeypatch) -> None:
+    client = TestClient(create_app(tmp_path))
+    route = "/api/v1/deck-workshop/sync-all/excluded"
+    assert client.put(route, json={"ids": ["one"], "excluded": True}).status_code == 403
+    headers = _token(client)
+    assert client.put(route, json={"ids": "one"}, headers=headers).status_code == 422
+    saved = client.put(route, json={"ids": ["one"], "excluded": True}, headers=headers)
+    assert saved.json() == {"ids": ["one"]}
+
+
 def test_bulk_delete_keeps_decks_in_use_and_backs_up_the_rest(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setenv("DEEPDECK_API_KEY", "test-token")
     monkeypatch.setattr(deck_workshop, "_scryfall_card", lambda name: {"id": "x", "name": name})

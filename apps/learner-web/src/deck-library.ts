@@ -13,9 +13,6 @@ export const TAG_HINTS: Record<string, string> = {
 /** The class of a deck tag chip: the owner tags have their own look, any other tag is plain. */
 export const tagClass = (tag: string) => `deck-tag deck-tag-${(OWNER_TAGS as readonly string[]).includes(tag) ? tag : 'free'}`;
 
-/** Pseudo folders: decks only on this computer, and other players' decks downloaded here. */
-export const LOCAL_FOLDER = 'local:only-here';
-export const DOWNLOADED_FOLDER = 'local:downloaded';
 const formatFolder = (format: string) => `format:${format}`;
 
 /** One deck on the Decks page, whatever its source. */
@@ -51,9 +48,10 @@ export type LibraryFolder = { id: string; name: string; parentId: string | null;
 const sectionCount = (deck: DeckWorkspaceSummary, sections: string[]) =>
   sections.reduce((sum, section) => sum + (deck.sectionCounts?.[section] ?? 0), 0);
 
-/** The rows and folders of the Decks page. With a League account, the League's decks and folders
- * lead; decks never sent to the League sit in "Only on this computer". Offline, decks are filed by
- * format. Other players' downloaded decks sit in "Downloaded". */
+/** The rows and folders of the Decks page. With a League account, the folders are the League's and
+ * only those: a deck never sent to the League sits at the top, outside them. Offline, decks are
+ * filed by format. A League deck downloaded as a list too is one deck, not two; what is left of
+ * the downloads are decks that are not in the League library, usually other players'. */
 export function libraryRows({ league, workspaces, downloaded }: {
   league: { decks: LeagueLibraryDeck[]; folders: LeagueDeckFolder[] } | null;
   workspaces: DeckWorkspaceSummary[];
@@ -61,6 +59,7 @@ export function libraryRows({ league, workspaces, downloaded }: {
 }): { rows: LibraryRow[]; folders: LibraryFolder[] } {
   const rows: LibraryRow[] = [];
   const linked = new Set<string>();
+  const mine = new Set([...(league?.decks ?? []).map((deck) => deck.id), ...workspaces.flatMap((deck) => deck.syncStatus?.deckId ? [deck.syncStatus.deckId] : [])]);
   const playbooks = new Map(downloaded.map((deck) => [deck.id, deck.playbook]));
   const byLocal = new Map(workspaces.map((deck) => [deck.id, deck]));
   for (const deck of league?.decks ?? []) {
@@ -83,26 +82,25 @@ export function libraryRows({ league, workspaces, downloaded }: {
       key: `local:${deck.id}`, localId: deck.id, name: deck.name, format, colors: deck.colors,
       main: sectionCount(deck, ['main', 'commander', 'companion']), side: sectionCount(deck, ['sideboard']),
       rating: null, ratingGames: 0, updatedAt: deck.updatedAt ?? '', tags: deck.tags ?? [],
-      folderId: league ? LOCAL_FOLDER : formatFolder(format),
+      folderId: league ? null : formatFolder(format),
       keyCards: (deck.keyCards ?? []).map((name) => ({ name })), here: true, localChanged: false,
       playbook: playbooks.get(deck.id) ?? deck.playbook,
     });
   }
   const workspaceIds = new Set(workspaces.map((deck) => deck.id));
   for (const deck of downloaded) {
-    if (workspaceIds.has(deck.id) || deck.id.startsWith('localdeck-')) continue;
+    if (workspaceIds.has(deck.id) || deck.id.startsWith('localdeck-') || (deck.deckId && mine.has(deck.deckId))) continue;
+    const format = (deck.format ?? '').toLowerCase();
     rows.push({
-      key: `download:${deck.id}`, downloaded: deck, name: deck.name, format: (deck.format ?? '').toLowerCase(), colors: deck.colors,
+      key: `download:${deck.id}`, downloaded: deck, name: deck.name, format, colors: deck.colors,
       main: deck.playableCardCount ?? null, side: null, rating: null, ratingGames: 0, updatedAt: '', tags: [],
-      folderId: DOWNLOADED_FOLDER, keyCards: deck.coverCard ? [{ name: deck.coverCard.name, imageUri: deck.coverCard.imageUrl }] : [],
+      folderId: league ? null : formatFolder(format), keyCards: deck.coverCard ? [{ name: deck.coverCard.name, imageUri: deck.coverCard.imageUrl }] : [],
       here: true, localChanged: false, playbook: deck.playbook,
     });
   }
   const folders: LibraryFolder[] = league
     ? league.folders.map((folder) => ({ id: folder.id, name: folder.name, parentId: folder.parentId ?? null }))
-    : [...new Set(rows.filter((row) => !row.downloaded).map((row) => row.format))].sort().map((format) => ({ id: formatFolder(format), name: formatLabel(format), parentId: null, pseudo: true }));
-  if (league && rows.some((row) => row.folderId === LOCAL_FOLDER)) folders.push({ id: LOCAL_FOLDER, name: 'Only on this computer', parentId: null, pseudo: true });
-  if (rows.some((row) => row.folderId === DOWNLOADED_FOLDER)) folders.push({ id: DOWNLOADED_FOLDER, name: 'Downloaded from the League', parentId: null, pseudo: true });
+    : [...new Set(rows.map((row) => row.format))].sort().map((format) => ({ id: formatFolder(format), name: formatLabel(format), parentId: null, pseudo: true }));
   return { rows, folders };
 }
 

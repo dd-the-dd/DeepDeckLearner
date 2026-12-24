@@ -395,6 +395,32 @@ def test_parallel_failure_lets_running_matches_finish_before_pausing(
     assert sum(m["status"] == "error" for m in resumed["matches"]) == 0
 
 
+def test_time_per_match_changes_for_the_matches_that_start_after(tmp_path: Path) -> None:
+    store, manager = service(tmp_path)
+    c = event("round_robin", 4, parallel_matches=1, match_timeout_seconds=600)
+    store._save(c)
+    store.tick(c)
+    assert manager.requests[0]["match_timeout_seconds"] == 600
+    manager.jobs["1"].update(status="failed", logs=["The table reached its safety limit."])
+    store.tick(c)
+    assert c["status"] == "paused"
+
+    changed = store.set_match_timeout(c["id"], 1_200)
+    assert changed["status"] == "paused"
+    assert changed["playSettings"]["matchTimeoutSeconds"] == 1_200
+    resumed = store.control(c["id"], "resume")
+    store.tick(resumed)
+    assert manager.requests[1]["match_timeout_seconds"] == 1_200
+
+    for wrong in (5, None, "long"):
+        with pytest.raises(ValueError, match="Match safety limit"):
+            store.set_match_timeout(c["id"], wrong)
+    resumed["status"] = "completed"
+    store._save(resumed)
+    with pytest.raises(ValueError, match="over"):
+        store.set_match_timeout(c["id"], 1_200)
+
+
 def test_resume_while_other_matches_finish_requeues_the_failed_match(
     tmp_path: Path, monkeypatch: Any
 ) -> None:
@@ -637,6 +663,32 @@ def _agents_with_decks(root: Path) -> None:
             ),
             encoding="utf-8",
         )
+
+
+def test_random_decks_come_only_from_the_chosen_tags(tmp_path: Path, monkeypatch: Any) -> None:
+    monkeypatch.setattr(competitions.deck_legality, "check", lambda root, deck: {"status": "legal"})
+    _agents_with_decks(tmp_path)
+    path = tmp_path / ".deepdeck" / "decks" / "deck-a2.json"
+    path.write_text(json.dumps({**json.loads(path.read_text("utf-8")), "tags": ["Meta"]}), "utf-8")
+    store, _ = service(tmp_path)
+    monkeypatch.setattr(store, "_start", lambda: None)
+    payload = {
+        "type": "round_robin",
+        "deck_tags": ["meta"],
+        "entrants": [
+            {"agent_id": "random", "name": "Random agent"},
+            {"agent_id": "programmatic-aaaaaaaaaaaa", "deck_id": "random", "name": "Mine"},
+        ],
+    }
+    for seed in range(4):
+        drawn = store.create({**payload, "seed": seed})
+        assert {p["deck_id"] for p in drawn["entrants"]} == {"deck-a2"}
+        assert drawn["parameters"]["deckTags"] == ["meta"]
+    untagged = {"agent_id": "programmatic-bbbbbbbbbbbb", "deck_id": "random", "name": "Other"}
+    with pytest.raises(ValueError, match="masters no deck tagged meta"):
+        store.create({**payload, "entrants": [payload["entrants"][1], untagged]})
+    with pytest.raises(ValueError, match="Deck tags must be a list"):
+        store.create({**payload, "deck_tags": "meta"})
 
 
 def test_random_agents_and_decks_are_drawn_once_at_start_from_the_seed(

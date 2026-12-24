@@ -14,7 +14,7 @@ import {
 
 import AgentStudio, {type AgentCreationDeck} from "./AgentWorkspace";
 import AgentLeaguePool, {type AgentLeaguePoolProps} from './AgentLeaguePool';
-import PlaySettings, { DEFAULT_PLAY_SETTINGS, playSettingsPayload, type PlaySettingsDraft } from './PlaySettings';
+import PlaySettings, { DEFAULT_MATCH_LIMIT, DEFAULT_PLAY_SETTINGS, playSettingsPayload, type PlaySettingsDraft } from './PlaySettings';
 import ReplayHub from './ReplayLibrary';
 import AsyncActionButton from "./AsyncActionButton";
 import DeckWorkshop from "./DeckWorkshop";
@@ -39,6 +39,7 @@ import LeagueKeyConnection from './LeagueKeyConnection';
 import LocalDiagnostics from './LocalDiagnostics';
 import SoundSettingsSection from './SoundSettingsSection';
 import LiveMatchViewer from './LiveMatchViewer';
+import { playerFlags } from './liveTable';
 import CompetitionHistory, { CompetitionBuilder } from './LocalCompetitions';
 import { ParticipantKindPicker } from './ParticipantPicker';
 import type { LocalCompetition } from './api';
@@ -213,7 +214,7 @@ export function PlayHub({
   const [error, setError] = useState("");
   const [preparations, setPreparations] = useState<PlayPreparations>(() => initialDraft?.preparations ?? initialPreparations(agents, preferredAgent));
   useEffect(() => {onDraftChange?.({mode, games, preparations});}, [mode, games, preparations, onDraftChange]);
-  const batchFromTable = (table: PlayPreparation): PlayPreparation => ({...table, settings: {...DEFAULT_PLAY_SETTINGS, matchLimit: '600'}});
+  const batchFromTable = (table: PlayPreparation): PlayPreparation => ({...table, settings: {...DEFAULT_PLAY_SETTINGS, matchLimit: DEFAULT_MATCH_LIMIT}});
   const preparation = mode === 'batch' ? preparations.batch ?? batchFromTable(preparations.table) : preparations.table;
   const {format, seats, settings: playSettings} = preparation;
   function updatePreparation(update: (current: PlayPreparation) => PlayPreparation) {
@@ -251,7 +252,7 @@ export function PlayHub({
   const seatPools = seats.map(seat => playPool(seat, format, agents, decks));
   const emptyRandomSeat = seats.findIndex((seat, index) => (seat.deckId === 'random' || seat.kind === 'agent' && seat.agentId === 'random') && Boolean(seatPools[index].problem));
   useEffect(() => {
-    setPlaySettings((current) => ({ ...current, matchLimit: !hasHuman && !current.matchLimit ? '600' : current.matchLimit,
+    setPlaySettings((current) => ({ ...current, matchLimit: !hasHuman && !current.matchLimit ? DEFAULT_MATCH_LIMIT : current.matchLimit,
       startingSeat: !['random', 'rotate'].includes(current.startingSeat) && Number(current.startingSeat) > seats.length ? 'rotate' : current.startingSeat }));
   }, [hasHuman, seats.length, mode]);
 
@@ -870,7 +871,7 @@ export default function PlayerApp() {
     tableView = <TableLaunch key={activeJob.id} job={activeJob} onUpdate={observeActiveJob} onClose={() => { setActiveJob(null); returnToLab(); void refresh(); }} />;
   }
 
-  if (activeSession && activeJob) tableView = <div className="full-game"><Suspense fallback={<div className="stage-loading">Opening your table…</div>}><LocalPixiTable position={activeJob.details?.position} humanPlayerIds={activeJob.details?.humanPlayerIds} deckVersionIds={activeJob.details?.deckVersionIds ?? [activeJob.details?.playerDeck?.id ?? "", activeJob.details?.opponentDeck?.id ?? ""].filter(Boolean)} engineUrl={activeJob.details?.engineUrl ?? status?.engine.url ?? "http://127.0.0.1:8787"} sessionId={activeSession} matchup={activeJob.details?.matchup ?? `${activeJob.details?.playerDeck?.name ?? "Player"} vs ${activeJob.details?.opponentDeck?.name ?? "Agent"}`} leaveRequest={leaveRequest} onClose={async (finished) => {
+  if (activeSession && activeJob) tableView = <div className="full-game"><Suspense fallback={<div className="stage-loading">Opening your table…</div>}><LocalPixiTable flags={playerFlags(activeJob.details)} position={activeJob.details?.position} humanPlayerIds={activeJob.details?.humanPlayerIds} deckVersionIds={activeJob.details?.deckVersionIds ?? [activeJob.details?.playerDeck?.id ?? "", activeJob.details?.opponentDeck?.id ?? ""].filter(Boolean)} engineUrl={activeJob.details?.engineUrl ?? status?.engine.url ?? "http://127.0.0.1:8787"} sessionId={activeSession} matchup={activeJob.details?.matchup ?? `${activeJob.details?.playerDeck?.name ?? "Player"} vs ${activeJob.details?.opponentDeck?.name ?? "Agent"}`} leaveRequest={leaveRequest} onClose={async (finished) => {
     try { if (!finished && !jobResultRecorded(activeJob)) await stopJob(activeJob.id); }
     catch (reason) {
       // The table stays open with its error: put its URL back so the address bar matches.
