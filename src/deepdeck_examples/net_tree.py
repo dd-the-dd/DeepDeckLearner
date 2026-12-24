@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import gc
 import json
 import math
 import os
@@ -35,6 +36,7 @@ from typing import Any
 
 from deepdeck_agent import Action, Agent, Decision, DecisionResponse
 
+from .effect_graph.petri_net import NetTooLarge
 from .effect_graph.scenarios import Choice, Line
 from .effect_graph.turn_tree import TurnTree
 from .effect_graph.win_share import OutOfTime
@@ -161,18 +163,22 @@ class _TreePlanner(AdversarialPlannerAgent):
         """By card (its id; the decks keep them): 0 it was seen, else the rank of the assumed deck it is from."""
 
     def _built(self, deck: list[Mapping[str, Any]], mine: Sequence[Mapping[str, Any]],
-               seen: Sequence[Mapping[str, Any]], depth: int) -> Any:
-        """The net; one too large to search is made again with the likeliest deck only, or the cards seen."""
+               seen: Sequence[Mapping[str, Any]], depth: int, most: int | None = None) -> Any:
+        """The net; one too large to search is made again with the likeliest deck only, or the cards seen. The build
+        stops at twice the size: finished, such a net took a gigabyte only to be refused."""
         decks = tuple(d.id for d in self.assumed)
         limit = self._limits.get(decks, len(decks))
         while True:
             cards = [c for c in seen if self._place.get(id(c), 0) <= limit]
-            built = super()._built(deck, mine, cards, depth)
-            size = len(built[0].transitions)
-            if size <= LARGE or limit == 0 or not any(self._place.get(id(c), 0) for c in cards):
+            guessed = limit > 0 and any(self._place.get(id(c), 0) for c in cards)
+            built = None
+            with contextlib.suppress(NetTooLarge):
+                built = super()._built(deck, mine, cards, depth, 2 * LARGE if guessed else most)
+            if built is not None and (not guessed or len(built[0].transitions) <= LARGE):
                 return built
-            del built
-            limit = self._limits[decks] = min(limit - 1, 1) if size < 2 * LARGE else 0
+            limit = self._limits[decks] = min(limit - 1, 1) if built is not None else 0
+            built = None
+            gc.collect()  # (a net and its builder hold each other: they would stay until the next full collection)
 
     def _set_deck(self, cards: Sequence[Any]) -> None:
         main = [c for c in cards if not isinstance(c, Mapping)
@@ -330,7 +336,7 @@ class TurnTreeAgent(NetValueAgent):
         game kept them all, gigabytes. The last ones stay, and the one the decision was read on."""
         planner = self.planner
         used = self._at[1].net if self._at is not None else None
-        size = 0
+        size = dropped = 0
         for back, key in enumerate(reversed(list(planner._nets))):
             full = planner._nets[key][0]
             size += len(full.transitions)
@@ -341,10 +347,14 @@ class TurnTreeAgent(NetValueAgent):
             if any(net is used for net in nets):
                 continue
             del planner._nets[key]
+            dropped += len(full.transitions)
             planner._pruned.pop(id(full), None)
             for net in nets:
                 for tables in (planner._andor, self._attached, self._searches, self._trees):
                     tables.pop(id(net), None)
+        if dropped > LARGE:
+            full = pruned = nets = None  # type: ignore[assignment]
+            gc.collect()
 
     def _trace(self, decision: Decision, response: DecisionResponse, seconds: float) -> None:
         """One line per decision in the file `DEEPDECK_AGENT_TRACE` names, to follow a game as it is played."""

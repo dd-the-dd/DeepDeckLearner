@@ -238,7 +238,8 @@ class NetBuilder(StackBuilder):
 
 
 def build_petri_net(deck_a: Sequence[Mapping[str, Any]], deck_b: Sequence[Mapping[str, Any]] = (),
-                    *, zero_test_library: bool = False, known_depth: int = 0) -> PetriNet:
+                    *, zero_test_library: bool = False, known_depth: int = 0,
+                    most: int | None = None) -> PetriNet:
     """Pure function: two compiled decklists (with Engine `rules`) to an executable Petri net.
     `deck_a` is side "me", `deck_b` side "opponent".
 
@@ -250,17 +251,22 @@ def build_petri_net(deck_a: Sequence[Mapping[str, Any]], deck_b: Sequence[Mappin
     new one (at most `KIND_PASSES` builds).
 
     `known_depth`: how many cards on top of a library the net keeps known in order, at least
-    `KNOWN_DEPTH` and at most `KNOWN_DEPTH_CAP` (`known_library_depth` reads it from a decision)."""
+    `KNOWN_DEPTH` and at most `KNOWN_DEPTH_CAP` (`known_library_depth` reads it from a decision).
+    `most`: `NetTooLarge` is raised as soon as a build has more transitions (before the duplicates merge)."""
     seed: dict[tuple[str, str], Mapping[str, Any]] | None = None
     builder = NetBuilder(deck_a, deck_b, zero_test_library=zero_test_library, known_depth=known_depth)
+    builder.net.most = most
     net = builder.build()
     for _ in range(KIND_PASSES - 1):
         known = set(seed) if seed is not None else set(net.builder_base_kinds)
         if set(net.kinds) <= known:
             break
         seed = {key: dict(info) for key, info in net.kinds.items()}
-        net = NetBuilder(deck_a, deck_b, zero_test_library=zero_test_library, seed_kinds=seed,
-                         known_depth=known_depth, graph=builder.graph).build()
+        again = NetBuilder(deck_a, deck_b, zero_test_library=zero_test_library, seed_kinds=seed,
+                           known_depth=known_depth, graph=builder.graph)
+        again.net.most = most
+        net = again.build()
+    net.most = None
     return net
 
 

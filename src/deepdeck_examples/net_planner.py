@@ -391,9 +391,10 @@ class NetPlannerAgent(Agent):
         return key, list(mine.values()), list(seen.values())
 
     def _built(self, deck: Sequence[Mapping[str, Any]], mine: Sequence[Mapping[str, Any]],
-               seen: Sequence[Mapping[str, Any]], known_depth: int) -> tuple[PetriNet, NetSearch]:
+               seen: Sequence[Mapping[str, Any]], known_depth: int,
+               most: int | None = None) -> tuple[PetriNet, NetSearch]:
         """The net of those cards. It reads no state of the agent's but `light`: another thread may ask."""
-        net = build_petri_net([*deck, *mine], list(seen), known_depth=known_depth)
+        net = build_petri_net([*deck, *mine], list(seen), known_depth=known_depth, most=most)
         return net, NetSearch(net, "me", relaxation=Relaxation(net, "me", compiled=False) if self.light else None)
 
     def _reason(self, net: PetriNet, chosen: str, result: SearchResult) -> str:

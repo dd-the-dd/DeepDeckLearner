@@ -9,6 +9,7 @@ from typing import Any
 import pytest
 from deepdeck_agent import Agent
 
+from deepdeck_examples.effect_graph.petri_net import NetTooLarge, PetriNet, Transition
 from deepdeck_examples.local_batch import _tree_variant, number_copies, runner_key, seat_variant
 from deepdeck_examples.net_adversary import AdversarialPlannerAgent
 from deepdeck_examples.net_tree import (
@@ -122,13 +123,16 @@ def test_a_long_game_keeps_the_last_nets_only(size: int, kept: int) -> None:
     assert set(agent._trees) == set(agent._searches) == set(agent.planner._andor) == {id(net) for net in left}
 
 
-@pytest.mark.parametrize(("size", "names"), [(LARGE, "abc"), (LARGE + 1, "ab"), (2 * LARGE, "a")])
+@pytest.mark.parametrize(("size", "names"), [(LARGE, "abc"), (LARGE + 1, "ab"), (2 * LARGE + 1, "a")])
 def test_a_net_too_large_is_made_with_fewer_guessed_cards(size: int, names: str, monkeypatch: pytest.MonkeyPatch) -> None:
     made: list[str] = []
 
-    def build(self: Any, deck: Any, mine: Any, seen: Any, depth: int) -> Any:
+    def build(self: Any, deck: Any, mine: Any, seen: Any, depth: int, most: int | None = None) -> Any:
         made.append("".join(c["name"] for c in seen))
-        return SimpleNamespace(transitions=range(size if len(made) == 1 else 1)), None
+        n = size if len(made) == 1 else 1
+        if most is not None and n > most:
+            raise NetTooLarge(most)
+        return SimpleNamespace(transitions=range(n)), None
 
     monkeypatch.setattr(AdversarialPlannerAgent, "_built", build)
     planner = TurnTreeAgent(Quiet()).planner
@@ -139,3 +143,13 @@ def test_a_net_too_large_is_made_with_fewer_guessed_cards(size: int, names: str,
     assert made[-1] == names and len(made) <= 2
     planner._built([], [], seen, 1)
     assert made[-1] == names and len(made) <= 3  # (what was too large is not tried again)
+
+
+def test_a_net_stops_growing_at_its_most() -> None:
+    net = PetriNet(["me", "opponent"])
+    net.most = 2
+    net.add(Transition("a", "cast"))
+    net.add(Transition("b", "cast"))
+    with pytest.raises(NetTooLarge):
+        net.add(Transition("c", "cast"))
+    assert len(net.transitions) == 2

@@ -215,11 +215,17 @@ class Transition:
         return item
 
 
+class NetTooLarge(Exception):
+    """The net being built has more transitions than its `most`."""
+
+
 class PetriNet:
     def __init__(self, players: Sequence[str]) -> None:
         self.players = tuple(players)
         self.places: dict[str, Place] = {}
         self.transitions: dict[str, Transition] = {}
+        self.most: int | None = None
+        """The transitions it may have while it is built (`NetTooLarge` beyond); None: any number."""
         self.unclassified: Counter[str] = Counter()
         """IR shapes this net could not turn into arcs (a static's modifier kind, a trigger event)."""
         self.families: Counter[str] = Counter()
@@ -275,6 +281,8 @@ class PetriNet:
 
     def add(self, transition: Transition) -> Transition:
         breathe()
+        if self.most is not None and len(self.transitions) >= self.most:
+            raise NetTooLarge(self.most)
         base, n = transition.id, 1
         while transition.id in self.transitions:
             n += 1
