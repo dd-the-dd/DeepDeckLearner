@@ -69,6 +69,8 @@ button.deck-tag { cursor: pointer; font-size: 13px; padding: 4px 11px; }
 
 .dl-tiles { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 440px), 1fr)); gap: 10px 12px; }
 .dl-tiles li { display: flex; align-items: flex-start; border: 1px solid var(--line); background: var(--panel); }
+/* Off-screen tiles are laid out only when scrolled to: a folder of 90 decks opens at once. */
+.dl-tiles li { content-visibility: auto; contain-intrinsic-size: auto 122px; }
 .dl-tiles li:hover { border-color: #17191c; }
 .dl-fan { flex: none; position: relative; width: 118px; height: 104px; margin: 8px 12px 8px 0; }
 .dl-key { position: absolute; width: 64px; height: 89px; border: 3px solid #17191c; border-radius: 4px; background: #c9c4bb; box-shadow: 0 2px 6px rgba(28, 24, 21, .25); overflow: hidden; display: flex; flex-direction: column; }
