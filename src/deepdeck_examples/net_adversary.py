@@ -1762,7 +1762,7 @@ class AdversarialPlannerAgent(NetPlannerAgent):
             planned = self._planned_aimed(decision)
             if planned is not None:
                 self._picks = None  # the trigger's target answered the step's pick
-        return planned or self._planned_picks(decision)
+        return planned or self._planned_past_passes(decision) or self._planned_picks(decision)
 
     def _planned_aimed(self, decision: Decision) -> DecisionResponse | None:
         """The target the planned card's trigger chooses as it resolves (`_aimed`)."""
@@ -1839,6 +1839,26 @@ class AdversarialPlannerAgent(NetPlannerAgent):
                                           f"{action.label or action.id}: the plan's trigger targets "
                                           f"{'the opponent' if theirs else 'me'}.")
         return None
+
+    def _planned_past_passes(self, decision: Decision) -> DecisionResponse | None:
+        """The target of a trigger the plan sets off after my next passes (`_triggers_past_passes`): with
+        nothing left for me to do but pass, the Engine goes on to the combat damage without asking me,
+        so the first I hear of the step is the target of what died there."""
+        if self._rest is None or decision.kind != "resolutionChoice":
+            return None
+        net, rest = self._rest
+        steps = _triggers_past_passes(net, rest)
+        if not steps:
+            return None
+        now = self._trigger_aims, self._trigger_players
+        self._trigger_aims = _trigger_aims(net, steps, steps[0])
+        self._trigger_players = _trigger_players(net, steps, steps[0])
+        planned = self._planned_trigger_target(decision) or self._planned_trigger_player(decision)
+        if planned is None:
+            self._trigger_aims, self._trigger_players = now  # (else: what is left of these, for the next trigger)
+        else:
+            self.counters["planned.pastPasses"] += 1
+        return planned
 
     def _planned_dredge(self, decision: Decision) -> DecisionResponse | None:
         """The card the plan dredges instead of a draw (`_dredge_after`): the option of the draw's
@@ -2498,6 +2518,21 @@ def _trigger_players(net: PetriNet, plan: Sequence[Step], step: Step | None) -> 
         if t.kind != "trigger" or t.side not in (None, "me") or aimed not in {"me", "opponent"}:
             continue
         out += [(frozenset({_fold(str(_acting_card(net, t)))}), aimed == "opponent")] * max(1, s.times)
+    return out
+
+
+def _triggers_past_passes(net: PetriNet, rest: Sequence[Step]) -> list[Step]:
+    """My first pass in `rest`, then what the plan has the Engine do from there to my next move, my other
+    passes left out ([]: a move of mine comes before any pass)."""
+    out: list[Step] = []
+    for s in rest:
+        t = net.transitions[s.transition]
+        if t.kind == "pass" and t.side in (None, "me"):
+            out = out or [s]
+        elif t.kind not in NOT_ACTIONS:
+            break
+        elif out:
+            out.append(s)
     return out
 
 
