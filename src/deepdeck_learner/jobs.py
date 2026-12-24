@@ -2135,6 +2135,11 @@ class JobManager:
                 ]
             prepared_seats.append(prepared)
 
+        if interactive and not raw.get("competition_id"):
+            from .competition_names import name_table_players
+
+            name_table_players(prepared_seats)
+
         batch_id = uuid.uuid4().hex[:16]
         batch_directory = self.root / ".deepdeck" / "batches" / batch_id
         batch_directory.mkdir(parents=True, exist_ok=False)
