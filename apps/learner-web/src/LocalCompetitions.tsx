@@ -123,12 +123,14 @@ export function CompetitionBuilder({ agents, decks = [], refreshDecks, engineUrl
     return agent ? {agent, playbook: supportsPlaybookVariant(agent) ? choice.playbook : false} : null;
   }
   const preferred = preferredPilot(defaultAgents[format] ?? '');
-  /** Who pilots this deck by default: the Default agent when it masters the deck (any deck for a
-   * random one), else the deck's latest general agent. */
+  /** Who pilots this deck by default: the Default agent, never another one in its place (null when it
+   * does not play the deck). Without a Default agent (Automatic), the deck's latest general agent. */
   function pilotFor(deckId: string, pilot: Pilot | null = preferred): Pilot | null {
     const plays = (agent: ProgrammaticAgent) => deckId === 'random' || mastersDeck(agent, deckId);
-    return pilot && plays(pilot.agent) ? pilot : defaultAgentChoice(available.filter(plays));
+    return pilot ? (plays(pilot.agent) ? pilot : null) : defaultAgentChoice(available.filter(plays));
   }
+  /** The decks left out because the Default agent does not play them, said to the player. */
+  const leftOut = (names: string[]) => names.length ? `Not added, ${preferred ? `${entrantName(preferred.agent, preferred.playbook)} does not play` : 'no agent masters'}: ${names.join(', ')}.` : '';
   const deckName = (deckId: string) => deckId === 'random' ? undefined : decks.find(d => d.id === deckId)?.name ?? available.flatMap(a => a.decks).find(d => d.id === deckId)?.name;
   /** The name an entrant gets from its pilot and deck; a name still equal to it follows a new pilot. */
   const autoName = (agent: ProgrammaticAgent | undefined, playbook: PlaybookChoice = false, deckId = 'random') => `${entrantName(agent, playbook)}${deckName(deckId) ? ` · ${deckName(deckId)}` : ''}`;
@@ -151,6 +153,8 @@ export function CompetitionBuilder({ agents, decks = [], refreshDecks, engineUrl
       const choice = pilotFor(p.deck_id, pilot);
       return choice ? repilot(p, choice) : p;
     }));
+    const kept = pilot ? entrants.filter(p => p.kind !== 'human' && !p.manual && p.agent_id !== 'random' && !pilotFor(p.deck_id, pilot)) : [];
+    setFieldNote(kept.length ? `${entrantName(pilot!.agent, pilot!.playbook)} does not play ${kept.map(p => deckName(p.deck_id) ?? p.name).join(', ')}: ${kept.length === 1 ? 'this entrant keeps its' : 'these entrants keep their'} previous agent.` : '');
   }
   const options = agentOptions(available);
   /** Deck first: every deck an available agent masters, with the library's legality where it knows the deck. */
@@ -182,13 +186,15 @@ export function CompetitionBuilder({ agents, decks = [], refreshDecks, engineUrl
    * would enter (never one that cannot be made legal), each piloted by its default pilot. */
   function addRandomDecks() {
     const entered = new Set(entrants.filter(p => p.kind !== 'human').map(p => p.deck_id));
-    const remaining = deckPool().filter(deck => !isDraft(deck) && deck.legality?.status !== 'illegal' && (includeFlagged || !deckIssue(deck)) && !entered.has(deck.id))
+    const free = deckPool().filter(deck => !isDraft(deck) && deck.legality?.status !== 'illegal' && (includeFlagged || !deckIssue(deck)) && !entered.has(deck.id));
+    const unplayed = free.filter(deck => !pilotFor(deck.id));
+    const remaining = free
       .flatMap(deck => { const pilot = pilotFor(deck.id); return pilot ? [{...pilot, deck}] : []; });
     const count = Math.max(0, Math.floor(randomCount) || 0);
     const seed = settings.seed.trim() && Number.isInteger(Number(settings.seed)) ? Number(settings.seed) + entrants.length : Math.floor(Math.random() * 2 ** 31);
     const chosen = drawDistinct(remaining, count, seededRandom(seed));
     addMany(chosen);
-    setFieldNote(chosen.length < count ? `Only ${chosen.length} deck${chosen.length === 1 ? ' was' : 's were'} not entered yet.` : '');
+    setFieldNote(chosen.length < count ? [`Only ${chosen.length} deck${chosen.length === 1 ? ' was' : 's were'} not entered yet.`, leftOut(unplayed.map(d => d.name))].filter(Boolean).join(' ') : '');
   }
   /** Every available deck of the format, with the library's legality where it knows the deck. */
   function deckPool(tagged = true): DeckSummary[] {
@@ -208,26 +214,24 @@ export function CompetitionBuilder({ agents, decks = [], refreshDecks, engineUrl
     const skipped = includeFlagged ? [] : all.filter(deckIssue);
     const pool = includeFlagged ? all : all.filter(deck => !deckIssue(deck));
     // The Default agent (the latest general agent unless the picker overrides it) pilots every
-    // deck it masters; another deck takes its own default pilot, a general agent first.
-    const chosen: EntrantOption[] = []; const orphans: string[] = []; const fallbacks: string[] = [];
+    // deck it masters; the others stay out, and the note names them.
+    const chosen: EntrantOption[] = []; const orphans: string[] = [];
     for (const deck of pool) {
       const pilot = pilotFor(deck.id);
       if (!pilot) { orphans.push(deck.name); continue; }
       chosen.push({...pilot, deck});
-      if (preferred && pilot.agent.id !== preferred.agent.id) fallbacks.push(deck.name);
     }
     addMany(chosen);
     setFieldNote([
       drafts.length ? `${drafts.length} draft deck${drafts.length === 1 ? '' : 's'} left out: pick ${drafts.length === 1 ? 'it' : 'one'} by hand on an entrant row.` : '',
       skipped.length ? `${skipped.length} deck${skipped.length === 1 ? '' : 's'} skipped, warnings or errors: ${skipped.map(d => d.name).join(', ')}.` : '',
-      orphans.length ? `Not added, no agent masters: ${orphans.join(', ')}.` : '',
-      preferred && fallbacks.length ? `${entrantName(preferred.agent, preferred.playbook)} does not master ${fallbacks.join(', ')}: another agent pilots ${fallbacks.length === 1 ? 'it' : 'them'}.` : '',
+      leftOut(orphans),
     ].filter(Boolean).join(' '));
   }
   /** A tag series: each deck with its default pilot, as Add all decks does. */
   function addTagSeries(chosen: DeckSummary[]) {
     addMany(chosen.flatMap(deck => { const pilot = pilotFor(deck.id); return pilot ? [{...pilot, deck}] : []; }));
-    setFieldNote('');
+    setFieldNote(leftOut(chosen.filter(deck => !pilotFor(deck.id)).map(deck => deck.name)));
   }
   /** "Every deck": one entrant per mastered deck of this pilot, in place of the entrant. */
   function expandDecks(entrant: DraftEntrant) {
@@ -360,7 +364,7 @@ export function CompetitionBuilder({ agents, decks = [], refreshDecks, engineUrl
     </section>
     <section className="setup-card"><header className="feature-heading"><div><span className="section-kicker">Entrants · {n}</span><h2>Build your field</h2><p>Each entrant is a player or AI with its deck choice. Human matches use shared-screen handovers on this computer; AI entries can reuse an agent with different decks or strategies. Random agents and decks are drawn once, from the tournament seed, when the competition starts.</p></div></header>
       <div className="entrant-bulk" role="group" aria-label="Add several entrants">
-        <AgentPicker className="entrant-bulk-field" label="Default agent" ariaLabel="Default agent" help="The agent that pilots every deck you add: Add all decks, Add random decks, and a deck chosen on a row. Changing it also changes the entrants already added, except those whose agent you chose on their row. By default it is the latest general agent: the format pilot that plays every imported deck, in its newest Playbook variant. A deck it does not play takes another general agent." placeholder={general ? `Latest general agent (${entrantName(general.agent, general.playbook)})` : 'Automatic (first agent that masters the deck)'} agents={agents} format={format} automaticLabel={general ? 'Automatic (first agent that masters the deck)' : undefined} agentId={defaultChoice.agentId} playbook={defaultChoice.playbook} onChange={({agentId, playbook}) => chooseDefaultAgent(agentOptionValue(agentId, playbook))} />
+        <AgentPicker className="entrant-bulk-field" label="Default agent" ariaLabel="Default agent" help="The agent that pilots every deck you add: Add all decks, Add random decks, and a deck chosen on a row. Changing it also changes the entrants already added, except those whose agent you chose on their row. By default it is the latest general agent: the format pilot that plays every imported deck, in its newest Playbook variant. A deck it does not play is left out, never given to another agent." placeholder={general ? `Latest general agent (${entrantName(general.agent, general.playbook)})` : 'Automatic (first agent that masters the deck)'} agents={agents} format={format} automaticLabel={general ? 'Automatic (first agent that masters the deck)' : undefined} agentId={defaultChoice.agentId} playbook={defaultChoice.playbook} onChange={({agentId, playbook}) => chooseDefaultAgent(agentOptionValue(agentId, playbook))} />
         {offeredTags.length > 0 && <div className="entrant-bulk-field" role="group" aria-label="Deck tags"><span className="entrant-bulk-label">Deck tags<HelpTip label="Deck tags">Only decks with at least one of the chosen tags enter: Add random decks, Add all decks, the deck menus of the entrants, and the random decks drawn when the competition starts. With no tag chosen, every deck may enter. Entrants already added stay.</HelpTip></span>
           <div className="dl-chips">{offeredTags.map(tag => { const on = deckTags.includes(tag); return <button key={tag} type="button" aria-pressed={on} className={on ? tagClass(tag) : 'deck-tag deck-tag-off'} onClick={() => setChosenTags(on ? chosenTags.filter(item => item !== tag) : [...chosenTags, tag])}>{on ? '✓ ' : ''}{tag}</button>; })}{deckTags.length > 0 && <button type="button" className="dl-link" onClick={() => setChosenTags([])}>All decks</button>}</div></div>}
         <div className="entrant-bulk-field"><span className="entrant-bulk-label">Random decks<HelpTip label="Random decks">Adds this many decks drawn at random among your legal decks of the format (with a chosen tag, if any), never one already entered, each piloted by the Default agent. With a seed in the play settings, the same draw repeats.</HelpTip></span>
