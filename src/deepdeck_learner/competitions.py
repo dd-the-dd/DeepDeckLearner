@@ -1152,6 +1152,14 @@ class CompetitionService:
             candidates = (
                 legal if include else deck_legality.clean_deck_ids(self.root, legal)
             ) or ([] if downloaded else ids)
+            # A draft deck enters only when picked by hand, never by a random draw.
+            finished = [d for d in candidates if not self._is_draft(d)]
+            if candidates and not finished:
+                raise ValueError(
+                    f"{p['name']}: every deck this agent can draw is tagged draft. "
+                    "Pick a draft deck by hand, or remove its draft tag in Decks."
+                )
+            candidates = finished
             if not candidates:
                 raise ValueError(
                     f"{p['name']}: choose a deck mastered by this agent."
@@ -1163,6 +1171,17 @@ class CompetitionService:
                 )
             deck_id = candidates[rng.randrange(len(candidates))]
             p.update(deck_id=deck_id, randomDeck=True, deckName=self._deck_name(deck_id))
+
+    def _is_draft(self, deck_id: str) -> bool:
+        """Whether the deck carries the `draft` tag (work in progress)."""
+        try:
+            deck = json.loads(
+                (self.root / ".deepdeck" / "decks" / f"{deck_id}.json").read_text(encoding="utf-8")
+            )
+        except (OSError, ValueError):
+            return False
+        tags = deck.get("tags") if isinstance(deck, dict) else None
+        return isinstance(tags, list) and "draft" in {str(t).casefold() for t in tags}
 
     def _deck_name(self, deck_id: str) -> str:
         try:

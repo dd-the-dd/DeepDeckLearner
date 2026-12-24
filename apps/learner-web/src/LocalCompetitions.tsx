@@ -8,6 +8,8 @@ import PlaySettings, { DEFAULT_PLAY_SETTINGS, playSettingsPayload } from './Play
 import { DeckArtwork } from './DeckVisuals';
 import DeckLegalityNotice from './DeckLegalityNotice';
 import { isFlaggedDeck } from './deck-readiness';
+import DeckTagSeries from './DeckTagSeries';
+import { DRAFT_TAG } from './deck-library';
 import { agentOptions, bracketLayout, drawDistinct, reseededLayout, seededRandom, type BracketNode, type EntrantOption } from './competition-helpers';
 import HelpTip from './HelpTip';
 import { EntrantBadge } from './PlayerPortrait';
@@ -171,7 +173,7 @@ export function CompetitionBuilder({ agents, decks = [], refreshDecks, engineUrl
    * would enter (never one that cannot be made legal), each piloted by its default pilot. */
   function addRandomDecks() {
     const entered = new Set(entrants.filter(p => p.kind !== 'human').map(p => p.deck_id));
-    const remaining = deckPool().filter(deck => deck.legality?.status !== 'illegal' && (includeFlagged || !deckIssue(deck)) && !entered.has(deck.id))
+    const remaining = deckPool().filter(deck => !isDraft(deck) && deck.legality?.status !== 'illegal' && (includeFlagged || !deckIssue(deck)) && !entered.has(deck.id))
       .flatMap(deck => { const pilot = pilotFor(deck.id); return pilot ? [{...pilot, deck}] : []; });
     const count = Math.max(0, Math.floor(randomCount) || 0);
     const seed = settings.seed.trim() && Number.isInteger(Number(settings.seed)) ? Number(settings.seed) + entrants.length : Math.floor(Math.random() * 2 ** 31);
@@ -186,10 +188,14 @@ export function CompetitionBuilder({ agents, decks = [], refreshDecks, engineUrl
     for (const agent of available) for (const deck of agent.decks) if (!deck.unavailable && !pool.has(deck.id)) pool.set(deck.id, decks.find(known => known.id === deck.id) ?? deck);
     return [...pool.values()];
   }
+  /** Draft decks (work in progress) enter only when picked by hand on an entrant row. */
+  const isDraft = (deck: {tags?: string[]}) => Boolean(deck.tags?.includes(DRAFT_TAG));
   const flaggedPool = deckPool().filter(deckIssue);
   function addAllDecks() {
     // By default only decks without warnings or errors; the toggle adds the others.
-    const all = deckPool();
+    const every = deckPool();
+    const drafts = every.filter(isDraft);
+    const all = every.filter(deck => !isDraft(deck));
     const skipped = includeFlagged ? [] : all.filter(deckIssue);
     const pool = includeFlagged ? all : all.filter(deck => !deckIssue(deck));
     // The Default agent (the latest general agent unless the picker overrides it) pilots every
@@ -203,16 +209,22 @@ export function CompetitionBuilder({ agents, decks = [], refreshDecks, engineUrl
     }
     addMany(chosen);
     setFieldNote([
+      drafts.length ? `${drafts.length} draft deck${drafts.length === 1 ? '' : 's'} left out: pick ${drafts.length === 1 ? 'it' : 'one'} by hand on an entrant row.` : '',
       skipped.length ? `${skipped.length} deck${skipped.length === 1 ? '' : 's'} skipped, warnings or errors: ${skipped.map(d => d.name).join(', ')}.` : '',
       orphans.length ? `Not added, no agent masters: ${orphans.join(', ')}.` : '',
       preferred && fallbacks.length ? `${entrantName(preferred.agent, preferred.playbook)} does not master ${fallbacks.join(', ')}: another agent pilots ${fallbacks.length === 1 ? 'it' : 'them'}.` : '',
     ].filter(Boolean).join(' '));
   }
+  /** A tag series: each deck with its default pilot, as Add all decks does. */
+  function addTagSeries(chosen: DeckSummary[]) {
+    addMany(chosen.flatMap(deck => { const pilot = pilotFor(deck.id); return pilot ? [{...pilot, deck}] : []; }));
+    setFieldNote('');
+  }
   /** "Every deck": one entrant per mastered deck of this pilot, in place of the entrant. */
   function expandDecks(entrant: DraftEntrant) {
     const agent = available.find(a => a.id === entrant.agent_id);
     if (!agent) return;
-    const agentDecks = agent.decks.filter(d => !d.unavailable);
+    const agentDecks = agent.decks.filter(d => !d.unavailable && !isDraft(decks.find(known => known.id === d.id) ?? d));
     setEntrants(current => {
       const base = Math.max(0, ...current.map(p => p.key));
       return current.flatMap(p => p.key !== entrant.key ? [p] : agentDecks.map((deck, i) => toEntrant({agent, playbook: entrant.playbook || false, deck}, base + i + 1)));
@@ -344,6 +356,7 @@ export function CompetitionBuilder({ agents, decks = [], refreshDecks, engineUrl
           <div className="entrant-bulk-row"><input aria-label="Number of random decks" type="number" min={1} max={Math.max(1, deckPool().length)} value={randomCount} onChange={e => setRandomCount(Number(e.target.value))} /><button type="button" disabled={!options.length || !(randomCount >= 1)} onClick={addRandomDecks}>Add {Number.isFinite(randomCount) && randomCount >= 1 ? Math.floor(randomCount) : 'N'} random deck{randomCount === 1 ? '' : 's'}</button></div></div>
         <div className="entrant-bulk-field"><span className="entrant-bulk-label">Whole collection<HelpTip label="Whole collection">Add all decks enters every deck of the format once, piloted by the Default agent. Add all agents enters each general agent and its Playbook variants, with a deck drawn at start.</HelpTip></span>
           <div className="entrant-bulk-row"><button type="button" disabled={!options.length} onClick={addAllDecks}>Add all decks</button><button type="button" disabled={!options.length} onClick={addAllAgents}>Add all agents</button></div></div>
+        <DeckTagSeries decks={deckPool()} entered={new Set(entrants.filter(p => p.kind !== 'human').map(p => p.deck_id))} pilotName={deckId => { const pilot = pilotFor(deckId); return pilot ? entrantName(pilot.agent, pilot.playbook) : null; }} onAdd={addTagSeries} />
         {flaggedPool.length > 0 && <label className="entrant-bulk-flagged"><input type="checkbox" checked={includeFlagged} onChange={event => setIncludeFlagged(event.target.checked)} /> Include decks with warnings or errors ({flaggedPool.length})</label>}
       </div>
       {fieldNote && <p className="muted entrant-bulk-note" role="status">{fieldNote}</p>}

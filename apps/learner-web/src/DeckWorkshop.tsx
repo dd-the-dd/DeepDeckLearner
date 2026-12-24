@@ -6,24 +6,26 @@ import DeckLegalityNotice from './DeckLegalityNotice';
 import CardResearch from './CardResearch';
 import DeckStudies, {type StudyDraft} from './DeckStudies';
 import { DeckPlaybookPanel } from './DeckPlaybookStatus';
-import DeckFolderBrowser from './DeckFolders';
+import DeckKeyCards from './DeckKeyCards';
+import DeckLibrary from './DeckLibrary';
 import DeckSyncAll from './DeckSyncAll';
 import {mergeStudyNotes} from './deck-studies';
 import { DeckArtwork, ManaColors, ManaCost } from './DeckVisuals';
 import Notice from './Notice';
 import { formatLabel } from './deck-search';
 import EmptyState from './EmptyState';
+import FormatPicker from './FormatPicker';
 import {
   autocompleteCards,
   ApiError,
   createDeckWorkspace,
-  deleteDeckWorkspaces,
   downloadDeck,
   forkDeckWorkspace,
   loadDeckWorkspace,
   loadDeckWorkspaces,
   loadServerDeckWorkspaces,
   importServerDeckWorkspace,
+  loadDeckLibrary,
   saveDeckWorkspace,
   syncDeckWorkspace,
   searchDeckPage,
@@ -33,6 +35,7 @@ import {
   type DeckWorkspaceSummary,
   type AccountStatus,
   type ServerDeckWorkspace,
+  type DeckLibrary as LeagueLibrary,
 } from './api';
 
 type Format = 'legacy' | 'commander';
@@ -269,10 +272,12 @@ function DeckEditor({
       <aside className="deck-editor-meta feature-card">
         <fieldset disabled={saving} style={{border:0,padding:0,margin:0,minWidth:0,display:'grid',gap:16}}>
         <label>Deck name<input value={deck.name} onChange={(event) => setDeck({ ...deck, name: event.target.value })} /></label>
+        <label>Format<FormatPicker ariaLabel="Deck format" value={deck.format} onChange={(format) => { if (format !== deck.format) void persist({ format }, `Format changed to ${formatLabel(format)}.`); }} /></label>
         <label>Game plan<textarea rows={6} value={deck.description} onChange={(event) => setDeck({ ...deck, description: event.target.value })} placeholder="What should this deck accomplish? The assistant uses this intent when teaching an agent." /></label>
         {supportsEntityLabels(initial) ? <EntityLabels tags={entityTags} collections={entityCollections} onChange={(field, value) => field === 'tags' ? setEntityTags(value) : setEntityCollections(value)} /> : <p>Restart the app after your active games finish to enable tags and collections.</p>}
         </fieldset><div className="deck-health"><span><i className={total > 0 ? 'ready' : ''} />{total > 0 ? 'Ready for experiments' : 'Add cards to play'}</span><small>Deck size, copy limits and the banned list are checked on every save.</small></div>
         <DeckPlaybookPanel deckId={deck.id} format={deck.format} />
+        <DeckKeyCards cards={deck.cards} value={deck.keyCards ?? []} disabled={saving} onChange={(keyCards) => void persist({ keyCards }, 'Key cards saved.')} />
       </aside>
 
       <section className="deck-card-editor feature-card">
@@ -333,6 +338,14 @@ export default function DeckWorkshop({
   const [serverDecks, setServerDecks] = useState<ServerDeckWorkspace[]>([]);
   const [serverLoading, setServerLoading] = useState(false);
   const [serverError, setServerError] = useState('');
+  const [league, setLeague] = useState<LeagueLibrary | null>(null);
+  const [leagueError, setLeagueError] = useState('');
+
+  async function refreshLeague() {
+    if (!account?.valid) { setLeague(null); setLeagueError(''); return; }
+    try { setLeague(await loadDeckLibrary()); setLeagueError(''); }
+    catch (reason) { setLeagueError(reason instanceof Error ? `Your League decks could not be loaded: ${reason.message}` : 'Your League decks could not be loaded.'); }
+  }
 
   async function refreshServer() {
     setServerLoading(true); setServerError('');
@@ -341,7 +354,7 @@ export default function DeckWorkshop({
     finally { setServerLoading(false); }
   }
 
-  useEffect(() => { if (account?.valid) void refreshServer(); else setServerDecks([]); }, [account?.valid]);
+  useEffect(() => { if (account?.valid) void refreshServer(); else setServerDecks([]); void refreshLeague(); }, [account?.valid]);
 
   async function openServerDeck(workspace: ServerDeckWorkspace) {
     setBusy(workspace.id); setServerError('');
@@ -417,30 +430,16 @@ export default function DeckWorkshop({
     finally { setBusy(''); }
   }
 
-  /** Fix a deck (or a whole family of variants) saved under the wrong format. */
-  async function changeFormat(deckIds: string[], format: Format) {
-    setBusy('format'); setError('');
-    try {
-      for (const id of deckIds) {
-        const deck = await loadDeckWorkspace(id);
-        if (deck.format !== format) await saveDeckWorkspace(id, { format, expectedVersion: deck.version });
-      }
-      await refresh();
-    } catch (reason) { setError(reason instanceof Error ? reason.message : 'The deck format could not be changed.'); await refresh().catch(() => undefined); }
+  async function openLocal(deckId: string) {
+    setBusy(deckId); setError('');
+    try { setEditor(await loadDeckWorkspace(deckId)); }
+    catch (reason) { setError(reason instanceof Error ? reason.message : 'The deck could not be opened.'); }
     finally { setBusy(''); }
-  }
-
-  /** Called once the player confirmed the deletion dialog; the server refuses decks still in use. */
-  async function removeWorkspaces(deckIds: string[], options?: { deleteSiteDrafts?: boolean }) {
-    setBusy('delete');
-    try { return await deleteDeckWorkspaces(deckIds, options); }
-    finally { await refresh().catch(() => undefined); setBusy(''); }
   }
 
   if (editor) return <DeckEditor key={editor.id} initial={editor} onBack={() => setEditor(null)} onChanged={refresh} openAssistant={openAssistant} account={account} openSettings={openSettings} onDirtyChange={trackDirty} onCreateAgent={onCreateAgent} />;
 
   const library = downloaded.filter((deck) => deck.format === 'legacy' || deck.format === 'commander');
-  const linkedIds = new Set(workspaces.filter((item) => item.syncStatus?.linked).map((item) => item.id));
   return <div className="deck-workshop deck-workshop-v2">
     <section className="feature-card league-deck-search league-search-bar">
       <header className="feature-heading"><div><span className="section-kicker">Deep Deck League</span><h2>Find a starting point</h2><p>Search public lists, keep a local copy, or fork one into your workshop.</p></div><span className="sync-state"><i />{library.length} available locally</span></header>
@@ -451,8 +450,8 @@ export default function DeckWorkshop({
       {error && <Notice tone="error">{error}</Notice>}
     </section>
     <section className="feature-card deck-library-card">
-      <header className="feature-heading"><div><span className="section-kicker">On this computer</span><h2>Your deck workshop</h2><p>Create a list without code, fork a League deck, then teach an agent to pilot it. Alike lists are filed together as variants of one common deck.</p></div><div className="deck-library-actions">{account?.valid && <DeckSyncAll onSynced={async () => { await refresh(); await refreshServer(); }} />}<AsyncActionButton className="primary-action" loading={busy === 'new'} loadingLabel="Creating…" onClick={() => void createNew()}>＋ New deck</AsyncActionButton></div></header>
-      {library.length ? <DeckFolderBrowser decks={library} busyId={busy} onOpen={(deck) => void openDeck(deck)} onCreate={(format) => void createNew(format)} onChangeFormat={changeFormat} linkedIds={linkedIds} siteSyncAvailable={Boolean(account?.valid)} onDelete={removeWorkspaces} /> : <EmptyState icon="◇" title="Start with an idea" action={<button className="primary-action" type="button" onClick={() => void createNew()}>Create my first deck</button>}>Create a blank deck or import one from Deep Deck League.</EmptyState>}
+      <header className="feature-heading"><div><span className="section-kicker">Your League decks</span><h2>Decks</h2><p>Your decks as the League files them: tags, folders, rating and key cards. Pull the decks you need to this computer, then teach an agent to pilot them.</p></div><div className="deck-library-actions">{account?.valid && <DeckSyncAll onSynced={async () => { await refresh(); await refreshServer(); await refreshLeague(); }} />}<AsyncActionButton className="primary-action" loading={busy === 'new'} loadingLabel="Creating…" onClick={() => void createNew()}>＋ New deck</AsyncActionButton></div></header>
+      <DeckLibrary league={league} leagueError={leagueError} connected={Boolean(account?.valid)} workspaces={workspaces} downloaded={library} onOpenLocal={openLocal} onOpenDownloaded={openDeck} onCreate={() => void createNew()} onChanged={async () => { await refresh(); await refreshLeague(); }} />
     </section>
     <details className="feature-card owned-site-decks deck-workshop-strip"><summary><span className="section-kicker">Your League account</span><strong>My site decks</strong><small>{account?.valid ? `${serverDecks.length} on the site` : 'Not connected'}</small></summary><section>
       <header className="feature-heading"><div><span className="section-kicker">Your League account</span><h2>My site decks</h2><p>Continue a deck you started on the site, with its tags and sideboard.</p></div>{account?.valid ? <button type="button" disabled={serverLoading} onClick={() => void refreshServer()}>{serverLoading ? 'Refreshing…' : 'Refresh'}</button> : <button className="secondary-action" type="button" onClick={openSettings}>Connect my account</button>}</header>

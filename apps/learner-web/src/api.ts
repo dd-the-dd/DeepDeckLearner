@@ -220,6 +220,8 @@ export type DeckWorkspace = {
   combos: Array<Record<string, unknown>>;
   openingHands: Array<Record<string, unknown>>;
   serverState?: Record<string,unknown>;
+  /** Up to three cards starred for the deck's tile, by name (the site's `state.keyCards`). */
+  keyCards?: string[];
   origin: { kind: 'local' | 'league'; versionId?: string };
   createdAt: string;
   updatedAt: string;
@@ -228,6 +230,7 @@ export type DeckWorkspace = {
 
 export type DeckWorkspaceSummary = DeckSummary & {
   description: string;
+  keyCards?: string[];
   readyForPlay: boolean;
   workspace: true;
   sectionCounts: Record<string, number>;
@@ -1125,7 +1128,7 @@ export async function forkDeckWorkspace(versionId: string): Promise<DeckWorkspac
 
 export async function saveDeckWorkspace(
   deckId: string,
-  payload: Partial<Pick<DeckWorkspace, 'name' | 'description' | 'format' | 'cards' | 'combos' | 'openingHands' | 'tags' | 'collections'>> & {expectedVersion?: number},
+  payload: Partial<Pick<DeckWorkspace, 'name' | 'description' | 'format' | 'cards' | 'combos' | 'openingHands' | 'tags' | 'collections' | 'keyCards'>> & {expectedVersion?: number},
 ): Promise<DeckWorkspace> {
   return normalizeDeckWorkspace(await json<DeckWorkspace>(await authorizedFetch(`/api/v1/deck-workshop/decks/${encodeURIComponent(deckId)}`, {
     method: 'PUT',
@@ -1143,6 +1146,52 @@ export async function deleteDeckWorkspace(deckId: string): Promise<{ id: string;
 /** What happened to a deleted deck's League site draft, when the player asked to delete it too. */
 export type SiteDraftDeletion = { status: 'deleted' | 'kept' | 'failed' | 'notLinked'; reason?: string };
 export type DeckDeleteResult = { deleted: Array<{ id: string; name: string; site?: SiteDraftDeletion }>; refused: Array<{ id: string; reason: string }> };
+
+/** A key card on a League deck tile: the commander first, then the starred cards. */
+export type LeagueKeyCard = { name: string; imageUri?: string | null; priceCents?: number | null; commander?: boolean };
+/** One of the account's League decks (`GET /v1/me/decks`), with its copy on this computer. */
+export type LeagueLibraryDeck = {
+  id: string; name: string; format?: string | null; colors?: string[]; folderId?: string | null;
+  workspaceSessionId?: string | null; latestVersionId?: string | null; updatedAt?: string;
+  mainCardCount?: number | null; sideboardCardCount?: number | null;
+  rating?: { value: number; games: number } | null; keyCards?: LeagueKeyCard[] | null;
+  tags: string[]; localDeckId: string | null; localChanged: boolean;
+};
+/** A private folder of the account's decks; folders nest. */
+export type LeagueDeckFolder = { id: string; name: string; parentId: string | null };
+export type DeckLibrary = { decks: LeagueLibraryDeck[]; folders: LeagueDeckFolder[] };
+export type DeckPullReport = { pulled: Array<{ id: string; localDeckId: string; name: string }>; skipped: Array<{ id: string; name?: string; reason: string }> };
+
+const postJson = async <T,>(url: string, body: unknown): Promise<T> => json<T>(await authorizedFetch(url, {
+  method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+}));
+
+/** The account's League decks and folders (the Decks page), optionally only some tags. */
+export async function loadDeckLibrary(tags: string[] = [], match: 'any' | 'all' = 'any'): Promise<DeckLibrary> {
+  const query = new URLSearchParams(tags.map((tag) => ['tag', tag]));
+  if (tags.length) query.set('match', match);
+  return json<DeckLibrary>(await fetch(`/api/v1/deck-library${tags.length ? `?${query}` : ''}`));
+}
+/** Add and remove tags on League decks (`leagueIds`) and on decks only on this computer (`localIds`). */
+export function tagDecks(change: { leagueIds: string[]; localIds: string[]; add: string[]; remove: string[] }): Promise<{ tags: Record<string, string[]> }> {
+  return postJson('/api/v1/deck-library/tags', change);
+}
+/** Move League decks and folders (`{id, name}`) into a folder, or to the top with `null`. */
+export function moveDecksToFolder(leagueIds: string[], folderId: string | null, folders: Array<{ id: string; name: string }> = []): Promise<{ moved: number }> {
+  return postJson('/api/v1/deck-library/move', { leagueIds, folderId, folders });
+}
+export function createDeckFolder(name: string, parentId: string | null = null): Promise<LeagueDeckFolder> {
+  return postJson('/api/v1/deck-library/folders', { name, parentId });
+}
+/** Delete League decks and folders; a deleted folder's decks move up one level. */
+/** `signInRequired`: the League deletes a deck only for a website sign-in, not an account key. */
+export function deleteLeagueDecks(leagueIds: string[], folderIds: string[] = []): Promise<{ deleted: string[]; refused: Array<{ id: string; reason: string; signInRequired?: boolean }> }> {
+  return postJson('/api/v1/deck-library/delete', { leagueIds, folderIds });
+}
+/** Copy League decks to this computer: every deck with the tags (draft decks only when asked), or the named ones. */
+export function pullDecks(request: { tags?: string[]; match?: 'any' | 'all'; leagueIds?: string[] }): Promise<DeckPullReport> {
+  return postJson('/api/v1/deck-library/pull', request);
+}
 
 /** Delete several local decks; a deck an agent or an unfinished competition still uses is refused.
  * With `deleteSiteDrafts`, each deleted deck's League site draft is deleted afterwards. */

@@ -249,6 +249,19 @@ def _materialize(root: Path, deck: dict[str, Any]) -> None:
     _write_json(_snapshot_path(root, str(deck["id"])), snapshot)
 
 
+def key_cards(value: Any) -> list[str]:
+    """The cards starred for the deck's tile, by name: at most three (the site's rule)."""
+    if not isinstance(value, list) or len(value) > 3:
+        raise ValueError("A deck has at most three key cards.")
+    names: list[str] = []
+    for name in value:
+        if not isinstance(name, str) or not 1 <= len(name.strip()) <= 200:
+            raise ValueError("Every key card must be a card name.")
+        if name.strip() not in names:
+            names.append(name.strip())
+    return names
+
+
 def _summary(deck: dict[str, Any]) -> dict[str, Any]:
     from .deck_sync import sync_summary
 
@@ -270,6 +283,7 @@ def _summary(deck: dict[str, Any]) -> dict[str, Any]:
         "description": deck.get("description", ""),
         "tags": deck.get("tags", []),
         "collections": deck.get("collections", []),
+        "keyCards": deck.get("keyCards", []),
         "format": deck["format"],
         "version": int(deck.get("version", 1)),
         "colors": _colors(cards),
@@ -499,6 +513,8 @@ def update_deck(root: Path, deck_id: str, payload: dict[str, Any]) -> dict[str, 
     for field in ("tags", "collections"):
         if field in payload:
             updated[field] = labels(payload[field])
+    if "keyCards" in payload:
+        updated["keyCards"] = key_cards(payload["keyCards"])
     if "name" in payload:
         updated["name"] = _text(payload.get("name"), field="Deck name", maximum=120, required=True)
     if "description" in payload:
