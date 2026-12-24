@@ -4,6 +4,7 @@ import json
 import re
 import time
 import uuid
+from collections import Counter
 from copy import deepcopy
 from datetime import datetime, timezone
 from pathlib import Path
@@ -184,9 +185,12 @@ def _cards(value: Any, current: list[dict[str, Any]] | None = None) -> list[dict
         if isinstance(item, dict) and item.get("scryfallId")
     }
     by_entry = {str(item["entryId"]): item for item in (current or []) if item.get("entryId")}
+    # A card the League split between two zones can come with the same id in both.
+    counts = Counter(str(item["entryId"]) for item in (current or []) if item.get("entryId"))
     by_name = {key[0]: value for key, value in existing.items()}
     result: list[dict[str, Any]] = []
     seen: set[tuple[str, str]] = set()
+    taken: set[str] = set()
     for raw in value:
         if not isinstance(raw, dict):
             raise ValueError("Every deck card must be an object.")
@@ -208,6 +212,8 @@ def _cards(value: Any, current: list[dict[str, Any]] | None = None) -> list[dict
         previous = by_entry.get(str(raw.get("entryId", "")))
         if previous is not None and str(previous.get("name", "")).casefold() != name.casefold():
             raise ValueError("A card entry id cannot be reused for a different card name.")
+        if previous is not None and counts[str(raw.get("entryId", ""))] > 1:
+            previous = existing.get(key) or previous
         previous = previous or existing.get(key)
         preserve_identity = previous is not None
         previous = previous or by_name.get(name.casefold())
@@ -223,9 +229,16 @@ def _cards(value: Any, current: list[dict[str, Any]] | None = None) -> list[dict
         result.append(
             _resolved_card(_scryfall_card(name), quantity=quantity, section=section, tags=card_tags)
         )
-    entry_ids = [card.get("entryId") for card in result if card.get("entryId")]
-    if len(entry_ids) != len(set(entry_ids)):
-        raise ValueError("Every card entry must have a distinct identity.")
+    owners: dict[str, str] = {}
+    for card in result:
+        entry_id, name = str(card.get("entryId") or ""), str(card.get("name", "")).casefold()
+        if not entry_id:
+            continue
+        if owners.setdefault(entry_id, name) != name:
+            raise ValueError("Every card entry must have a distinct identity.")
+        if entry_id in taken:
+            card["entryId"] = str(uuid.uuid4())
+        taken.add(entry_id)
     return result
 
 

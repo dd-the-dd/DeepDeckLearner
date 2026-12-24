@@ -143,3 +143,40 @@ def test_deleting_an_attached_deck_is_blocked_and_missing_files_do_not_hide_agen
     visible = list_agents(tmp_path)
     assert visible[0]["id"] == policy["id"]
     assert visible[0]["decks"][0]["unavailable"] is True
+
+
+def test_a_card_split_between_zones_with_one_id_stays_editable(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(deck_workshop, "_scryfall_card", _scryfall)
+    deck = deck_workshop.create_deck(
+        tmp_path,
+        {
+            "name": "Storm",
+            "format": "legacy",
+            "cards": [
+                {"name": "Brainstorm", "quantity": 1, "section": "sideboard"},
+                {"name": "Brainstorm", "quantity": 3, "section": "main"},
+                {"name": "Island", "quantity": 57, "section": "main"},
+            ],
+        },
+    )
+    # As a League import writes it: both halves carry the same id.
+    path = tmp_path / ".deepdeck" / "deck-workspaces" / f"{deck['id']}.json"
+    stored = json.loads(path.read_text(encoding="utf-8"))
+    for card in stored["cards"][:2]:
+        card["entryId"] = "shared"
+    path.write_text(json.dumps(stored), encoding="utf-8")
+
+    cards = stored["cards"]
+    cards[2]["quantity"] = 58
+    updated = deck_workshop.update_deck(tmp_path, deck["id"], {"cards": cards})
+    assert [(c["section"], c["quantity"]) for c in updated["cards"]] == [
+        ("sideboard", 1),
+        ("main", 3),
+        ("main", 58),
+    ]
+    ids = [c["entryId"] for c in updated["cards"]]
+    assert ids[0] == "shared" and len(set(ids)) == 3
+
+    # Once repaired, the ids no longer change.
+    again = deck_workshop.update_deck(tmp_path, deck["id"], {"cards": updated["cards"]})
+    assert [c["entryId"] for c in again["cards"]] == ids
