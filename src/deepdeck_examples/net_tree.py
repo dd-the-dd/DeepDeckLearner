@@ -1,0 +1,570 @@
+"""Playbook v5: Playbook v3.2's moves, each followed over the next turns with a stack and answers.
+
+At a decision of my main phases:
+
+1. Playbook v3.2 lists and weighs my lines over two turns (`NetValueAgent`), in at most 30% of the time.
+2. The most promising first moves (`CANDIDATES`) are played out over `TURNS` turns, on hands and draws dealt at
+   random among the cards not seen, the same deals for every move. The next playout goes to the move that looks
+   best so far or was tried least. It stops with the clock, or once one move is clearly ahead.
+3. The best average wins, and its line is the plan: it is followed until something unexpected happens.
+
+An opponent's spell on the stack is weighed the same way (`_answered`): let it resolve, or counter it. Elsewhere
+(the opponent's steps, attacks and blocks) Playbook v3.2 decides, in a second at most.
+
+What is known of the opponent's deck (`knows`): its **list** ("known", never its hand), or only the cards seen
+("discover"), from which the likeliest decks of the Learner's library are guessed.
+
+An experiment: on 26 recorded positions finished in the Engine, it was level with Playbook v3.2.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import math
+import random
+import statistics
+import threading
+import time
+from collections import Counter
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from dataclasses import dataclass, replace
+from typing import Any
+
+from deepdeck_agent import Action, Agent, Decision, DecisionResponse
+
+from .effect_graph.scenarios import Choice, Line
+from .effect_graph.turn_tree import TurnTree
+from .effect_graph.win_share import OutOfTime
+from .net_adversary import AdversarialPlannerAgent, Holdings
+from .net_ahead import Job
+from .net_planner import _fold
+from .net_value import NetValueAgent, _Ready, _Seat
+
+CANDIDATES = 8
+TURNS = 4
+LEAST = 3
+"""The playouts per move below which they are not trusted."""
+PRIOR = 2
+"""The playouts the two-turn value counts for in a move's average."""
+FIRST_SHARE, FIRST_SECONDS = 0.3, 3.0
+ELSEWHERE_MS = 1000.0
+DEALS = 400
+UNSEEN = 1e-3
+"""The chance given to a card seen that a deck's list does not have."""
+PREPARE_SECONDS = 100.0
+GUESSES = 2
+SURE = 0.25
+"""A deck is guessed from this probability on (the decks that share its list counted with it)."""
+OPEN_STEPS = {"upkeep", "draw", "precombatMain", "postcombatMain", "end", "endStep"}
+
+
+def _front(name: str) -> str:
+    return name.split(" // ")[0]
+
+
+def _names_of(cards: Iterable[Any]) -> Counter[str]:
+    return Counter(str(c.get("name")) for c in cards if isinstance(c, Mapping))
+
+
+def _definition(card: Mapping[str, Any]) -> Mapping[str, Any]:
+    found = card.get("definition")
+    return found if isinstance(found, Mapping) else card
+
+
+@dataclass
+class DeckList:
+    """One list: how many copies of each card (main deck), and the cards with their rules once `load` ran."""
+
+    id: str
+    copies: Counter[str]
+    load: Callable[[], Sequence[Mapping[str, Any]]]
+    cards: list[Mapping[str, Any]] | None = None
+    asked: bool = False
+
+    def ready(self, wait: bool = False) -> bool:
+        """Whether the cards are here; asks for them, beside the decisions unless `wait`."""
+        if self.cards is None and not self.asked:
+            self.asked = True
+
+            def run() -> None:
+                self.cards = list(self.load())
+
+            if wait:
+                run()
+            else:
+                threading.Thread(target=run, name="deck-rules", daemon=True).start()
+        return self.cards is not None
+
+
+def deck_list(deck_id: str, cards: Iterable[Mapping[str, Any]], *, counted: bool,
+              load: Callable[[Sequence[Mapping[str, Any]]], Sequence[Mapping[str, Any]]] | None = None) -> DeckList:
+    """`counted`: each entry has its `quantity`; off, there is an entry per copy."""
+    main = [c for c in cards if not c.get("isSideboard") and c.get("section", "main") in ("main", "commander")
+            and not c.get("isToken") and c.get("name")]
+    copies: Counter[str] = Counter()
+    for card in main:
+        copies[str(card["name"])] += int(card.get("quantity") or 1) if counted else 1
+    single = list({str(c["name"]): c for c in main}.values())
+    return DeckList(deck_id, copies, (lambda: load(single)) if load is not None else (lambda: single))
+
+
+def cards_seen(raw: Mapping[str, Any], player_id: str) -> Counter[str]:
+    """The opponent's cards an observation shows (front names), those on the stack among them."""
+    seen: Counter[str] = Counter()
+    zones = [c for p in raw.get("players") or [] for z in ("battlefield", "graveyard", "exile", "hand")
+             for c in (p.get(z) or [] if isinstance(p.get(z), list) else [])]
+    zones += [o["card"] for o in raw.get("stack") or [] if isinstance(o.get("card"), Mapping) and not o.get("abilityKind")]
+    for card in zones:
+        definition = _definition(card)
+        name = str(definition.get("name") or "")
+        if str(card.get("owner")) != player_id and name and name != "Hidden card" and \
+                not definition.get("isToken") and not card.get("isToken"):
+            seen[_front(name)] += 1
+    return seen
+
+
+def likely(seen: Counter[str], decks: Sequence[DeckList]) -> list[tuple[float, DeckList]]:
+    """P(deck | the cards seen), every deck as likely before: the ways each list has to show those cards."""
+    weights = []
+    drawn = sum(seen.values())
+    for deck in decks:
+        fronts = Counter[str]()
+        for name, n in deck.copies.items():
+            fronts[_front(name)] += n
+        size = sum(fronts.values())
+        p = 1.0
+        for name, n in seen.items():
+            p *= math.comb(fronts[name], n) if fronts[name] >= n else UNSEEN
+        weights.append((p / math.comb(size, min(drawn, size)) if size else 0.0, deck))
+    total = sum(w for w, _ in weights)
+    return sorted(((w / total, d) for w, d in weights if w > 0), key=lambda x: (-x[0], x[1].id)) if total else []
+
+
+class _TreePlanner(AdversarialPlannerAgent):
+    """The bridge to the Engine, on a net that also has the cards the opponent's deck is taken to play."""
+
+    def __init__(self, fallback: Agent) -> None:
+        super().__init__(fallback, prune_dead=False)  # (a card it may hold is not dead)
+        self.assumed: list[DeckList] = []
+
+    def _set_deck(self, cards: Sequence[Any]) -> None:
+        main = [c for c in cards if not isinstance(c, Mapping)
+                or not c.get("isSideboard") and c.get("section", "main") != "sideboard"]
+        if self._deck and _names_of(main) == _names_of(self._deck):
+            return  # (the next game of a match: the same cards, dealt again; their net stands)
+        super()._set_deck(main)
+
+    def _listed(self, raw: Mapping[str, Any], player_id: str) -> tuple[
+            frozenset[str], list[Mapping[str, Any]], list[Mapping[str, Any]]]:
+        key, mine, seen = super()._listed(raw, player_id)
+        cards = {_fold(str(c["name"])): c for d in self.assumed for c in d.cards or []}
+        if not cards:
+            return key, mine, seen
+        fronts = {_fold(_front(str(c["name"]))): c for c in cards.values()}
+        for card in seen:
+            name = str(card.get("name") or "")
+            if _fold(name) not in cards and _fold(_front(name)) not in fronts:
+                cards[_fold(name)] = card
+        return key | frozenset(cards), mine, list(cards.values())
+
+    def _holdings(self, decision: Decision, net: Any, marking: Mapping[str, float]) -> Holdings | None:
+        holdings = super()._holdings(decision, net, marking)
+        if holdings is None or not self.assumed:
+            return holdings
+        seen = cards_seen(decision.game.raw, decision.player_id)
+        lists = [d.copies for d in self.assumed]
+        copies = {name: float(max(0, round(sum(c.get(name, 0) for c in lists) / len(lists)) - seen[_front(name)]))
+                  for name in holdings.copies}
+        return replace(holdings, copies=copies)
+
+
+class TurnTreeAgent(NetValueAgent):
+    """Playbook v5 (the module's docstring)."""
+
+    def __init__(self, fallback: Agent, *, seconds: float = 10.0, knows: str = "known", turns: int = TURNS) -> None:
+        super().__init__(fallback, max_ms=1000 * seconds, planner=_TreePlanner(fallback), ponder=False)
+        self.knows = knows
+        self.turns = turns
+        self.full_ms = 1000 * seconds
+        self.decks: dict[str, DeckList] = {}
+        """Each seat's list, by player id."""
+        self.library: list[DeckList] = []
+        self.guess: list[tuple[float, DeckList]] = []
+        self.tree: dict[str, Any] | None = None
+        """What the last decision's playouts said."""
+        self._cost = 0.15
+        """The seconds of a playout, from the last decision's."""
+        self._ids: dict[str, set[str]] = {}
+        """The ids of the cards each seat brought: which seat is mine, before the game says so."""
+        self._at: tuple[Decision, _Seat, Mapping[str, float]] | None = None
+        self._trees: dict[int, tuple[Any, TurnTree]] = {}
+
+    def face(self, decks: Mapping[str, Sequence[Mapping[str, Any]]], library: Sequence[DeckList]) -> None:
+        """The lists at the table, before a game, and the decks to guess from. In "discover" the list at the
+        table is never read."""
+        self._ids = {p: {str(c.get("id")) for c in cards} for p, cards in decks.items()}
+        self.decks = {p: deck_list(p, cards, counted=False) for p, cards in decks.items()} if self.knows == "known" else {}
+        self.library = list(library) if self.knows == "discover" else []
+        self.guess = []
+        self._assume([])
+
+    def _assume(self, decks: list[DeckList]) -> None:
+        planner = self.planner
+        assert isinstance(planner, _TreePlanner)
+        if [d.id for d in decks] != [d.id for d in planner.assumed]:
+            planner.assumed = decks
+
+    def _learn(self, raw: Mapping[str, Any], player_id: str) -> None:
+        """What the opponent plays, as far as I may know."""
+        if self.knows == "known":
+            other = next((d for p, d in self.decks.items() if p != player_id), None)
+            if other is not None and other.ready(wait=True):
+                self.guess = [(1.0, other)]
+                self._assume([other])
+            return
+        seen = cards_seen(raw, player_id)
+        if not seen and self.guess:
+            return  # (the next game of a match: it faces the deck it saw in the last one)
+        found = likely(seen, self.library) if seen else []
+        best = found[:GUESSES]
+        if not best or sum(w for w, d in found if _same(d, best[0][1])) < SURE:
+            best = []
+        best = [(w, d) for w, d in best if w >= best[0][0] / 5]
+        if all([d.ready() for _, d in best]):  # (every one asked for)
+            total = sum(w for w, _ in best)
+            self.guess = [(w / total, d) for w, d in best]
+            self._assume([d for _, d in best])
+
+    async def analyze_starting_situation(self, observation: dict[str, object],
+                                         known_deck: list[dict[str, object]]) -> None:
+        """The net of both decks and its tables, made before the game: it takes seconds."""
+        await super().analyze_starting_situation(observation, known_deck)
+        planner = self.planner
+        if any(c.get("rules") for c in known_deck):
+            deck = planner._deck
+            planner._set_deck(known_deck)
+            if planner._deck is not deck:
+                self.ahead.clear()
+                self._failed.clear()
+            self._find_lines()
+        ids = {str(c.get("id")) for c in known_deck}
+        mine = next((p for p, cards in self._ids.items() if ids and ids <= cards), "")
+        self._learn(observation, mine)
+        job = self._asked(observation, mine)
+        until = time.perf_counter() + PREPARE_SECONDS
+        while job is not None and not job.done and time.perf_counter() < until:
+            await asyncio.sleep(0.05)
+        self._collect()
+
+    def _asked(self, raw: Mapping[str, Any], player_id: str) -> Job | None:
+        """As `NetValueAgent._asked`, tables included even before the game: they do not depend on the position
+        (nothing is pruned)."""
+        planner = self.planner
+        key, mine, seen = planner._listed(raw, player_id)
+        if key in planner._nets or key in self._failed:
+            return None
+        deck, lines, depth = planner._deck, self._lines, planner._known_depth
+        return self.ahead.ask((id(deck), key, True), lambda: self._fitted(
+            _Ready(planner._built(deck, mine, seen, depth), lines=lines)))
+
+    async def on_game_start(self, game: Any, known_deck: list[dict[str, object]]) -> None:
+        self._trees.clear()
+        self._learn(game.raw, game.player_id)
+        await super().on_game_start(game, known_deck)
+
+    async def make_decision(self, decision: Decision) -> DecisionResponse:
+        self.tree = self._at = None
+        try:
+            self._learn(decision.game.raw, decision.player_id)
+        except Exception as error:  # noqa: BLE001 - the cards seen are enough to play
+            self._note(error)
+        mine = str(decision.game.raw.get("activePlayer")) in self._seat_names(decision)
+        main = decision.kind == "priority" and "Main" in str(decision.game.step)
+        self.max_ms = self.full_ms if decision.kind == "priority" and (mine and main or decision.game.raw.get("stack")) \
+            else min(self.full_ms, ELSEWHERE_MS)
+        response = await super().make_decision(decision)
+        if self.tree is not None:
+            base = self._explanation or {}
+            plan = base.get("netPlan")
+            self._explanation = {**base, "netPlan": {**(plan if isinstance(plan, dict) else {}), "tree": self.tree}}
+        return response
+
+    @staticmethod
+    def _seat_names(decision: Decision) -> set[str]:
+        players = decision.game.raw.get("players") or []
+        at = next((i for i, p in enumerate(players) if str(p.get("id")) == decision.player_id), 0)
+        return {str(at), decision.player_id}
+
+    def decision_record(self) -> dict[str, Any] | None:
+        out = super().decision_record()
+        return {**out, "tree": self.tree} if out is not None and self.tree is not None else out
+
+    # -- my moves
+
+    def _weigh(self, decision: Decision, seat: _Seat, going_on: Any = None, *,
+               marking: Mapping[str, float] | None = None,
+               prefer: Callable[[Line], bool] | None = None) -> Choice | None:
+        self._at = (decision, seat, seat.marking)
+        return super()._weigh(decision, seat, going_on, marking=marking, prefer=prefer)
+
+    def _read_on(self, read: Callable[..., Choice], seconds: float, prefer: Callable[[Line], bool] | None) -> Choice:
+        assert self._at is not None
+        decision, seat, marking = self._at
+        if self.max_ms < self.full_ms or decision.kind != "priority" or "Main" not in str(decision.game.step):
+            return read(seconds, prefer)
+        choice = read(min(FIRST_SHARE * seconds, FIRST_SECONDS), prefer)
+        if choice.best is None:
+            return read(self._left(), prefer) if self._left() > 0 else choice
+
+        def again(left: float, liked: Callable[[Line], bool] | None) -> Choice:
+            more = read(left, liked) if left > 0 else choice
+            return more if more.best is not None and more.passes >= choice.passes else choice
+
+        try:
+            return self._followed(choice, decision, seat, marking, prefer, again)
+        except Exception as error:  # noqa: BLE001 - the two-turn values stand
+            self._note(error)
+            self.value_counters["tree.error"] += 1
+            return choice
+
+    def _followed(self, choice: Choice, decision: Decision, seat: _Seat, marking: Mapping[str, float],
+                  prefer: Callable[[Line], bool] | None, again: Callable[..., Choice]) -> Choice:
+        moves: dict[str, Line] = {}
+        names: dict[str, str] = {}
+        own: str | None = None
+        for line in sorted((li for li in choice.lines if li.weighed or li is choice.best), key=Choice.rank, reverse=True):
+            if self._acts(seat.net, line):
+                actions = self.planner._action_for(decision, seat.net, line.steps)
+                if not actions:
+                    continue  # (the Engine does not offer it)
+                key, name = str(actions[0].id), actions[0].label or str(actions[0].id)
+            else:
+                key, name = "pass", "Pass"
+            if own is None and prefer is not None and prefer(line):
+                own = key
+            moves.setdefault(key, line)
+            names.setdefault(key, name)
+        kept = list(moves)[:max(2, min(CANDIDATES, int(self._left() / self._cost / LEAST)))]
+        if own is not None and own not in kept:
+            kept.append(own)
+        if len(kept) < 2:
+            return again(self._left(), prefer) if choice.cut else choice
+        if self._left() < LEAST * len(kept) * self._cost:
+            self.value_counters["tree.short"] += 1
+            return again(self._left(), prefer)  # (too few playouts to say anything: v3.2 has the time)
+        tree = self._tree(seat, decision)
+        root = dict(marking)
+
+        def play(key: str, deal: Any) -> tuple[float, int]:
+            return tree.suite(moves[key], root, deal, self.turns)
+
+        means = self._explore(tree, {k: moves[k].value for k in kept}, play, decision, marking, names)
+        if means is None:
+            self.value_counters["tree.short"] += 1
+            return again(self._left(), prefer)
+        lines = [replace(moves[k], value=means[k]) for k in kept]
+        return replace(choice, lines=lines, best=max(lines, key=Choice.rank))
+
+    def _explore(self, tree: TurnTree, prior: dict[str, float], play: Callable[[str, Any], tuple[float, int]],
+                 decision: Decision, marking: Mapping[str, float], names: Mapping[str, str]) -> dict[str, float] | None:
+        """Each move's average, the playouts given to the most promising; None when not every move had one."""
+        began = time.perf_counter()
+        deals = self._deals(decision, marking)
+        got: dict[str, list[float]] = {k: [] for k in prior}
+        centre = statistics.mean(prior.values())
+        deepest = 0
+        tree.notes.clear()
+        tree.coups.clear()
+        tree.c = Counter()
+        tree.e.deadline = began + max(0.0, self._left())
+        try:
+            while True:
+                every = [x for v in got.values() for x in v]
+                about = statistics.mean(every) if every else centre
+
+                def interest(k: str, n: int = len(every) + 1, about: float = about) -> float:
+                    tried = len(got[k])
+                    return ((sum(got[k]) + PRIOR * (prior[k] - centre + about)) / (tried + PRIOR)
+                            + 0.35 * (math.log(n + 1) / (tried + 1)) ** 0.5)
+
+                key = next((k for k in got if not got[k]), None) or max(got, key=interest)
+                if len(got[key]) >= DEALS or _settled(got):
+                    break
+                value, turns = play(key, deals(len(got[key])))
+                got[key].append(value)
+                deepest = max(deepest, turns)
+        except OutOfTime:
+            pass
+        finally:
+            tree.e.deadline = None
+        count = sum(map(len, got.values()))
+        self.tree = {"playouts": count, "turns": deepest, "ms": round(1000 * (time.perf_counter() - began)),
+                     "opponent": [[d.id, round(w, 2)] for w, d in self.guess], "counts": dict(tree.c)}
+        self.value_counters["tree.playouts"] += count
+        if count:
+            self._cost = max(0.01, (time.perf_counter() - began) / count)
+        if not all(got.values()) or count < LEAST * len(got):
+            return None
+        about = statistics.mean(x for v in got.values() for x in v)
+        means = {k: (sum(v) + PRIOR * (prior[k] - centre + about)) / (len(v) + PRIOR) for k, v in got.items()}
+        self.value_counters["tree.weighed"] += 1
+        self.tree["moves"] = [[names.get(k, k), round(means[k], 3), len(got[k])] for k in sorted(means, key=lambda k: -means[k])]
+        return means
+
+    def _tree(self, seat: _Seat, decision: Decision) -> TurnTree:
+        kept = self._trees.get(id(seat.net))
+        if kept is None or kept[0] is not seat.net:
+            theirs = {str(c.get("name")): c for c in self.planner._listed(decision.game.raw, decision.player_id)[2]}
+            mine = [c for c in self.planner._deck if c.get("name")]
+            if len(self._trees) > 8:
+                self._trees.clear()
+            tree = TurnTree(self._search(seat.net, seat.andor).e, Counter(), mine, list(theirs.values()))
+            tree.combats = 0
+            kept = self._trees[id(seat.net)] = (seat.net, tree)
+        return kept[1]
+
+    def _deals(self, decision: Decision, marking: Mapping[str, float]) -> Callable[[int], Any]:
+        """The n-th deal: the opponent's hidden hand and both libraries' order, among the cards not seen."""
+        seen = cards_seen(decision.game.raw, decision.player_id)
+        hidden = int(marking.get("hand:opponent", 0) - sum(v for p, v in marking.items() if p.startswith("hand:opponent:")))
+        size = int(marking.get("lib:opponent", 0))
+        mine = [p.split(":", 2)[2] for p, v in marking.items() if p.startswith("lib:me:") for _ in range(int(v))]
+        pools = []
+        for _, deck in self.guess:
+            left = Counter(seen)
+            pool = []
+            for name, n in deck.copies.items():
+                out = min(n, left[_front(name)])
+                left[_front(name)] -= out
+                pool += [name] * (n - out)
+            pools.append(pool)
+        rng = random.Random(5)
+        dealt: list[Any] = []
+
+        def deal(n: int) -> Any:
+            while len(dealt) <= n:
+                pool = list(rng.choices(pools, [w for w, _ in self.guess])[0]) if pools else []
+                rng.shuffle(pool)
+                own = mine[:]
+                rng.shuffle(own)
+                cards = Counter(f"hand:opponent:{c}" for c in pool[:hidden])
+                library = pool[hidden:hidden + size]
+                cards.update(f"lib:opponent:{c}" for c in library)
+                dealt.append((cards, {"me": own, "opponent": library}))
+            return dealt[n]
+
+        return deal
+
+    # -- an opponent's spell on the stack
+
+    async def _priority(self, decision: Decision) -> DecisionResponse:
+        stack = decision.game.raw.get("stack") or []
+        if stack and str(stack[-1].get("controller")) != decision.player_id:
+            answer = await self._answered(decision, stack)
+            if answer is not None:
+                self._plan = None
+                return answer
+        return await super()._priority(decision)
+
+    async def _answered(self, decision: Decision, stack: Sequence[Mapping[str, Any]]) -> DecisionResponse | None:
+        """Counter the spell on top, or not, by playouts; None when that is not the question (Playbook v2 has it)."""
+        top, below = stack[-1], stack[-2] if len(stack) > 1 else None
+        passing = decision.first("passPriority")
+        if passing is None or len(stack) > 2 or top.get("abilityKind") or decision.game.step not in OPEN_STEPS or \
+                below is not None and (str(below.get("controller")) != decision.player_id or below.get("abilityKind")):
+            return None
+        bare = Decision(decision.request_id, decision.player_id, decision.raw,
+                        type(decision.game)({**decision.game.raw, "stack": []}, decision.player_id))
+        seat = self._seat(bare)
+        tree = self._tree(seat, decision)
+        root = dict(seat.marking)
+        turn = tree.e.where(root)[0]
+        options: dict[str, list[Action]] = {}
+        for card in tree.contres["me"]:
+            actions = [a for a in decision.actions if a.kind == "castSpell"
+                       and (a.label or "").startswith(f"Cast {_front(card)} from hand") and _aims(a, top)]
+            if actions:
+                options[card] = actions
+        if not options:
+            return None
+        spell = self._spell(tree, root, top, "opponent")
+        mine = self._spell(tree, root, below, "me") if below is not None else None
+        if spell is None or below is not None and mine is None:
+            return None
+        options = {c: a for c, a in options.items() if tree.vise("me", c, spell[1]) and tree.facon(root, "me", c, turn) is not None}
+        if not options:
+            return None
+        policy = await self.planner._ask_fallback(decision)
+        wanted = next((a for a in decision.actions if a.id == policy.action_id), None)
+        if wanted is not None and wanted.kind != "passPriority" and not any(wanted in a for a in options.values()):
+            return None  # another answer than a counterspell: Playbook v2's own
+
+        def play(key: str, deal: Any) -> tuple[float, int]:
+            m, order = tree.melange(root, deal)
+            tree.root = root
+            if key == "pass":
+                m = tree.contre(m, mine) if mine is not None else tree.resout(m, spell)
+            else:
+                paid = tree.facon(m, "me", key, turn)
+                tax = tree.contres["me"][key]["taxe"]
+                payer = tree.taxe(paid, "opponent", tax) if tax else None
+                if payer is not None:
+                    m = tree.contre(payer, mine) if mine is not None else tree.resout(payer, spell)
+                elif mine is not None:
+                    m = tree.resout(tree.cimetiere(paid, spell[1]), mine)
+                else:
+                    m = tree.parole_contre("opponent", paid, tree.lance["me", key], spell, root, 1)
+            return tree.tours(m, root, order, self.turns)
+
+        prior = dict.fromkeys(["pass", *options], 0.0)
+        names = {"pass": f"Let {top['card']['definition']['name']} resolve", **{c: f"Counter it with {c}" for c in options}}
+        self.value_counters["stack.weighed"] += 1
+        means = self._explore(tree, prior, play, bare, root, names)
+        if means is None:
+            return None
+        best = max(means, key=lambda k: means[k])
+        said = f"{names[best]}: {means[best]:+.2f} over the next turns, against " + ", ".join(
+            f"{means[k]:+.2f} ({names[k]})" for k in means if k != best)
+        response = decision.choose(passing) if best == "pass" else \
+            await self.planner._ask_fallback(self._narrowed(decision, options[best]))
+        if best != "pass":
+            self.value_counters["stack.countered"] += 1
+        self._explanation = {"kind": decision.kind, "choice": names[best], "reason": said + ".",
+                             "netPlan": {"model": "turn-tree-v5"}}
+        return response
+
+    @staticmethod
+    def _spell(tree: TurnTree, marking: Mapping[str, float], item: Mapping[str, Any], side: str) -> tuple[Any, ...] | None:
+        """The spell of a stack item, as what is left to do when it resolves; the way its controller likes best."""
+        name = str(_definition(item.get("card") or {}).get("name") or "")
+        ways = [t for t in tree.net.transitions.values() if t.kind == "cast" and t.side == side
+                and _front(str(t.card or "")) == _front(name)]
+        ways += [t for (player, card), t in tree.lance.items() if player == side and card == name and t not in ways]
+        found = []
+        tree.root = marking
+        for way in ways:
+            obj = ("effet", way, tree.coupe(way)[1])
+            try:
+                found.append((tree.note(marking, tree.resout(marking, obj), way.side), way.id, obj))
+            except (KeyError, ValueError):
+                continue
+        return max(found, key=lambda x: x[:2])[2] if found else None
+
+
+def _aims(action: Action, item: Mapping[str, Any]) -> bool:
+    """Whether the option targets that stack item, when it names one."""
+    said = str(action.raw.get("targets") or "") + str(action.raw.get("decisions") or "")
+    return "stackId" not in said or f"'{item.get('id')}'" in said
+
+
+def _same(a: DeckList, b: DeckList) -> bool:
+    return sum((a.copies & b.copies).values()) >= 45
+
+
+def _settled(got: Mapping[str, list[float]]) -> bool:
+    """One move is ahead of each other by three standard errors, with eight playouts each at least."""
+    if any(len(v) < 8 for v in got.values()):
+        return False
+    stats = sorted(((statistics.mean(v), statistics.variance(v) / len(v)) for v in got.values()), reverse=True)
+    best, spread = stats[0]
+    return all(best - mean > 3 * math.sqrt(spread + other) + 1e-6 for mean, other in stats[1:])

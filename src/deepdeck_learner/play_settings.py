@@ -10,8 +10,15 @@ MAX_SEED = 2**31 - 1
 PLAYBOOK_FORMATS = frozenset({"legacy", "commander"})
 """Formats whose pilots get the "<pilot> · Playbook" variant (the deck's shared generic playbook;
 in Commander it leans toward the most threatening opponent, see `deepdeck_examples.playbook.threat`)."""
+TREE_SECONDS = ("0.4", "1", "5", "10", "20")
+TREE_KNOWS = {"known": "known deck", "discover": "guessed deck"}
+TREE_VARIANTS = {f"v5-{knows}-{seconds}s": f"Playbook v5 {said} {seconds}s"
+                 for knows, said in TREE_KNOWS.items() for seconds in TREE_SECONDS}
+"""Playbook v5 (`deepdeck_examples.net_tree`), an experiment: v3.2's moves played out over four turns with
+a stack and answers. It knows the opponent's list (never its hand) or guesses it from the cards seen, and
+thinks for so many seconds at most."""
 PLAYBOOK_LABELS = {"v1": "Playbook", "v2": "Playbook v2", "v3": "Playbook v3", "v3.1": "Playbook v3.1",
-                   "v3.2": "Playbook v3.2", "v4": "Playbook v4"}
+                   "v3.2": "Playbook v3.2", "v4": "Playbook v4", **TREE_VARIANTS}
 """Playbook v2: the same shared playbook, plus the cast scorer (`deepdeck_examples.cast_scorer`).
 Playbook v3: a search in the card effect net picks the action, Playbook v2 as its fallback
 (`deepdeck_examples.net_planner`). Playbook v3.1: v3 against an opponent who answers (an AND-OR
@@ -27,7 +34,7 @@ def playbook_variant(value: Any) -> str | None:
     is the plain pilot."""
     if value is True:
         return "v1"
-    return value if value in ("v2", "v3", "v3.1", "v3.2", "v4") else None
+    return value if value in ("v2", "v3", "v3.1", "v3.2", "v4", *TREE_VARIANTS) else None
 
 
 def playbook_field(variant: str | None) -> dict[str, Any]:
@@ -50,6 +57,8 @@ def with_playbook_suffix(name: str, variant: str | None) -> str:
     shown = bool(re.search(rf"playbook {re.escape(variant)}(?![\w.])", folded)) if variant != "v1" else (
         "playbook" in folded and not any(f"playbook {v}" in folded for v in PLAYBOOK_LABELS)
     )
+    if variant in TREE_VARIANTS:
+        shown = TREE_VARIANTS[variant].casefold() in folded
     suffix = playbook_suffix(variant)
     return name if shown else f"{name[: 100 - len(suffix)]}{suffix}"
 

@@ -1,0 +1,451 @@
+# ruff: noqa: E401, E501, E701, E702, E731, E741, B007
+# mypy: ignore-errors
+"""The turns after a move, played out (Playbook v5, `net_tree.py`): a stack, priority to each player in turn,
+counterspells on counterspells, and choices made without seeing the other hand.
+
+EXPERIMENT, carried over from the research folder as it was measured there (its comments are in French); to be
+rewritten in the project's style before it goes to `main`.
+
+A spell of the net is cut in two (`TurnTree.coupe`): what is paid as it is announced, and what it does when it
+resolves. In between, the other player may answer (`parole`), and so on until both pass."""
+from __future__ import annotations
+
+from dataclasses import replace
+from math import comb
+
+from .cast_profile import matches, parse_cost
+from .petri import STEPS, Transition, const
+from .scenarios import PLAYS
+from .search import marking_key
+from .win_share import ATTACKS, NO_LANDMARKS
+
+
+class _Base:
+    def __init__(s,e,compte): s.e=e; s.net=e.net; s.c=compte; s.notes={}; s.coups={}; s.trace=None; s.coince=None; s.dus=[t for t in s.net.transitions.values() if t.kind in('delve','discard') and not t.urgent]; s.tirs=[t for t in s.net.transitions.values() if t.kind=='draw']
+    def note(s,root,m,q):
+        k=marking_key(m)
+        if k not in s.notes: s.notes[k]=s.e.signed(root,m,"me")
+        return s.notes[k] if q=="me" else -s.notes[k]
+    def tire(s,m,q,ordre):
+        """La carte suivante de l'ordre tire; sans transition de pioche a son nom, une carte que le reseau ne connait pas."""
+        L=ordre[q]; i=next((i for i,c in enumerate(L) if m.get(f"lib:{q}:{c}",0)>=1),None); c=L[i] if i is not None else None
+        d=s.net.transitions.get(f"draw:{q}:{c}")
+        if d is not None and s.net.enabled(m,d): ordre[q]=L[i+1:]; return s.net.settle(s.net.fire(m,d))
+        d=next((d for d in s.tirs if d.side==q and s.net.enabled(m,d)),None)
+        if d is None: return None
+        if c is not None: ordre[q]=L[i+1:]
+        x=dict(s.net.fire(m,d)); s.c["pioches inconnues"]+=1
+        if d.card:
+            x[f"hand:{q}:{d.card}"]-=1; x[f"lib:{q}:{d.card}"]=x.get(f"lib:{q}:{d.card}",0)+1
+            if c is not None: x[f"lib:{q}:{c}"]=x.get(f"lib:{q}:{c}",0)-1
+        return s.net.settle({k:v for k,v in x.items() if v})
+    def pioche(s,m,ordre):
+        """Les pioches et les capacites declenchees en attente. Chacun choisit la facon qui monte le plus sa note."""
+        for _ in range(40):
+            q=next((q for q in("me","opponent") if m.get(f"drawReq:{q}",0)>=1),None)
+            if q:
+                n=s.tire(m,q,ordre)
+                if n is not None: m=n; continue
+            fait=False
+            for q in("me","opponent"):
+                if not any(p.startswith(f"trig:{q}:") and v>=1 for p,v in m.items()): continue
+                L=[]
+                for mv,c in s.e.seat(q).all_my_moves.moves(m,greedy_only=True):
+                    if s.net.transitions[mv[-1].transition].kind!="trigger": continue
+                    if s.net.waiting(c): c=s.net.resolve_held(c)
+                    L.append((s.note(s.root,c,q),mv[-1].transition,c))
+                if L: b=max(L,key=lambda x:x[:2]); m=b[2]; fait=True; s.c["capacites"]+=1; break
+            if not fait:
+                L=[(s.note(s.root,c,t.side or q0),t.id,c) for q0 in("me",) for t in s.dus if s.net.enabled(m,t) for c in[s.net.settle(s.net.fire(m,t))]] if any(p.startswith(("delveReq","discardReq")) and v>=1 for p,v in m.items()) else []
+                if not L: return m
+                m=max(L,key=lambda x:x[:2])[2]
+        return m
+    def passe(s,m):
+        here=[t for p,v in m.items() if v>0 and p in s.e._in_step for t in s.e._in_step[p]]+list(s.e._in_step.get(None,()))
+        here=[t for t in here if t.kind!="draw" and s.net.enabled(m,t)]
+        return s.net.settle(s.net.fire(m,min(here,key=lambda t:s.e._order[t.id]))) if here else None
+    def tour(s,q,m,root,ordre):
+        """Le tour de q en entier. Rend la position au debut du tour suivant."""
+        e=s.e; joues=0; seat=e.seat(q)
+        for _ in range(60):
+            e.check()
+            if e.result(m,"me") is not None: return m
+            o,i=e.where(m)
+            if o!=q: return m
+            m=s.pioche(m,ordre)
+            if e.result(m,"me") is not None: return m
+            if STEPS[i] in("main1","main2") and joues<5:
+                k=marking_key(m); L=s.coups.get(k)
+                if L is None:
+                    L=[]
+                    for mv,c in seat.all_my_moves.moves(m,greedy_only=True):
+                        t=s.net.transitions[mv[-1].transition]
+                        if t.kind not in PLAYS or mv[-1].transition in s.net.aimless: continue
+                        if s.net.waiting(c): c=s.net.resolve_held(c)
+                        L.append((s.note(root,c,q)+(.02 if t.kind=="land" else 0),mv[-1].transition,c))
+                    s.coups[k]=L; s.c["positions"]+=1; s.c["coups"]+=len(L)
+                b=max(L,key=lambda x:(x[0],x[1]),default=None)
+                if b and b[0]>s.note(root,m,q)+.001: joues+=1; s.trace is not None and s.trace.append((q,b[1],round(b[0],3))); m=s.pioche(b[2],ordre); continue
+                if STEPS[i]=="main2": joues=9
+            if i==ATTACKS:
+                p=s.net.transitions.get(f"pass:{q}:declareAttackers"); O=[]
+                if p is not None and s.net.enabled(m,p): O.append(s.net.settle(s.net.fire(m,p)))
+                a=seat.all_out_attack(m)
+                if a: O.append(a[1])
+                if O:
+                    m=max((s.combat(q,x,root,ordre) for x in O),key=lambda z:s.note(root,z,q)); continue
+            n=s.passe(m)
+            if n is None:
+                s.c['bloque '+q+' '+STEPS[i]]+=1; s.coince=m; return m
+            m=n
+        return m
+    def combat(s,q,m,root,ordre):
+        """Blocs naturels, le meilleur pour le defenseur, joue jusqu'a la fin du combat."""
+        e=s.e; seat=e.seat(q); B=[m]
+        if any(p.startswith(f"atk:{q}:") and v>0 for p,v in m.items()): 
+            B+=[x for _,x in seat._natural_block_sets(m,NO_LANDMARKS,seat._blocks)]
+        F=[]
+        for x in B:
+            z,_=e.fight(q,x,root); F.append(z)
+        return min(F,key=lambda z:s.note(root,z,q))
+    def depart(s,l): return l.position
+    def suite(s,line,root,tirage,tours):
+        """De la fin de mon coup (attaque declaree) jusqu'a la fin du dernier tour."""
+        s.root=root; m=dict(line); cartes,ordre=tirage; ordre={k:list(v) for k,v in ordre.items()}
+        for p,n in cartes.items(): m[p]=m.get(p,0)+n
+        m=s.pioche(m,ordre)
+        o,i=s.e.where(m); T=1; s.notes.clear() if len(s.notes)>50000 else None
+        if o=="me" and i>=ATTACKS: m=s.combat("me",m,root,ordre)
+        for q in ("me","opponent")*4:
+            if tours < T: break
+            if s.e.where(m)[0]!=q: break
+            m=s.tour(q,m,root,ordre); T+=1
+            if s.e.result(m,"me") is not None: break
+        return s.note(root,m,"me"),T-1
+
+def noeuds(n,k):
+    if isinstance(n,dict):
+        if n.get("kind") in k: yield n
+        for v in n.values(): yield from noeuds(v,k)
+    elif isinstance(n,list):
+        for v in n: yield from noeuds(v,k)
+def contresort(c):
+    """Lu dans les regles de la carte: ce qu'elle peut contrer, la taxe, les couts de remplacement. None: pas un contresort lance de la main."""
+    if "Instant" not in str(c.get("typeLine")): return None
+    for r in c.get("rules") or []:
+        if r.get("kind")!="spellAbility" or not list(noeuds(r.get("effects"),("counterSpell","counterStackObject"))): continue
+        w=[(d.get("candidates") or {}) for d in noeuds(r,("chooseTargets",)) if (d.get("candidates") or {}).get("kind") in("spells","stackItems")]
+        taxe=None
+        for p in noeuds(r,("tryPayCost",)):
+            q=str((p.get("cost") or {}).get("manaCost") or ""); taxe=int(q.strip("{}")) if q.strip("{}").isdigit() else 1
+        alt=[a["ability"] for a in c["rules"] if (a.get("ability") or {}).get("kind")=="alternativeCost"]
+        return dict(ou=w[0].get("where") if w else None,taxe=taxe,alt=alt)
+def filtre(card,w):
+    """`matches` du projet, plus les trois tests de pile dont ces cartes ont besoin."""
+    k=(w or {}).get("kind")
+    if not w or k=="isSpell": return True
+    if k=="isColorless": return not any(x in str(card.get("manaCost")) for x in "WUBRG")
+    if k in("isTriggeredAbility","isActivatedAbility"): return False
+    if k=="or": return any(filtre(card,x) for x in w["operands"])
+    if k=="and": return all(filtre(card,x) for x in w["operands"])
+    if k=="not": return not filtre(card,w["operand"])
+    return matches(card,w)
+class TurnTree(_Base):
+    actif=True
+    def __init__(s,e,compte,M,O):
+        super().__init__(e,compte); s.cartes={"me":{c["name"]:c for c in M},"opponent":{c["name"]:c for c in O}}
+        s.contres={q:{n:x for n,c in D.items() if (x:=contresort(c))} for q,D in s.cartes.items()}; s.coupes={}; s.journal=None
+        s.rapides={}; s.taxes={}
+        for q in("me","opponent"):
+            s.rapides[q]=[t for t in s.e.replies(q).choices if t.kind in("cast","activate") and t.id not in s.net.aimless and not any(p==f"window:sorcery:{q}" for p,_ in (*t.inputs,*t.reads))]
+        s.lance={}
+        for q in("me","opponent"):
+            for c in s.contres[q]:
+                t=s.net.transitions.get(f"cast:{q}:{c}")
+                if t is None:                                   # le reseau n'a pas ce lancement: son cout, puis le cimetiere
+                    k=parse_cost(s.cartes[q][c].get("manaCost")); pips=dict(k["pips"])
+                    t=Transition(f"cast:{q}:{c}~ajoute","cast",side=q,card=c,label=c,inputs=[(f"hand:{q}:{c}",const(1)),(f"hand:{q}",const(1)),*((f"mana:{q}:{x}",const(n)) for x,n in pips.items()),(f"mana:{q}",const(k["total"]))],outputs=[(f"gy:{q}:{c}",const(1)),(f"gy:{q}",const(1))])
+                s.lance[q,c]=t
+    autre=staticmethod(lambda q:"opponent" if q=="me" else "me")
+    combats=3
+    def loin(s,root,m,q):
+        """La note apres les prochains combats, chacun bloquant au mieux: ce qu'une menace va faire, pas seulement qu'elle est la."""
+        if not s.combats: return s.note(root,m,q)
+        k=("L",marking_key(m)); v=s.notes.get(k)
+        if v is None:
+            e=s.e; m=e.net.settle(m); r=e.result(m,"me")
+            if r is None:
+                a=e.where(m)[0] or "me"; w=e.block_sets; e.block_sets=2; s.c["lectures"]+=1
+                try: r=e._turn(a,m,root,s.combats,())[0]*(1 if a=="me" else -1)
+                finally: e.block_sets=w
+            v=s.notes[k]=r
+        return v if q=="me" else -v
+    # -- un sort en deux morceaux
+    def coupe(s,t):
+        if t.id not in s.coupes:
+            q=t.side; mien=lambda p:p.split(":")[1:2]==[q] and p.split(":")[0] in("hand","mana","gy","window","storm","once","fired","adventure","exile","landDrops")
+            ci=[(p,w) for p,w in t.inputs if mien(p)]; ei=[(p,w) for p,w in t.inputs if not mien(p)]
+            vie=[(p,w) for p,w in t.outputs if p in(f"lifeLost:{q}",f"lostAtTurn:{q}") and "@alt" in t.id]; storm=[(p,w) for p,w in t.outputs if p.startswith("storm:")]
+            tete=[x for x in t.outputs if x in vie or x in storm]; reste=[x for x in t.outputs if x not in tete]
+            s.coupes[t.id]=(replace(t,id=t.id+"~cout",inputs=ci,outputs=tete,resets=[],transfers=[],urgent=False),replace(t,id=t.id+"~effet",inputs=ei,outputs=reste,reads=[],guards=[],generic=None,max_fires=None))
+        return s.coupes[t.id]
+    def paye(s,m,mv):
+        """(position une fois le sort annonce et paye, ce qui reste a faire a la resolution)."""
+        for x in mv[:-1]: m=s.net.fire(m,x.transition)
+        t=s.net.transitions[mv[-1].transition]; plein=s.net.fire(m,t)
+        if s.net.waiting(plein): return plein,("attend",t)      # le reseau le garde deja sur la pile
+        a,b=s.coupe(t) 
+        try: n=s.net.fire(m,a)
+        except Exception: return None,None
+        return n,("effet",t,b)
+    def resout(s,m,obj):
+        if obj[0]=="attend": return s.net.resolve_held(m)
+        t,b=obj[1],obj[2]
+        if all(m.get(p,0)>=w.value(m)>0 or w.value(m)<=0 for p,w in b.inputs): return s.net.settle(s.net.fire(m,b))
+        return s.net.settle(s.cimetiere(m,t))                   # plus de cible: le sort ne fait rien
+    def cimetiere(s,m,t):
+        m=dict(m) 
+        if t.kind=="cast" and any(p==f"hand:{t.side}:{t.card}" for p,_ in t.inputs):
+            for p in(f"gy:{t.side}:{t.card}",f"gy:{t.side}"): m[p]=m.get(p,0)+1
+        return m
+    def contre(s,m,obj):
+        t=obj[1]; m=dict(m)
+        if obj[0]=="attend":
+            for p in s.net.waiting(m): m[p]=0
+        return s.net.settle({k:v for k,v in s.cimetiere(m,t).items() if v})
+    # -- payer un contresort
+    def facon(s,m,q,nom,tour):
+        """La position une fois ce contresort paye (le moins cher d'abord: sans mana s'il le peut), None s'il ne peut pas."""
+        x=s.contres[q][nom]; r=f"hand:{q}:{nom}"
+        if m.get(r,0)<1: return None
+        mover=s.e.seat(q).all_my_moves; t=s.lance[q,nom]
+        if t is not None:
+            v=mover.with_mana(m,t)
+            if v is not None:
+                n=m
+                for z in v: n=s.net.fire(n,z.transition)
+                return s.net.fire(n,t)
+        for a in x["alt"]:
+            if (a.get("condition") or {}).get("kind")=="notYourTurn" and tour==q: continue
+            n=dict(m); n[r]-=1; n[f"hand:{q}"]-=1; ok=True
+            for c in a["costs"]:
+                k=c["kind"]
+                if k=="payLife": n[f"lifeLost:{q}"]=n.get(f"lifeLost:{q}",0)+1
+                elif k=="exileCard":
+                    L=[p for p,v in n.items() if v>=1 and p.startswith(f"hand:{q}:") and matches(s.cartes[q].get(p.split(":",2)[2],{}),c.get("where"))]
+                    if not L: ok=False; break
+                    p=min(L,key=lambda p:(p.split(":",2)[2] in s.contres[q],p)); n[p]-=1; n[f"hand:{q}"]-=1; n[f"exile:{q}"]=n.get(f"exile:{q}",0)+1
+                elif k=="returnPermanentToOwnersHand":
+                    L=[(z!="tapped",p) for p,v in n.items() if v>=1 for z in[p.split(":")[0]] if z in("bf","tapped") and p.split(":")[1]==q and matches(s.cartes[q].get(p.split(":",2)[2],{}),c["where"]) and f"play:{q}:{p.split(':',2)[2]}" in s.net.transitions]
+                    if not L: ok=False; break
+                    p=min(L)[1]; nm=p.split(":",2)[2]; n[p]-=1
+                    for z in(f"lands:{q}",f"perms:{q}"): n[z]=max(0,n.get(z,0)-1)
+                    n[f"hand:{q}"]+=1; n[f"hand:{q}:{nm}"]=n.get(f"hand:{q}:{nm}",0)+1
+                else: ok=False; break
+            if ok:
+                for p in(f"gy:{q}:{nom}",f"gy:{q}"): n[p]=n.get(p,0)+1
+                return {k:v for k,v in n.items() if v}
+        return None
+    def taxe(s,m,q,k):
+        """La position si q paie {k}, None s'il ne peut pas."""
+        t=s.taxes.get((q,k))
+        if t is None:
+            t=s.taxes[q,k]=Transition(f"taxe:{q}:{k}","cast",side=q,inputs=[(f"mana:{q}",const(k))])
+        n=m
+        for _ in range(k):
+            if n.get(f"mana:{q}",0)>=k: break
+            a=next((x for x in s.e.seat(q).all_my_moves.mana if s.net.enabled(n,x)),None)
+            if a is None: return None
+            n=s.net.fire(n,a)
+        if n.get(f"mana:{q}",0)<k: return None
+        n=dict(n); reste=k
+        for c in[p for p in n if p.startswith(f"mana:{q}:") and n[p]>0]:
+            d=min(reste,n[c]); n[c]-=d; reste-=d
+        n[f"mana:{q}"]-=k; return {a:b for a,b in n.items() if b}
+    def vise(s,q,nom,t):
+        """Le contresort `nom` de q peut-il viser ce sort?"""
+        return t.kind=="cast" and filtre(s.cartes[t.side].get(t.card,{}),s.contres[q][nom]["ou"])
+    # -- ce que chacun croit de la main de l'autre
+    def risque(s,q,m,t):
+        """Vu par q, qui ne voit pas la main de l'autre: la probabilite que l'autre puisse contrer t."""
+        o=s.autre(q) 
+        if not s.contres[o]: return 0.0
+        n=int(m.get(f"hand:{o}",0)); N=n+int(m.get(f"lib:{o}",0)); K=0; tour=s.e.where(m)[0]
+        for c in s.contres[o]:
+            k=int(m.get(f"hand:{o}:{c}",0)+m.get(f"lib:{o}:{c}",0))
+            if not k or not s.vise(o,c,t): continue
+            x=dict(m)
+            if x.get(f"hand:{o}:{c}",0)<1: x[f"hand:{o}:{c}"]=1; x[f"hand:{o}"]=x.get(f"hand:{o}",0)+1
+            if s.contres[o][c]["alt"] and any(y["kind"]=="exileCard" for a in s.contres[o][c]["alt"] for y in a["costs"]) and n<2 and s.e.seat(o).all_my_moves.with_mana(x,s.lance[o,c]) is None: continue
+            if s.contres[o][c]["taxe"] and s.taxe(m,q,s.contres[o][c]["taxe"]) is not None: continue
+            if s.facon(x,o,c,tour) is None and not any(y["kind"]=="exileCard" for a in s.contres[o][c]["alt"] for y in a["costs"]): continue
+            K+=k
+        if K==0 or n==0: return 0.0
+        K=min(K,N); return 1-comb(N-K,n)/comb(N,n) if n <= N-K else 1.0
+    # -- la pile et la parole
+    def annonce(s,q,m,mv,root,prof=0):
+        """q lance; l'autre a la parole, puis q, ... jusqu'a deux passes. Rend la position quand la pile est vide."""
+        t=s.net.transitions[mv[-1].transition]; n,obj=s.paye(m,mv)
+        if n is None: s.c["non coupes"]+=1; x=s.net.settle(s.net.fire(m,t)); return s.net.resolve_held(x) if s.net.waiting(x) else x
+        s.c["annonces"]+=1; return s.parole(s.autre(q),n,obj,root,prof)
+    def parole(s,r,m,obj,root,prof):
+        """r peut repondre a l'objet du dessus, qui est a l'autre."""
+        t=obj[1]; q=t.side; laisse=s.resout(m,obj) 
+        if prof>=6 or not s.actif: return laisse
+        v0=s.loin(root,laisse,r); O=[]; tour=s.e.where(m)[0]
+        for c in s.contres[r]:
+            if m.get(f"hand:{r}:{c}",0)<1 or not s.vise(r,c,t): continue
+            n=s.facon(m,r,c,tour)
+            if n is None: continue
+            tx=s.contres[r][c]["taxe"]; fin=s.taxe(n,q,tx) if tx else None
+            v=s.loin(root,s.contre(n,obj),r) if fin is None else -9
+            ct=s.lance[r,c]; p=s.risque(r,n,ct) if ct is not None and v>v0 else 0   # il peut contrer mon contresort
+            O.append(((1-p)*v+p*s.loin(root,s.resout(n,obj),r) if p else v,c,n,"contre"))
+        for mv,ch in s.coups_rapides(r,m):
+            x,ob=s.paye(m,mv)
+            if x is None: continue
+            y=s.resout(s.resout(x,ob) if ob[0]=="effet" else x,obj); O.append((s.loin(root,y,r),mv[-1].transition,(x,ob),"rapide"))
+        b=max(O,key=lambda z:(z[0],z[1]),default=None)
+        if any(z[3]=="contre" for z in O): s.c["contresort possible"]+=1
+        if b is None or b[0]<=v0+.01: return laisse
+        s.c["reponses"]+=1 
+        if s.journal is not None: s.journal.append(f"{r} repond {b[1]} a {t.id}")
+        if b[3]=="contre":
+            n=b[2]; ct=s.lance[r,b[1]]; s.c["contresorts"]+=1; s.c["contre un contresort"]+=t.card in s.contres[q] and t.kind=="cast"
+            # le contresort est a son tour un sort sur la pile: q a la parole
+            return s.parole_contre(q,n,ct,obj,root,prof+1)
+        x,ob=b[2]
+        n=s.parole(q,x,ob,root,prof+1); return s.resout(n,obj)
+    def parole_contre(s,q,m,ct,obj,root,prof):
+        """q peut contrer le contresort `ct` qui vise son sort `obj`."""
+        r=ct.side; perdu=s.contre(m,obj); v0=s.loin(root,perdu,q); O=[]; tour=s.e.where(m)[0]
+        if prof<6:
+            for c in s.contres[q]:
+                if m.get(f"hand:{q}:{c}",0)<1 or not s.vise(q,c,ct): continue
+                n=s.facon(m,q,c,tour); tx=s.contres[q][c]["taxe"]
+                if n is None or tx and s.taxe(n,r,tx) is not None: continue
+                O.append((s.loin(root,s.resout(n,obj),q),c,n))
+        b=max(O,key=lambda z:(z[0],z[1]),default=None)
+        if b is None or b[0]<=v0+.01: return perdu
+        s.c["reponses"]+=1; s.c["contre un contresort"]+=1
+        if s.journal is not None: s.journal.append(f"{q} contre {ct.card} avec {b[1]}")
+        # r peut encore contrer ce contresort-la: alors `ct` se resout et `obj` est perdu
+        ct2=s.lance[q,b[1]]; n=b[2]; P=[]
+        if prof+1<6:
+            for c in s.contres[r]:
+                if n.get(f"hand:{r}:{c}",0)<1 or not s.vise(r,c,ct2): continue
+                x=s.facon(n,r,c,tour); tx=s.contres[r][c]["taxe"]
+                if x is None or tx and s.taxe(x,q,tx) is not None: continue
+                P.append((s.loin(root,s.contre(x,obj),r),c,x))
+        g=s.resout(n,obj); a=max(P,key=lambda z:(z[0],z[1]),default=None)
+        if a and a[0]>s.loin(root,g,r)+.01:
+            if s.journal is not None: s.journal.append(f"{r} contre {b[1]} avec {a[1]}")
+            s.c["reponses"]+=1; return s.parole_contre(q,a[2],s.lance[r,a[1]],obj,root,prof+2)
+        return g
+    def coups_rapides(s,r,m):
+        k=("r",r,marking_key(m)); L=s.coups.get(k)
+        if L is None:
+            C=[t for t in s.rapides[r] if t.kind=="activate" or m.get(f"hand:{r}:{t.card}",0)>=1]
+            L=s.coups[k]=s.e.replies(r).moves(m,choices=C,forced=False,greedy_only=True) if C else []
+        return L
+    def fenetre(s,r,m,root):
+        """A une etape, pile vide: r a la parole. Il lance un coup rapide si sa note monte."""
+        for _ in range(3):
+            v0=s.loin(root,m,r); O=[]
+            for mv,c in s.coups_rapides(r,m):
+                if s.net.waiting(c): c=s.net.resolve_held(c)
+                O.append((s.loin(root,c,r),mv[-1].transition,mv))
+            b=max(O,key=lambda z:z[:2],default=None)
+            if b is None or b[0]<=v0+.01: return m
+            if s.journal is not None: s.journal.append(f"{r} joue {b[1]} a {STEPS[s.e.where(m)[1]]}")
+            s.c["coups au tour de l'autre"]+=1; m=s.annonce(r,m,b[2],root)
+        return m
+    # -- un tour
+    def tour(s,q,m,root,ordre):
+        e=s.e; joues=0; seat=e.seat(q); r=s.autre(q)
+        for _ in range(80):
+            e.check()
+            if e.result(m,"me") is not None: return m
+            o,i=e.where(m)
+            if o!=q: return m
+            m=s.pioche(m,ordre)
+            if e.result(m,"me") is not None: return m
+            if STEPS[i] in("main1","main2") and joues<5:
+                k=marking_key(m); L=s.coups.get(k)
+                if L is None:
+                    L=[]
+                    for mv,c in seat.all_my_moves.moves(m,greedy_only=True):
+                        t=s.net.transitions[mv[-1].transition]
+                        if t.kind not in PLAYS or t.id in s.net.aimless: continue
+                        if s.net.waiting(c): c=s.net.resolve_held(c)
+                        L.append([s.note(root,c,q)+(.02 if t.kind=="land" else 0),t.id,mv,c])
+                    s.coups[k]=L; s.c["positions"]+=1; s.c["coups"]+=len(L)
+                v0=s.note(root,m,q); B=sorted((x for x in L if x[0]>v0+.001),key=lambda x:(-x[0],x[1])); b=None
+                for x in B[:4]:                                     # le risque d'etre contre, vu sans la main de l'autre
+                    t=s.net.transitions[x[1]]; v=x[0]
+                    if s.actif and t.kind=="cast":
+                        n,obj=s.paye(m,x[2]); p=s.risque(q,n,t) if n is not None else 0
+                        if p: v=(1-p)*v+p*s.note(root,s.contre(n,obj),q)
+                    if v>v0+.001 and (b is None or v>b[0]): b=(v,x)
+                if b:
+                    joues+=1; x=b[1]; t=s.net.transitions[x[1]]; s.trace is not None and s.trace.append((q,x[1],round(b[0],3)))
+                    m=s.pioche(x[3] if t.kind=="land" else s.annonce(q,m,x[2],root),ordre); continue
+                if STEPS[i]=="main2": joues=9
+            if i==ATTACKS:
+                p=s.net.transitions.get(f"pass:{q}:declareAttackers"); O=[]
+                if p is not None and s.net.enabled(m,p): O.append(s.net.settle(s.net.fire(m,p)))
+                a=seat.all_out_attack(m)
+                if a: O.append(a[1])
+                if O:
+                    x=max(O,key=lambda x:s.note(root,_Base.combat(s,q,x,root,ordre),q)); m=s.combat(q,x,root,ordre); continue
+            elif s.actif and STEPS[i] in("upkeep","draw","end"): m=s.pioche(s.fenetre(r,m,root),ordre)
+            n=s.passe(m)
+            if n is None: s.c["bloque "+q+" "+STEPS[i]]+=1; s.coince=m; return m
+            m=n
+        return m
+    def combat(s,q,m,root,ordre):
+        """L'attaque est declaree: l'autre a la parole, puis q, avant les blocs."""
+        if s.actif and s.e.where(m)[0]==q: m=s.fenetre(s.autre(q),m,root); m=s.fenetre(q,m,root)
+        return _Base.combat(s,q,m,root,ordre)
+    def depart(s,l): return l
+    def suite(s,line,root,tirage,tours):
+        """Rejoue mon coup depuis la racine, avec les reponses possibles, puis les tours suivants."""
+        s.root=root; m=dict(root); cartes,ordre=tirage; ordre={k:list(v) for k,v in ordre.items()}
+        for p,n in cartes.items(): m[p]=m.get(p,0)+n
+        m=s.pioche(m,ordre); mv=[]
+        for x in line.steps:
+            t=s.net.transitions[x.transition]
+            if t.kind in("draw","trigger"): continue                # deja faits, avec la carte tiree
+            if t.kind=="mana": mv.append(x); continue
+            if t.kind in("cast","activate"):
+                y=m; bon=True
+                for z in mv:
+                    if not s.net.enabled(y,s.net.transitions[z.transition]): bon=False; break
+                    y=s.net.fire(y,z.transition)
+                if not bon or not s.net.enabled(y,t): break
+                m=s.pioche(s.annonce("me",m,(*mv,x),root),ordre); mv=[]; continue
+            bon=True
+            for z in(*mv,*[x]*max(1,getattr(x,"times",1) or 1)):
+                if not s.net.enabled(m,s.net.transitions[z.transition]): bon=False; break
+                m=s.net.fire(m,z.transition)
+            mv=[]
+            if not bon: break
+            if t.kind!="attack": m=s.pioche(s.net.settle(m),ordre)
+        return s.tours(m,root,ordre,tours)
+    def melange(s,m,tirage):
+        """La position avec les cartes cachees de ce tirage."""
+        cartes,ordre=tirage; m=dict(m)
+        for p,n in cartes.items(): m[p]=m.get(p,0)+n
+        return m,{k:list(v) for k,v in ordre.items()}
+    def tours(s,m,root,ordre,tours):
+        """Joue la fin de ce tour, puis les suivants: `tours` en tout."""
+        m=s.pioche(s.net.settle(m),ordre); o,i=s.e.where(m); T=1
+        if len(s.notes)>50000: s.notes.clear()
+        if len(s.coups)>30000: s.coups.clear()
+        if i>ATTACKS and i<=ATTACKS+1: m=s.combat(o,m,root,ordre)
+        a=s.autre(o)
+        for q in(o,a)*6:
+            if tours < T or s.e.where(m)[0]!=q: break
+            m=s.tour(q,m,root,ordre); T+=1
+            if s.e.result(m,"me") is not None: break
+        return s.note(root,m,"me"),T-1

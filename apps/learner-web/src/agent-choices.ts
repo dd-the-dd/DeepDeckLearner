@@ -64,7 +64,7 @@ export function agentChoices(agents: ProgrammaticAgent[], context: AgentChoiceCo
         ?? disabledReason?.(agent, playbook);
       // "unavailable" is already in the base label; other reasons and notes follow it.
       const extra = [reason !== UNAVAILABLE ? reason : undefined, note?.(agent)].filter(Boolean).map(text => ` · ${text}`).join('');
-      return { value: agentOptionValue(agent.id, playbook), agent, playbook, label: `${agentChoiceLabel(agent, playbook)}${extra}`, disabled: !!reason, reason };
+      return { value: agentOptionValue(agent.id, playbook), agent, playbook, label: `${agentChoiceLabel(agent, playbook).replace(/(Playbook v5 [a-z ]+) 10s/, '$1')}${extra}`, disabled: !!reason, reason };
     });
   });
 }

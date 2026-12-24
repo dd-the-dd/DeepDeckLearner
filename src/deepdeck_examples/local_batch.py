@@ -31,7 +31,7 @@ from deepdeck_learner import card_images, deck_legality
 from deepdeck_learner.decision_audit import summarize_decisions
 from deepdeck_learner.experience import ReplayStorageError, write_replay
 from deepdeck_learner.local_seats import local_player_ids
-from deepdeck_learner.play_settings import game_seed
+from deepdeck_learner.play_settings import TREE_VARIANTS, game_seed
 from deepdeck_learner.replay_summary import replay_match_summary
 from deepdeck_learner.statistics_metrics import ProfileCollector
 from deepdeck_learner.statistics_store import (
@@ -251,11 +251,38 @@ def seat_variant(seat: dict[str, Any]) -> str | None:
     "v2" Playbook v2 (the same shared playbook, plus the cast scorer), "v3" Playbook v3 (a search
     in the card effect net, Playbook v2 as its fallback), "v3.1" Playbook v3.1 (v3 against an
     opponent who answers), "v3.2" Playbook v3.2 (the line with the best expected win share), "v4"
-    Playbook v4 (the same search, valued by who wins first); else
+    Playbook v4 (the same search, valued by who wins first), "v5-..." Playbook v5 (`net_tree`); else
     the plain pilot."""
-    if seat.get("playbook") in ("v2", "v3", "v3.1", "v3.2", "v4"):
+    if seat.get("playbook") in ("v2", "v3", "v3.1", "v3.2", "v4", *TREE_VARIANTS):
         return f"playbook-{seat['playbook']}"
     return "playbook" if seat.get("playbook") else None
+
+
+def _tree_variant(variant: str | None) -> str | None:
+    """The Playbook v5 setting of a `seat_variant` ("v5-known-10s"); None for another variant."""
+    return variant.removeprefix("playbook-") if (variant or "").startswith("playbook-v5-") else None
+
+
+def _deck_library(root: Path, game_format: str, engine_url: str) -> list[Any]:
+    """The saved decks of a format, for Playbook v5 to guess the opponent's from. The cards of a deck get
+    their rules when it is first guessed."""
+    from deepdeck_learner.card_models import card_identifier, compile_oracle_rules
+
+    from .net_tree import deck_list
+
+    def with_rules(cards: Sequence[Any]) -> list[Any]:
+        rules = compile_oracle_rules(root, engine_url, [dict(c) for c in cards])
+        return [{**c, "rules": rules.get(card_identifier(c), c.get("rules") or [])} for c in cards]
+
+    decks = []
+    for path in sorted((root / ".deepdeck" / "decks").glob("*.json")):
+        try:
+            saved = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if isinstance(saved, dict) and saved.get("format") == game_format and saved.get("cards"):
+            decks.append(deck_list(path.stem, saved["cards"], counted=True, load=with_rules))
+    return decks
 
 
 def _variant_field(seat: dict[str, Any]) -> dict[str, str]:
@@ -1230,14 +1257,15 @@ async def run(arguments: argparse.Namespace) -> None:
                 arguments.engine_url,
                 recorder,
                 namespace=f"{batch_id}.{variant}" if variant else batch_id,
-                speed=transport_speed,
+                # Playbook v5 may think for 20 seconds: the Engine waits 30 at this rhythm.
+                speed=PlaySpeed.SECONDS_10 if _tree_variant(variant) else transport_speed,
                 decision_interval_ms=local_interval_ms,
                 # No folder ready: the variant falls back to the plain pilot.
                 shared_playbooks=[Path(str(f)) for f in folders] if folders else None,
                 cast_equity=variant in ("playbook-v2", "playbook-v3", "playbook-v3.1", "playbook-v3.2",
-                                         "playbook-v4"),
+                                         "playbook-v4") or bool(_tree_variant(variant)),
                 net_planner={"playbook-v3": "v3", "playbook-v3.1": "v3.1",
-                             "playbook-v3.2": "v3.2", "playbook-v4": "v4"}.get(variant or "", False),
+                             "playbook-v3.2": "v3.2", "playbook-v4": "v4"}.get(variant or "", _tree_variant(variant) or False),
                 on_agent=keep if variant else None,
                 extra_formats=("free",) if match_spec.get("position") is not None else (),
             )
@@ -1265,6 +1293,7 @@ async def run(arguments: argparse.Namespace) -> None:
 
     try:
         playbooks: dict[str, dict[str, Any]] = {}
+        library: list[Any] | None = None
         randomizer = random.Random(int(spec["seed"]))
         completed: list[dict[str, Any]] = []
         interrupted_game: dict[str, Any] | None = None
@@ -1290,6 +1319,15 @@ async def run(arguments: argparse.Namespace) -> None:
                         prepare_playbooks, root, match_spec, drawn["decks"], cache=playbooks
                     )
                 await connect_selected(match_spec)
+                if drawn and match_spec.get("position") is None:
+                    if library is None and any("-discover-" in str(seat.get("playbook")) for seat in match_spec["seats"]):
+                        library = await asyncio.to_thread(_deck_library, root, str(match_spec["format"]),
+                                                          arguments.engine_url)
+                    ids = local_player_ids(seat.get("kind", "agent") for seat in match_spec["seats"])
+                    lists = {p: deck["cards"] for p, deck in zip(ids, drawn["decks"], strict=True)}
+                    for pilot, _, _ in pilots.values():
+                        if callable(face := getattr(pilot, "face", None)):
+                            face(lists, library or [])
                 result = await _one_game(
                     client, root, batch_id, game_index, match_spec, runners, randomizer, recorder,
                     **drawn,

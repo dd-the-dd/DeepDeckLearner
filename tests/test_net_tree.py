@@ -1,0 +1,87 @@
+"""Playbook v5 (`net_tree.py`): its settings, and what it may know of the opponent's deck."""
+
+from __future__ import annotations
+
+from collections import Counter
+from typing import Any
+
+import pytest
+from deepdeck_agent import Agent
+
+from deepdeck_examples.local_batch import _tree_variant, seat_variant
+from deepdeck_examples.net_tree import TurnTreeAgent, _settled, cards_seen, deck_list, likely
+from deepdeck_examples.programmatic import enable_net_planner
+from deepdeck_learner.play_settings import TREE_VARIANTS, playbook_variant, with_playbook_suffix
+
+
+class Quiet(Agent):
+    async def make_decision(self, decision: Any) -> Any:
+        raise AssertionError("not asked")
+
+
+def cards(*names: str, owner: str = "") -> list[dict[str, Any]]:
+    return [{"id": f"{owner}{i}", "name": n, "section": "main"} for i, n in enumerate(names)]
+
+
+def shown(*names: str) -> dict[str, Any]:
+    theirs = [{"owner": "you", "definition": {"name": n}} for n in names]
+    return {"players": [{"id": "me", "hand": [{"owner": "me", "definition": {"name": "Ponder"}}]},
+                        {"id": "you", "battlefield": theirs, "hand": [{"owner": "you", "definition": {"name": "Hidden card"}}]}]}
+
+
+@pytest.mark.parametrize("variant", sorted(TREE_VARIANTS))
+def test_each_setting_makes_its_agent(variant: str) -> None:
+    assert playbook_variant(variant) == variant
+    assert _tree_variant(seat_variant({"playbook": variant})) == variant
+    agent = enable_net_planner(Quiet(), variant)
+    assert isinstance(agent, TurnTreeAgent)
+    assert variant == f"v5-{agent.knows}-{agent.full_ms / 1000:g}s"
+    named = with_playbook_suffix("Pilot", variant)
+    assert with_playbook_suffix(named, variant) == named
+
+
+def test_discover_never_reads_the_list_at_the_table() -> None:
+    agent = TurnTreeAgent(Quiet(), knows="discover")
+    agent.face({"me": cards("Ponder"), "you": cards("Mountain", "Lightning Bolt")}, [])
+    agent._learn(shown("Mountain"), "me")
+    assert agent.decks == {} and agent.guess == [] and agent.planner.assumed == []
+
+
+def test_known_takes_the_other_seat_s_list() -> None:
+    agent = TurnTreeAgent(Quiet(), knows="known")
+    agent.face({"me": cards("Ponder"), "you": cards("Mountain", "Mountain", "Lightning Bolt")}, [])
+    agent._learn(shown(), "me")
+    assert [(w, d.copies) for w, d in agent.guess] == [(1.0, Counter({"Mountain": 2, "Lightning Bolt": 1}))]
+
+
+def test_the_guess_follows_the_cards_seen() -> None:
+    red = deck_list("red", [{"name": "Mountain", "quantity": 20}, {"name": "Lightning Bolt", "quantity": 4}], counted=True)
+    blue = deck_list("blue", [{"name": "Island", "quantity": 20}, {"name": "Lightning Bolt", "quantity": 4}], counted=True)
+    seen = cards_seen(shown("Lightning Bolt", "Mountain"), "me")
+    assert seen == Counter({"Lightning Bolt": 1, "Mountain": 1})  # (neither my hand nor a hidden card)
+    first = likely(seen, [blue, red])[0]
+    assert first[1] is red and first[0] > 0.95
+
+
+def test_playouts_stop_only_on_a_clear_lead() -> None:
+    assert _settled({"a": [0.5, 0.52] * 5, "b": [0.1, 0.12] * 5})
+    assert not _settled({"a": [0.5, 0.52] * 5, "b": [0.1, 0.12]})
+    assert not _settled({"a": [0.0, 1.0] * 5, "b": [0.1, 0.9] * 5})
+
+
+def test_the_next_game_keeps_the_guess_and_the_net() -> None:
+    red = deck_list("red", [{"name": "Mountain", "quantity": 60}], counted=True)
+    agent = TurnTreeAgent(Quiet(), knows="discover")
+    agent.face({}, [red])
+    agent._learn(shown("Mountain"), "me")
+    red.cards = [{"name": "Mountain"}]
+    agent._learn(shown("Mountain"), "me")
+    agent._learn(shown(), "me")
+    assert [d.id for _, d in agent.guess] == ["red"]
+    planner = agent.planner
+    planner._set_deck(cards("Ponder", "Island"))
+    deck = planner._deck
+    planner._set_deck(cards("Island", "Ponder"))
+    assert planner._deck is deck
+    planner._set_deck(cards("Island", "Island"))
+    assert planner._deck is not deck

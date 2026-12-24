@@ -2,7 +2,7 @@ import type { ProgrammaticAgent } from './api';
 import { agentChoices, type AgentChoiceContext } from './agent-choices';
 import { formatLabel } from './deck-search';
 import HelpTip from './HelpTip';
-import { agentOptionValue, parseAgentOption, type PlaybookChoice } from './playbook-variant';
+import { agentOptionValue, isTree, parseAgentOption, TREE_SECONDS, treeSeconds, withTreeSeconds, type PlaybookChoice, type TreeSeconds } from './playbook-variant';
 
 export type AgentChoice = { agentId: string; playbook: PlaybookChoice };
 
@@ -31,11 +31,20 @@ export default function AgentPicker({ className, label = 'Agent', ariaLabel, hel
   const formats = [...new Set(choices.map(choice => choice.agent.format))];
   const options = (format: string) => choices.filter(choice => choice.agent.format === format)
     .map(choice => <option key={choice.value} value={choice.value} disabled={choice.disabled}>{choice.label}</option>);
-  return <label className={className}>{label}{help && <HelpTip label={ariaLabel ?? label}>{help}</HelpTip>}<select data-testid="agent-picker" aria-label={ariaLabel} disabled={disabled} value={agentOptionValue(agentId, playbook)} onChange={event => onChange(parseAgentOption(event.target.value))}>
+  const seconds = isTree(playbook) ? treeSeconds(playbook) : undefined;
+  const listed = isTree(playbook) ? withTreeSeconds(playbook, '10') : playbook;
+  const chosen = (value: string) => {
+    const choice = parseAgentOption(value);
+    onChange(isTree(choice.playbook) && seconds ? {...choice, playbook: withTreeSeconds(choice.playbook, seconds)} : choice);
+  };
+  return <><label className={className}>{label}{help && <HelpTip label={ariaLabel ?? label}>{help}</HelpTip>}<select data-testid="agent-picker" aria-label={ariaLabel} disabled={disabled} value={agentOptionValue(agentId, listed)} onChange={event => chosen(event.target.value)}>
     <option value="">{placeholder}</option>
     {leading.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
     {automaticLabel && <option value="automatic">{automaticLabel}</option>}
     {randomLabel && <option value="random">{randomLabel}</option>}
     {formats.length > 1 ? formats.map(format => <optgroup key={format} label={formatLabel(format)}>{options(format)}</optgroup>) : formats.flatMap(options)}
-  </select></label>;
+  </select></label>
+  {isTree(playbook) && <label className={className}>Thinking time<select data-testid="agent-thinking-time" aria-label={`${ariaLabel ?? label} thinking time`} disabled={disabled} value={seconds} onChange={event => onChange({agentId, playbook: withTreeSeconds(playbook, event.target.value as TreeSeconds)})}>
+    {TREE_SECONDS.map(value => <option key={value} value={value}>{value} s per decision</option>)}
+  </select></label>}</>;
 }

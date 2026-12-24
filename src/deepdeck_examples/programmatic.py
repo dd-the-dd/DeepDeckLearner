@@ -69,7 +69,8 @@ def enable_net_planner(agent: Agent, enabled: bool | str) -> Agent:
     """The "Playbook v3" variant (True or "v3"): a search in the card effect net picks the action,
     the agent as its fallback (`net_planner.py`); "v3.1": the same against an opponent who answers
     (`net_adversary.py`); "v3.2": the line with the best expected win share (`net_value.py`);
-    "v4": the same search, its lines valued by who wins first."""
+    "v4": the same search, its lines valued by who wins first; "v5-<known|discover>-<seconds>s": v3.2's
+    moves followed over the next turns (`net_tree.py`)."""
     if not enabled:
         return agent
     if enabled == "v3.2":
@@ -80,6 +81,11 @@ def enable_net_planner(agent: Agent, enabled: bool | str) -> Agent:
         from .net_value import FirstToWinAgent
 
         return FirstToWinAgent(agent)
+    if isinstance(enabled, str) and enabled.startswith("v5-"):
+        from .net_tree import TurnTreeAgent
+
+        _, knows, seconds = enabled.split("-")
+        return TurnTreeAgent(agent, seconds=float(seconds.rstrip("s")), knows=knows)
     if enabled == "v3.1":
         from .net_adversary import AdversarialPlannerAgent
 
