@@ -4,7 +4,9 @@ import './player-portrait.css';
 
 /** A competition entrant's character (`competition_names.entrant_persona` on the server): its
  * country, for a small flag, and the seed of its drawn portrait. */
-export type Persona = { country?: string; portrait?: number; firstName?: string; nickname?: string };
+export type Persona = { country?: string; portrait?: number; firstName?: string; lastName?: string; nickname?: string;
+  /** The official language of the country the names are in, and the whole name read in English. */
+  language?: string; englishName?: string };
 
 const SKIN = ['#f6d7c3', '#eac09c', '#d9a47a', '#b97f55', '#8d5a3b', '#5f3b26'];
 const HAIR = ['#2b1d16', '#4a3020', '#7a4a26', '#b5763a', '#d8b26a', '#9a9a9a', '#b8452f', '#3b4f8f'];
@@ -98,10 +100,10 @@ export const FLAGS: Record<string, Flag> = {
 };
 
 /** A small country flag, for fun; nothing for a country it cannot draw. */
-export function CountryFlag({ code }: { code?: string }) {
+export function CountryFlag({ code, language }: { code?: string; language?: string }) {
   const flag = code ? FLAGS[code.toLowerCase()] : undefined;
   if (!flag) return null;
-  return <svg className="country-flag" width="18" height="12" viewBox="0 0 24 16" role="img" aria-label={flag.name}><title>{flag.name}</title>{flag.draw}</svg>;
+  return <svg className="country-flag" width="18" height="12" viewBox="0 0 24 16" role="img" aria-label={flag.name}><title>{language ? `${flag.name} · ${language}` : flag.name}</title>{flag.draw}</svg>;
 }
 
 /** A competition entrant as the app shows it: portrait, name and flag. Without a persona (a
@@ -110,6 +112,6 @@ export function EntrantBadge({ name, persona, size = 28, children }: { name: str
   if (!persona || typeof persona.portrait !== 'number') return <>{name}{children}</>;
   return <span className="entrant-badge">
     <PlayerPortrait seed={persona.portrait} size={size} title={`Portrait of ${name}`} />
-    <span className="entrant-badge-text"><span className="entrant-badge-name">{name}<CountryFlag code={persona.country} /></span>{children}</span>
+    <span className="entrant-badge-text"><span className="entrant-badge-name">{name}<CountryFlag code={persona.country} language={persona.language} /></span>{children}</span>
   </span>;
 }

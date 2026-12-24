@@ -1136,9 +1136,9 @@ class CompetitionService:
 
     @staticmethod
     def _name_entrants(c: dict[str, Any]) -> None:
-        """A memorable character for every AI entrant still named after its pilot: a first name
-        and a nickname ("Gontran « Gobelin Comptable »"), unique in the competition and the same
-        for the same agent, variant and deck. Every AI entrant gets a `persona` (country flag and
+        """A memorable character for every AI entrant still named after its pilot: a name and a
+        nickname in a language of their country ("Gontran Lefèvre « Gobelin Comptable »"), unique
+        in the competition and the same for the same agent, variant and deck. Every AI entrant gets a `persona` (country flag and
         portrait seed); a name the player typed is kept, and the pilot's technical name stays in
         `pilotName`."""
         from .competition_names import entrant_persona
@@ -1154,7 +1154,7 @@ class CompetitionService:
             )
             if rename:
                 p["name"] = str(persona.pop("name"))
-                taken.add(str(persona["nickname"]).casefold())
+                taken.update((str(persona["nickname"]).casefold(), p["name"].casefold()))
             p["persona"] = persona
 
     def _draw_random_entrants(self, c: dict[str, Any]) -> None:

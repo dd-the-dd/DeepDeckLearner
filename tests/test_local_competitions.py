@@ -815,7 +815,7 @@ def test_ai_entrants_get_memorable_names_stable_and_unique_with_the_pilot_kept(
     tmp_path: Path, monkeypatch: Any
 ) -> None:
     """A field of format pilots no longer reads as one repeated name."""
-    from deepdeck_learner.competition_names import entrant_name
+    from deepdeck_learner.competition_names import entrant_persona
 
     _agents_with_decks(tmp_path)
     monkeypatch.setattr(competitions.deck_legality, "check", lambda root, deck, **_: {"status": "ok"})
@@ -845,15 +845,15 @@ def test_ai_entrants_get_memorable_names_stable_and_unique_with_the_pilot_kept(
         "Pilot 0 · Playbook v2 · Deck deck-a1",
     ]
     # A taken name moves the next entry to its next candidate.
-    own = entrant_name(pilot, None, "deck-a1", set())
-    assert entrant_name(pilot, None, "deck-a1", {own.casefold()}) != own
+    own = str(entrant_persona(pilot, None, "deck-a1", set())["nickname"])
+    assert entrant_persona(pilot, None, "deck-a1", {own.casefold()})["nickname"] != own
 
 
 def test_ai_entrants_are_characters_with_a_first_name_a_flag_and_a_portrait(
     tmp_path: Path, monkeypatch: Any
 ) -> None:
-    """Gontran « Gobelin Comptable »: the same character for the same entry, never twice."""
-    from deepdeck_learner.competition_names import COUNTRIES, FIRST_NAMES, entrant_persona
+    """Gontran Lefèvre « Gobelin Comptable »: the same character for the same entry, never twice."""
+    from deepdeck_learner.competition_names import COUNTRIES, entrant_persona
 
     _agents_with_decks(tmp_path)
     monkeypatch.setattr(competitions.deck_legality, "check", lambda root, deck, **_: {"status": "ok"})
@@ -872,8 +872,9 @@ def test_ai_entrants_are_characters_with_a_first_name_a_flag_and_a_portrait(
     one, two, own = first["entrants"]
     for p in (one, two):
         persona = p["persona"]
-        assert persona["firstName"] in FIRST_NAMES and persona["country"] in COUNTRIES
-        assert p["name"] == f"{persona['firstName']} « {persona['nickname']} »"
+        assert persona["firstName"] in p["name"] and persona["country"] in COUNTRIES
+        assert persona["lastName"] in p["name"]
+        assert p["name"].endswith(f" « {persona['nickname']} »")
         assert isinstance(persona["portrait"], int)
     assert one["name"] != two["name"]
     assert again["entrants"][0]["name"] == one["name"]
