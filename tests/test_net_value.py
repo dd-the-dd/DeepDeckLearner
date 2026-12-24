@@ -307,7 +307,7 @@ def test_with_only_a_pass_to_choose_it_passes_at_once() -> None:
 
 def test_a_decision_out_of_time_is_playbook_v2s_and_is_counted() -> None:
     stub = Stub()
-    agent = agent_with(BEAR, MOUNTAIN, stub=stub, max_ms=0.001, background=False, early=False)
+    agent = agent_with(BEAR, MOUNTAIN, stub=stub, max_ms=0.001, background=False, early=False, ponder=False)
     assert asyncio.run(agent.make_decision(facing_the_wurm(resolved=False))).action_id == "pass"
     assert stub.calls == 1 and plan(agent)["fallback"] == "noLine"
     assert agent.value_counters["noTime"] == 1 and agent.value_counters["overBudget"] == 1
@@ -340,7 +340,7 @@ def test_an_attack_the_clock_left_unread_is_playbook_v2s_to_declare(monkeypatch:
 def test_a_wide_board_stops_at_its_budget_and_still_compares_attacks() -> None:
     # six kinds of creatures a side: far more declarations than the time allows
     bodies = [creature(f"Body{i}", 1 + i % 4, 1 + (i * 3) % 5) for i in range(6)]
-    agent = agent_with(*bodies, premove=False, line_values=True, max_ms=300, background=False)
+    agent = agent_with(*bodies, premove=False, line_values=True, max_ms=300, background=False, ponder=False)
     options = [*(attack(f"m{i}", b["name"]) for i, b in enumerate(bodies)), FINISH]
     took = []
     for turn in (3, 5, 7):  # the net, then the search's own tables, are built on the first ones' time
