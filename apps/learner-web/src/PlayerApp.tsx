@@ -14,7 +14,7 @@ import {
 
 import AgentStudio, {type AgentCreationDeck} from "./AgentWorkspace";
 import AgentLeaguePool, {type AgentLeaguePoolProps} from './AgentLeaguePool';
-import PlaySettings, { DEFAULT_PLAY_SETTINGS, playSettingsPayload, type PlaySettingsDraft } from './PlaySettings';
+import PlaySettings, { DEFAULT_MATCH_LIMIT, DEFAULT_PLAY_SETTINGS, playSettingsPayload, type PlaySettingsDraft } from './PlaySettings';
 import ReplayHub from './ReplayLibrary';
 import AsyncActionButton from "./AsyncActionButton";
 import DeckWorkshop from "./DeckWorkshop";
@@ -214,7 +214,7 @@ export function PlayHub({
   const [error, setError] = useState("");
   const [preparations, setPreparations] = useState<PlayPreparations>(() => initialDraft?.preparations ?? initialPreparations(agents, preferredAgent));
   useEffect(() => {onDraftChange?.({mode, games, preparations});}, [mode, games, preparations, onDraftChange]);
-  const batchFromTable = (table: PlayPreparation): PlayPreparation => ({...table, settings: {...DEFAULT_PLAY_SETTINGS, matchLimit: '600'}});
+  const batchFromTable = (table: PlayPreparation): PlayPreparation => ({...table, settings: {...DEFAULT_PLAY_SETTINGS, matchLimit: DEFAULT_MATCH_LIMIT}});
   const preparation = mode === 'batch' ? preparations.batch ?? batchFromTable(preparations.table) : preparations.table;
   const {format, seats, settings: playSettings} = preparation;
   function updatePreparation(update: (current: PlayPreparation) => PlayPreparation) {
@@ -252,7 +252,7 @@ export function PlayHub({
   const seatPools = seats.map(seat => playPool(seat, format, agents, decks));
   const emptyRandomSeat = seats.findIndex((seat, index) => (seat.deckId === 'random' || seat.kind === 'agent' && seat.agentId === 'random') && Boolean(seatPools[index].problem));
   useEffect(() => {
-    setPlaySettings((current) => ({ ...current, matchLimit: !hasHuman && !current.matchLimit ? '600' : current.matchLimit,
+    setPlaySettings((current) => ({ ...current, matchLimit: !hasHuman && !current.matchLimit ? DEFAULT_MATCH_LIMIT : current.matchLimit,
       startingSeat: !['random', 'rotate'].includes(current.startingSeat) && Number(current.startingSeat) > seats.length ? 'rotate' : current.startingSeat }));
   }, [hasHuman, seats.length, mode]);
 

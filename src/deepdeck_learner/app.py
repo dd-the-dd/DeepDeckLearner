@@ -552,9 +552,16 @@ def create_app(root: Path | None = None) -> FastAPI:
         x_deepdeck_token: str | None = Header(default=None),
     ) -> dict[str, Any]:
         authorize(x_deepdeck_token)
-        if set(payload) != {"parallel_matches"}:
-            raise HTTPException(status_code=422, detail="Only parallel_matches can be changed.")
+        if set(payload) not in ({"parallel_matches"}, {"match_timeout_seconds"}):
+            raise HTTPException(
+                status_code=422,
+                detail="Change either parallel_matches or match_timeout_seconds.",
+            )
         try:
+            if "match_timeout_seconds" in payload:
+                return local_competitions.set_match_timeout(
+                    competition_id, payload["match_timeout_seconds"]
+                )
             return local_competitions.set_parallel_matches(
                 competition_id, payload["parallel_matches"]
             )

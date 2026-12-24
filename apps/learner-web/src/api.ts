@@ -750,7 +750,7 @@ export type LocalCompetition = {
   standings?: CompetitionStanding[]; qualifyingStandings?: CompetitionStanding[];
   /** Server projection of the undecided playoff matches (better-placed entrant wins). */
   projection?: CompetitionMatch[];
-  playSettings: { firstSeed: number; seedSource: string; aiSpeed: string };
+  playSettings: { firstSeed: number; seedSource: string; aiSpeed: string; matchTimeoutSeconds?: number | null };
 };
 export async function loadLocalCompetitions(): Promise<LocalCompetition[]> {
   return (await json<{items: LocalCompetition[]}>(await fetch('/api/v1/local-competitions'))).items;
@@ -786,6 +786,9 @@ export async function disqualifyCompetitionEntrant(id: string, playerId: string)
 }
 export async function setCompetitionParallelMatches(id: string, parallelMatches: number): Promise<LocalCompetition> {
   return json<LocalCompetition>(await authorizedFetch(`/api/v1/local-competitions/${encodeURIComponent(id)}`, { method: 'PATCH', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({parallel_matches: parallelMatches}) }));
+}
+export async function setCompetitionMatchLimit(id: string, seconds: number): Promise<LocalCompetition> {
+  return json<LocalCompetition>(await authorizedFetch(`/api/v1/local-competitions/${encodeURIComponent(id)}`, { method: 'PATCH', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({match_timeout_seconds: seconds}) }));
 }
 export async function controlLocalCompetition(id: string, action: 'pause' | 'resume'): Promise<LocalCompetition> {
   return json<LocalCompetition>(await authorizedFetch(`/api/v1/local-competitions/${encodeURIComponent(id)}/${action}`, { method: 'POST' }));

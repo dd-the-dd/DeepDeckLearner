@@ -4,7 +4,7 @@ import { defaultAgentChoice, latestGeneralAgent, mastersDeck } from './agent-cho
 import AsyncActionButton from './AsyncActionButton';
 import ConfirmPanel from './ConfirmPanel';
 import { agentOptionValue, agentUnavailable, formatAgents, parseAgentOption, playbookSuffix, supportsPlaybookVariant, type PlaybookChoice } from './playbook-variant';
-import PlaySettings, { DEFAULT_PLAY_SETTINGS, playSettingsPayload } from './PlaySettings';
+import PlaySettings, { DEFAULT_MATCH_LIMIT, DEFAULT_PLAY_SETTINGS, MATCH_LIMITS, matchLimitLabel, playSettingsPayload } from './PlaySettings';
 import { DeckArtwork } from './DeckVisuals';
 import DeckLegalityNotice from './DeckLegalityNotice';
 import { isFlaggedDeck } from './deck-readiness';
@@ -20,7 +20,7 @@ import Notice from './Notice';
 import FormatPicker from './FormatPicker';
 import { formatLabel } from './deck-search';
 import EmptyState from './EmptyState';
-import { ApiError, controlLocalCompetition, retryCompetitionMatch, endCompetitionMatch, disqualifyCompetitionEntrant, setCompetitionParallelMatches, createLocalCompetition, deleteLocalCompetition, loadJob, loadLocalCompetition, loadLocalCompetitions, loadStatus, planLocalCompetition, watchRoute,
+import { ApiError, controlLocalCompetition, retryCompetitionMatch, endCompetitionMatch, disqualifyCompetitionEntrant, setCompetitionMatchLimit, setCompetitionParallelMatches, createLocalCompetition, deleteLocalCompetition, loadJob, loadLocalCompetition, loadLocalCompetitions, loadStatus, planLocalCompetition, watchRoute,
   type CompetitionEntrant, type CompetitionMatch, type CompetitionPlan, type CompetitionStanding, type DeckSummary, type Job, type LocalCompetition, type LocalCompetitionKind, type ProgrammaticAgent, type Range } from './api';
 
 export const COMPETITION_FORMATS: Array<{id: LocalCompetitionKind; name: string; description: string}> = [
@@ -96,7 +96,7 @@ export function CompetitionBuilder({ agents, decks = [], refreshDecks, engineUrl
   const [seedAdvantage, setSeedAdvantage] = useState(true);
   const [officialTiebreakers, setOfficialTiebreakers] = useState(false);
   const [engineBusy, setEngineBusy] = useState(false);
-  const [settings, setSettings] = useState({...DEFAULT_PLAY_SETTINGS, matchLimit: '600'});
+  const [settings, setSettings] = useState({...DEFAULT_PLAY_SETTINGS, matchLimit: DEFAULT_MATCH_LIMIT});
   const chosenMatchLimit = useRef<string|null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -243,8 +243,8 @@ export function CompetitionBuilder({ agents, decks = [], refreshDecks, engineUrl
   const n = entrants.length;
   const hasHuman = entrants.some(p => p.kind === 'human');
   useEffect(()=>{
-    const desired=chosenMatchLimit.current ?? (hasHuman ? '' : '600');
-    const matchLimit=hasHuman ? desired : desired || '600';
+    const desired=chosenMatchLimit.current ?? (hasHuman ? '' : DEFAULT_MATCH_LIMIT);
+    const matchLimit=hasHuman ? desired : desired || DEFAULT_MATCH_LIMIT;
     setSettings(current=>current.matchLimit===matchLimit ? current : {...current,matchLimit});
   },[hasHuman]);
   const rr = kind === 'round_robin' || kind === 'round_robin_cut' || kind === 'groups_cut';
@@ -630,6 +630,18 @@ export default function CompetitionHistory({initialId, onCreate, onWatch, onRepl
       if (view === viewEpoch.current) setActionError(reason instanceof Error ? reason.message : 'Could not change the parallel matches.');
     }
   }
+  async function changeMatchLimit(seconds: number) {
+    if (!selected) return;
+    const view = viewEpoch.current;
+    setActionError('');
+    try {
+      const updated = await setCompetitionMatchLimit(selected.id, seconds);
+      if (view === viewEpoch.current) setSelected(updated);
+    }
+    catch (reason) {
+      if (view === viewEpoch.current) setActionError(reason instanceof Error ? reason.message : 'Could not change the time per match.');
+    }
+  }
   async function control(action: 'pause' | 'resume') {
     if (!selected || controlPending.current) return;
     controlPending.current = true;
@@ -735,6 +747,11 @@ export default function CompetitionHistory({initialId, onCreate, onWatch, onRepl
             {[1, 2, 3, 4, 5, 6, 7, 8].map(n => <option key={n} value={n}>{n}</option>)}
           </select>
           <small>Fewer is smoother: each match gets more of the Engine. Running matches always finish.</small></label>}
+        {!['completed', 'deleting'].includes(selected.status) && selected.playSettings.matchTimeoutSeconds && <label className="competition-parallel">Time per match
+          <select aria-label="Time per match" value={String(selected.playSettings.matchTimeoutSeconds)} onChange={event => void changeMatchLimit(Number(event.target.value))}>
+            {[...new Set([...MATCH_LIMITS, String(selected.playSettings.matchTimeoutSeconds)])].map(seconds => <option key={seconds} value={seconds}>{matchLimitLabel(seconds)}</option>)}
+          </select>
+          <small>A match still going after this is stopped. For the matches that start from now on.</small></label>}
         {selected.status === 'running' && <AsyncActionButton loading={busy} loadingLabel="Pausing…" onClick={() => void control('pause')}>Pause after this match</AsyncActionButton>}
         {selected.status === 'pausing' && <span>Finishing the current match before pausing…</span>}
         {(selected.status === 'paused' || selected.status === 'pausing') && <AsyncActionButton loading={busy} loadingLabel="Resuming…" onClick={() => void control('resume')}>Resume competition</AsyncActionButton>}

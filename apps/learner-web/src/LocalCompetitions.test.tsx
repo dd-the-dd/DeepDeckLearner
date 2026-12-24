@@ -5,7 +5,7 @@ import * as api from './api';
 import type { DeckSummary, LocalCompetition, ProgrammaticAgent } from './api';
 import { agentChoices } from './agent-choices';
 
-vi.mock('./api', async original => ({...await original<typeof import('./api')>(), createLocalCompetition: vi.fn(), loadLocalCompetitions: vi.fn(), loadLocalCompetition: vi.fn(), controlLocalCompetition: vi.fn(), retryCompetitionMatch: vi.fn(), endCompetitionMatch: vi.fn(), disqualifyCompetitionEntrant: vi.fn(), setCompetitionParallelMatches: vi.fn(), deleteLocalCompetition: vi.fn(), planLocalCompetition: vi.fn(), loadJob: vi.fn(), loadStatus: vi.fn(), loadDeckFolders: vi.fn(async () => ({similarity: 0.75, formats: []}))}));
+vi.mock('./api', async original => ({...await original<typeof import('./api')>(), createLocalCompetition: vi.fn(), loadLocalCompetitions: vi.fn(), loadLocalCompetition: vi.fn(), controlLocalCompetition: vi.fn(), retryCompetitionMatch: vi.fn(), endCompetitionMatch: vi.fn(), disqualifyCompetitionEntrant: vi.fn(), setCompetitionParallelMatches: vi.fn(), setCompetitionMatchLimit: vi.fn(), deleteLocalCompetition: vi.fn(), planLocalCompetition: vi.fn(), loadJob: vi.fn(), loadStatus: vi.fn(), loadDeckFolders: vi.fn(async () => ({similarity: 0.75, formats: []}))}));
 /** The entrant's compact DeckPicker: open its typeahead and click the deck. */
 function chooseDeck(label: string, name: string) { fireEvent.focus(screen.getByRole('combobox', {name: label})); fireEvent.click(screen.getByRole('option', {name: new RegExp(`^${name}`)})); }
 /** Enter just the two plain pilots (Add all agents also enters their Playbook variants). */
@@ -96,7 +96,7 @@ test('human competition defaults are untimed while explicit limits survive parti
   render(<CompetitionBuilder agents={agents} decks={agents.flatMap(a=>a.decks) as DeckSummary[]} engineUrl="http://127.0.0.1:8787" ready onCreated={vi.fn()}/>);
   fireEvent.click(screen.getByRole('button',{name:'Add all agents'}));
   const limit=()=>screen.getByLabelText('Match safety limit');
-  expect(limit()).toHaveValue('600');
+  expect(limit()).toHaveValue('1200');
   fireEvent.click(screen.getAllByRole('button',{name:'Player'})[0]);
   expect(limit()).toHaveValue('');
   fireEvent.change(limit(),{target:{value:'180'}});
@@ -106,7 +106,7 @@ test('human competition defaults are untimed while explicit limits survive parti
   expect(limit()).toHaveValue('180');
   fireEvent.change(limit(),{target:{value:''}});
   fireEvent.click(screen.getAllByRole('button',{name:'AI'})[0]);
-  expect(limit()).toHaveValue('600');
+  expect(limit()).toHaveValue('1200');
   fireEvent.click(screen.getAllByRole('button',{name:'Player'})[0]);
   expect(limit()).toHaveValue('');
 });
@@ -427,7 +427,7 @@ test('season rounds and playoff qualifiers can be cleared, replaced and submitte
   fireEvent.click(screen.getByRole('button',{name:'Start competition'}));
   await waitFor(()=>expect(api.createLocalCompetition).toHaveBeenCalledOnce());
   expect(vi.mocked(api.createLocalCompetition).mock.calls[0][0]).toMatchObject({
-    type:'random_season_cut',cut:3,rounds:12,ai_speed:'1ms',max_turns:60,match_timeout_seconds:600,
+    type:'random_season_cut',cut:3,rounds:12,ai_speed:'1ms',max_turns:60,match_timeout_seconds:1200,
   });
 });
 
@@ -915,6 +915,18 @@ test('the number of matches at once can be changed on a running competition', as
   fireEvent.change(select, {target: {value: '1'}});
   expect(api.setCompetitionParallelMatches).toHaveBeenCalledWith('c1', 1);
   await waitFor(() => expect(screen.getByRole('combobox', {name: 'Matches at once'})).toHaveValue('1'));
+});
+
+test('the time per match can be changed on a paused competition', async () => {
+  const lasting = (seconds: number) => ({...competition, status: 'paused', playSettings: {...competition.playSettings, matchTimeoutSeconds: seconds}}) as unknown as LocalCompetition;
+  vi.mocked(api.loadLocalCompetition).mockResolvedValue(lasting(600));
+  vi.mocked(api.setCompetitionMatchLimit).mockResolvedValue(lasting(1200));
+  render(<CompetitionHistory initialId="c1" onCreate={vi.fn()} onWatch={vi.fn()} onReplays={vi.fn()} />);
+  const select = await screen.findByRole('combobox', {name: 'Time per match'});
+  expect(select).toHaveValue('600');
+  fireEvent.change(select, {target: {value: '1200'}});
+  expect(api.setCompetitionMatchLimit).toHaveBeenCalledWith('c1', 1200);
+  await waitFor(() => expect(screen.getByRole('combobox', {name: 'Time per match'})).toHaveValue('1200'));
 });
 
 test('a failed match can be retried from scratch', async () => {
