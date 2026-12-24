@@ -517,6 +517,16 @@ def create_competition(payload: dict[str, Any]) -> dict[str, Any]:
     for key in ("reseed", "seed_advantage", "official_tiebreakers", "include_flagged_decks"):
         if type(payload.get(key, False)) is not bool:
             raise ValueError(f"{key} must be true or false.")
+    deck_tags = payload.get("deck_tags") or []
+    if (
+        not isinstance(deck_tags, list)
+        or len(deck_tags) > 30
+        or not all(isinstance(tag, str) and 0 < len(tag.strip()) <= 64 for tag in deck_tags)
+    ):
+        raise ValueError("Deck tags must be a list of at most 30 tags.")
+    if deck_tags:
+        # Random decks come only from the decks with at least one of these tags.
+        parameters["deckTags"] = list(dict.fromkeys(tag.strip().lower() for tag in deck_tags))
     parameters.update(
         reseed=payload.get("reseed", False),
         seedAdvantage=payload.get("seed_advantage", False),
@@ -992,6 +1002,18 @@ def competition_size(payload: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def deck_tags(root: Path, deck_id: str) -> set[str]:
+    """The deck's tags, in lower case; none when the deck cannot be read."""
+    try:
+        deck = json.loads(
+            (root / ".deepdeck" / "decks" / f"{deck_id}.json").read_text(encoding="utf-8")
+        )
+    except (OSError, ValueError):
+        return set()
+    tags = deck.get("tags") if isinstance(deck, dict) else None
+    return {str(t).casefold() for t in tags} if isinstance(tags, list) else set()
+
+
 class CompetitionService:
     """One serial dispatcher; state persists before and after every child job.
 
@@ -1166,6 +1188,7 @@ class CompetitionService:
         """
         from .agent_studio import find_agent, is_general_agent, list_agents
 
+        wanted = set(c.get("parameters", {}).get("deckTags") or [])
         pool: builtins.list[dict[str, Any]] | None = None
         for p in c["entrants"]:
             if p.get("kind") == "human" or "random" not in (p["agent_id"], p["deck_id"]):
@@ -1179,7 +1202,12 @@ class CompetitionService:
                         if a.get("format") == c["format"]
                         and deck_legality.legal_deck_ids(
                             self.root,
-                            [str(d["id"]) for d in a.get("decks", []) if not d.get("unavailable")],
+                            [
+                                str(d["id"])
+                                for d in a.get("decks", [])
+                                if not d.get("unavailable")
+                                and (not wanted or wanted & deck_tags(self.root, str(d["id"])))
+                            ],
                         )
                     ]
                 # A random agent is a general one when any exists: a deck's own pilot is not drawn.
@@ -1213,6 +1241,13 @@ class CompetitionService:
             downloaded = [
                 d for d in ids if (self.root / ".deepdeck" / "decks" / f"{d}.json").is_file()
             ]
+            if wanted:
+                downloaded = [d for d in downloaded if wanted & deck_tags(self.root, d)]
+                if not downloaded:
+                    raise ValueError(
+                        f"{p['name']}: this agent masters no deck tagged "
+                        f"{' or '.join(sorted(wanted))}. Choose other tags."
+                    )
             # A missing download is reported when the match starts, as for a chosen deck.
             # A random draw never picks a deck that cannot be made legal, and picks one with
             # warnings only when the field includes them.
@@ -1243,14 +1278,7 @@ class CompetitionService:
 
     def _is_draft(self, deck_id: str) -> bool:
         """Whether the deck carries the `draft` tag (work in progress)."""
-        try:
-            deck = json.loads(
-                (self.root / ".deepdeck" / "decks" / f"{deck_id}.json").read_text(encoding="utf-8")
-            )
-        except (OSError, ValueError):
-            return False
-        tags = deck.get("tags") if isinstance(deck, dict) else None
-        return isinstance(tags, list) and "draft" in {str(t).casefold() for t in tags}
+        return "draft" in deck_tags(self.root, deck_id)
 
     def _deck_name(self, deck_id: str) -> str:
         try:

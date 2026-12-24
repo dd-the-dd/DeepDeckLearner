@@ -559,6 +559,19 @@ test('Add N random decks draws distinct legal decks not entered yet, each with t
   expect(screen.getByText('Only 3 decks were not entered yet.')).toBeInTheDocument();
 });
 
+test('with deck tags chosen, only decks carrying one of them enter, now or drawn at the start', async () => {
+  sessionStorage.clear();
+  const library = Array.from({length: 6}, (_, i) => ({id: `deck-${i}`, name: `Deck ${i}`, format: 'legacy', version: 1, tags: i < 2 ? ['meta'] : i === 2 ? ['fun'] : []})) as unknown as DeckSummary[];
+  render(<CompetitionBuilder agents={[formatPilot(library)] as ProgrammaticAgent[]} decks={library} engineUrl="http://127.0.0.1:8787" ready onCreated={vi.fn()} />);
+  const names = () => screen.queryAllByLabelText(/^Entrant \d+ name$/).map(input => (input as HTMLInputElement).value.replace(/.* · /, '')).sort();
+  fireEvent.click(within(screen.getByRole('group', {name: 'Deck tags'})).getByRole('button', {name: 'meta'}));
+  fireEvent.change(screen.getByLabelText('Number of random decks'), {target: {value: '5'}});
+  fireEvent.click(screen.getByRole('button', {name: 'Add 5 random decks'}));
+  expect(names()).toEqual(['Deck 0', 'Deck 1']);
+  fireEvent.click(screen.getByRole('button', {name: 'Start competition'}));
+  await waitFor(() => expect(api.createLocalCompetition).toHaveBeenCalledWith(expect.objectContaining({deck_tags: ['meta']})));
+});
+
 test('a new Default agent takes over the entrants already added, except an agent chosen on its row', () => {
   sessionStorage.clear();
   const library = agents.flatMap(a => a.decks) as DeckSummary[];
