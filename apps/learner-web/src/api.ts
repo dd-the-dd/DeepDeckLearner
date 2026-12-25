@@ -92,6 +92,8 @@ export type Job = {
     competitionMatchId?: string | null;
     /** Playbook seats: the worker prepares each deck's shared playbook before the first game. */
     playbook?: { state: 'preparing' | 'ready' | 'fallback'; deck?: string; index?: number; total?: number; compiled?: number; note?: string | null };
+    /** Agents studying their decks before a game: how many still are, how many are done. */
+    preparation?: { pending: number; ready: number; startedAtUnixMs: number };
     selectionOrder?: string;
     playerDeck?: { id: string; name: string };
     opponentDeck?: { id: string; name: string };

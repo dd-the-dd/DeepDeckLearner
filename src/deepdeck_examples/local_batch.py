@@ -110,6 +110,37 @@ def _table_shown(game: Game) -> tuple[Any, ...]:
     )
 
 
+class Preparation:
+    """The agents studying their decks before a game, as the page shows them while they do."""
+
+    def __init__(self) -> None:
+        self.pending = 0
+        self.ready = 0
+        self.started_at = 0
+        self.ended_at = 0.0
+
+    def begin(self) -> None:
+        if not self.pending and time.time() * 1000 - self.ended_at > PREPARATION_GAP_MS:
+            self.ready, self.started_at = 0, round(time.time() * 1000)
+        self.pending += 1
+        self._tell()
+
+    def end(self) -> None:
+        self.pending -= 1
+        self.ready += 1
+        self.ended_at = time.time() * 1000
+        self._tell()
+
+    def _tell(self) -> None:
+        told = {"pending": self.pending, "ready": self.ready, "startedAtUnixMs": self.started_at}
+        print("DEEPDECK_PLAYTEST_SESSION " + json.dumps({"preparation": told}), flush=True)
+
+
+# Seats asked one after the other belong to the same game.
+PREPARATION_GAP_MS = 5_000
+PREPARATION = Preparation()
+
+
 class RecordingAgent(Agent):
     """Observe SDK decisions without changing the policy or legal-action selection."""
 
@@ -146,7 +177,11 @@ class RecordingAgent(Agent):
     async def analyze_starting_situation(
         self, observation: dict[str, object], known_deck: list[dict[str, object]]
     ) -> None:
-        await self.delegate.analyze_starting_situation(observation, known_deck)
+        PREPARATION.begin()
+        try:
+            await self.delegate.analyze_starting_situation(observation, known_deck)
+        finally:
+            PREPARATION.end()
 
     async def on_game_start(self, game: Game, known_deck: list[dict[str, object]]) -> None:
         await self.delegate.on_game_start(game, known_deck)

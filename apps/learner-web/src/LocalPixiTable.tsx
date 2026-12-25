@@ -4,6 +4,7 @@ import {
   Suspense,
   useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
   type ErrorInfo,
@@ -18,6 +19,7 @@ import type { TargetPrompts } from './pixiInteraction';
 import { PositionBanner } from './PositionLoader';
 import type { PositionSummary } from './api';
 import { useLiveProgress, useWaitingSeconds } from './liveTable';
+import Pregame, { quizCards } from './Pregame';
 import './local-seat-privacy.css';
 
 type EngineAction = {
@@ -181,10 +183,14 @@ function LoadingTable({ label }: { label: string }) {
   );
 }
 
-export default function LocalPixiTable({ flags, deckVersionIds = [], humanPlayerIds, engineUrl, sessionId, matchup, onClose, leaveRequest = 0, position }: {
+export default function LocalPixiTable({ flags, deckVersionIds = [], humanPlayerIds, engineUrl, sessionId, matchup, onClose, leaveRequest = 0, position, preparation = null, ownDeckId }: {
   /** Each player's flag, by Engine player id. */
   flags?: Record<string, { name: string; url: string }>;
   deckVersionIds?: string[];
+  /** The agents studying their decks before the first card, if any still is. */
+  preparation?: { ready: number; total: number; startedAt: number } | null;
+  /** The deck of the person at the table: the only one the wait may show cards from. */
+  ownDeckId?: string;
   /** A table started from a position file: its goal and turn limit stay shown above the board. */
   position?: PositionSummary;
   humanPlayerIds?: string[];
@@ -216,6 +222,9 @@ export default function LocalPixiTable({ flags, deckVersionIds = [], humanPlayer
   const waiting = busy && !hotSeat;
   const progress = useLiveProgress(engineEndpoint(engineUrl, sessionId), currentView, waiting);
   const waited = useWaitingSeconds(waiting);
+  const ownCards = useMemo(() => quizCards(deckSelections.filter(deck => deck.versionId === ownDeckId)), [deckSelections, ownDeckId]);
+  // Never over a choice this player has to make.
+  const pregame = Boolean(preparation) && !hotSeat && !nextHuman && Number((currentView?.state as { turnNumber?: number } | undefined)?.turnNumber ?? 1) <= 1;
   const computer = currentView?.state?.players?.filter(player => !humans.includes(player.id)) ?? [];
   const closeRequested = useRef(false);
   const deckVersionIdsKey = deckVersionIds.join("|");
@@ -375,11 +384,11 @@ export default function LocalPixiTable({ flags, deckVersionIds = [], humanPlayer
   return (
     <section className={`local-pixi-table${waiting ? " is-waiting" : ""}`} aria-label="Local playable table">
       {/* Pixi draws its own "Back to lab" in the top bar; this one only covers the screens without it. */}
-      {(!currentView || handover) && <button className="local-table-exit" type="button" disabled={closing} onClick={() => void leave()}>{closing ? 'Saving replay & closing…' : 'Back to lab'}</button>}
+      {(!currentView || handover || pregame) && <button className="local-table-exit" type="button" disabled={closing} onClick={() => void leave()}>{closing ? 'Saving replay & closing…' : 'Back to lab'}</button>}
       {canConcede && !closing && <button className="local-table-concede" type="button" disabled={busy} onClick={() => void concede()}>Concede</button>}
       {confirmConcede.panel && <div className="local-table-concede-confirm">{confirmConcede.panel}</div>}
       {closing && currentView && !handover && <p className="local-table-closing" role="status">Saving replay & closing…</p>}
-      {waiting && <p key={nudge} className={`table-waiting${nudge ? " nudged" : ""}`} role="status">
+      {waiting && !pregame && <p key={nudge} className={`table-waiting${nudge ? " nudged" : ""}`} role="status">
         <i aria-hidden="true" />
         <span>{waited < 0.5 || !computer.length
           ? sent || "Sending your choice…"
@@ -388,7 +397,9 @@ export default function LocalPixiTable({ flags, deckVersionIds = [], humanPlayer
       <main className="local-game-stage">
         {position && <PositionBanner position={position} />}
         {(closeError || error) && <p className="form-error" role="alert">{closeError || (hotSeat ? 'The local table could not refresh or accept the action. Private hands are hidden while reconnecting; no action is automatically retried.' : error)}</p>}
-        {!currentView ? (
+        {pregame ? (
+          <Pregame players={[]} cards={ownCards} preparation={preparation} />
+        ) : !currentView ? (
           <LoadingTable label="The Rust engine is preparing your game…" />
         ) : handover ? (
           <div className="local-seat-handover" role="region" aria-label="Pass the screen">

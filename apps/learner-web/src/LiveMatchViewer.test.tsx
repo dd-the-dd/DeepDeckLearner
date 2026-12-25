@@ -168,3 +168,15 @@ test('joining a game that already finished shows its saved replay, not an empty 
   expect(await screen.findByText(/showing its saved replay/)).toBeVisible();
   expect(calls.some(url => url.includes('/game/sessions/'))).toBe(false);
 });
+
+test('while the agents study their decks the wait is explained, then the table takes over', async () => {
+  const preparing = { ...job, details: { ...job.details, playerIds: ['a', 'b'], deckNames: ['Storm', 'Delver'], participantNames: ['Ana', 'Bo'], preparation: { pending: 2, ready: 0, startedAtUnixMs: Date.now() } } } as Job;
+  vi.mocked(api.loadJob).mockResolvedValue(preparing);
+  render(<LiveMatchViewer initialJob={preparing} onClose={() => {}} />);
+  expect(await screen.findByText('The agents are preparing for the game')).toBeVisible();
+  expect(screen.getByText('0 of 2 ready')).toBeVisible();
+  expect(screen.queryByText('Table game-session:1')).toBeNull();
+  vi.mocked(api.loadJob).mockResolvedValue({ ...preparing, details: { ...preparing.details, preparation: { pending: 0, ready: 2, startedAtUnixMs: 1 } } } as Job);
+  expect(await screen.findByText('Table game-session:1', {}, { timeout: 4000 })).toBeVisible();
+  expect(screen.queryByText('The agents are preparing for the game')).toBeNull();
+});
