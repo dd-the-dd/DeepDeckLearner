@@ -1435,3 +1435,36 @@ async def test_a_series_keeps_its_agents_between_games(tmp_path, monkeypatch, la
     assert len(made) == 2 and summary["status"] == "completed"
     assert summary["completed"] == (1 if last else 2)
     assert faced == [False, False] + ([] if last else [True, True])
+
+
+@pytest.mark.asyncio
+async def test_agents_studying_their_decks_are_told_to_the_page(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from deepdeck_examples import local_batch
+
+    monkeypatch.setattr(local_batch, "PREPARATION", local_batch.Preparation())
+
+    class Studying(Agent):
+        async def analyze_starting_situation(self, observation, known_deck) -> None:
+            await asyncio.sleep(0)
+            if known_deck:
+                raise RuntimeError("no plan for this deck")
+
+    def seat() -> RecordingAgent:
+        return RecordingAgent(Studying(), DecisionRecorder())
+
+    await asyncio.gather(
+        seat().analyze_starting_situation({}, []), seat().analyze_starting_situation({}, [])
+    )
+    with pytest.raises(RuntimeError):  # A failed preparation is over too.
+        await seat().analyze_starting_situation({}, [{}])
+    told = [
+        json.loads(line.split(" ", 1)[1])["preparation"]
+        for line in capsys.readouterr().out.splitlines()
+        if line.startswith("DEEPDECK_PLAYTEST_SESSION ")
+    ]
+    assert [(state["pending"], state["ready"]) for state in told] == [
+        (1, 0), (2, 0), (1, 1), (0, 2), (1, 2), (0, 3),
+    ]
+    assert len({state["startedAtUnixMs"] for state in told}) == 1
