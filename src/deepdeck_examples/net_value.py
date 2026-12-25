@@ -763,9 +763,8 @@ class NetValueAgent(Agent):
             if self._plan is not None:
                 self._lost("stack")
             return await self._fall_back(decision, "stack")  # the net has no stack
-        others = [a for a in decision.actions if a.kind != "passPriority"
-                  and not (a.raw.get("decisions") or {}).get("manaAbility")]
-        if passing is not None and not others:
+        others = self._playable(decision)
+        if passing is not None and not others and not decision.deferred:
             self.value_counters["forced"] += 1
             self._explanation = {"kind": decision.kind, "choice": passing.label,
                                  "reason": f"{passing.label}: nothing else to play.",
@@ -780,12 +779,13 @@ class NetValueAgent(Agent):
                 self._lost("horizon")
             elif point.kind == PASS and passing is not None:
                 response = await self._instead_of_passing(decision, seat, others)
+                others, passing = self._playable(decision), decision.first("passPriority") or passing
                 wanted = next((a for a in others if response is not None and a.id == response.action_id), None)
                 if wanted is None or wanted.label in plan.refused:
                     return self._premoved(decision, plan, decision.choose(passing))
                 self._lost("policy")
             else:
-                actions = planner._action_for(decision, seat.net, point.steps)
+                actions = await self._offered(decision, seat.net, point.steps)
                 if actions:
                     base: Mapping[str, object] = {}
                     played = decision.choose(actions[0])
@@ -796,6 +796,15 @@ class NetValueAgent(Agent):
                 self._lost("unmapped")
                 plan = None  # the Engine is not where the plan thinks
         return await self._decide(decision, seat, plan, point if plan is not None else None, response)
+
+    @staticmethod
+    def _playable(decision: Decision) -> list[Action]:
+        """What the Engine offers besides the pass and mana."""
+        return [a for a in decision.actions if a.kind != "passPriority" and not (a.raw.get("decisions") or {}).get("manaAbility")]
+
+    async def _offered(self, decision: Decision, net: PetriNet, steps: Sequence[Step]) -> list[Action] | None:
+        """The Engine's actions for a line's first move."""
+        return self.planner._action_for(decision, net, steps)
 
     async def _instead_of_passing(self, decision: Decision, seat: _Seat, others: Sequence[Action]) -> DecisionResponse | None:
         """What Playbook v2 plays where the plan passes; None when it is not asked."""
