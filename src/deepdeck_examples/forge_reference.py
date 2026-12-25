@@ -43,6 +43,7 @@ from .strategic_graph import (
     produced_colors,
     required_colors,
 )
+from .trigger_targets import choose_trigger_targets, chooses_trigger_targets
 
 if TYPE_CHECKING:
     from .playbook.runtime import PlaybookAdvisor, PlaybookLibrary, PlaybookState, PlaybookStats
@@ -1061,6 +1062,9 @@ class ForgeReferenceAgent(Agent):
         actions = decision.actions
         if len(actions) < 2:
             return None
+        aimed = self._choose_trigger_targets(decision)
+        if aimed is not None:
+            return aimed
         typed = [
             action
             for action in actions
@@ -1099,6 +1103,26 @@ class ForgeReferenceAgent(Agent):
                 "Optional effects of our own spells help us.",
             )
         return self._choose_target_player(decision)
+
+    def _choose_trigger_targets(self, decision: Decision) -> Action | None:
+        """The targets of a triggered ability, by what its rule does to them (`trigger_targets`)."""
+        if not chooses_trigger_targets(decision):
+            return None
+        advisor = self._advisor(decision)
+        valuer = self._valuer(decision)
+        choice = choose_trigger_targets(
+            decision,
+            opposing_value=advisor.target_value if advisor is not None else None,
+            card_value=valuer.in_hand,
+        )
+        if choice is None:
+            return None
+        action = self._explain_option(decision, choice.action, choice.reason)
+        best = sorted(choice.scores.items(), key=lambda item: -item[1])[:5]
+        self.last_decision_explanation = {
+            **(self.last_decision_explanation or {}), "lever": "triggerTargets", "scores": dict(best),
+        }
+        return action
 
     def _choose_target_player(self, decision: Decision) -> Action | None:
         """A target player chosen for our own effect (a trigger's "target player loses 1 life"):
