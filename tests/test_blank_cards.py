@@ -61,3 +61,26 @@ def test_a_deck_with_unknown_cards_does_not_start(
     monkeypatch.setattr(blank_cards.scryfall, "post_collection", _scryfall([], []))
     with pytest.raises(card_models.CardModelError, match="Brainstorm"):
         card_models.enrich_card_characteristics(tmp_path, [{**BLANK, "name": "Brainstorm"}])
+
+
+def test_the_table_receives_what_was_looked_up(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    printed = [{"name": "Archive Trap", "type_line": "Instant — Trap", "mana_cost": "{3}{U}{U}"}]
+    monkeypatch.setattr(blank_cards.scryfall, "post_collection", _scryfall(printed, []))
+    monkeypatch.setattr(
+        card_models, "compile_oracle_rules", lambda root, url, cards: {BLANK["id"]: [{"kind": "x"}]}
+    )
+    entry = {**BLANK, "name": "Archive Trap", "quantity": 4, "section": "main"}
+    [seated] = card_models.refresh_playtest_deck(tmp_path, "http://engine", "deck", [entry])
+    assert (seated["typeLine"], seated["manaCost"]) == ("Instant — Trap", "{3}{U}{U}")
+    assert (seated["quantity"], seated["section"], seated["id"]) == (4, "main", BLANK["id"])
+    assert seated["rules"] == [{"kind": "x"}]
+
+
+def test_a_token_saved_among_the_cards_stays_out_of_the_deck(tmp_path: Path) -> None:
+    token = {"name": "Treasure", "typeLine": "Token Artifact — Treasure", "isToken": True}
+    entry = {**BLANK, "name": "Treasure", "selectedOption": {"relatedTokens": [token]}}
+    [treasure] = card_models.enrich_card_characteristics(tmp_path, [entry])
+    assert treasure["isToken"] and treasure["isGamePiece"]
+    assert treasure["typeLine"] == "Token Artifact — Treasure"

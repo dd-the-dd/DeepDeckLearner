@@ -15,6 +15,7 @@ import httpx
 from . import scryfall
 
 _FACTS = ("typeLine", "manaCost", "oracleText", "power", "toughness", "loyalty")
+LOOKED_UP = (*_FACTS, "name", "layout", "manaValue", "colors", "colorIdentity", "faces", "isToken", "isGamePiece")
 
 
 def is_blank(card: dict[str, Any]) -> bool:
@@ -60,6 +61,22 @@ def _facts(card: dict[str, Any]) -> dict[str, Any]:
     return facts
 
 
+def _as_token(card: dict[str, Any]) -> dict[str, Any]:
+    """A token saved among the cards of a draft: its own related tokens name and describe it."""
+    option = card.get("selectedOption")
+    related = option.get("relatedTokens") if isinstance(option, dict) else None
+    for token in related if isinstance(related, list) else []:
+        if (
+            isinstance(token, dict)
+            and token.get("isToken")
+            and token.get("typeLine")
+            and _key(token) == _key(card)
+        ):
+            facts = {name: token.get(name) for name in (*_FACTS, "layout", "colors", "colorIdentity")}
+            return {**card, **facts, "isToken": True, "isGamePiece": True}
+    return card
+
+
 def _lookup(names: list[str]) -> dict[str, dict[str, Any]]:
     found: dict[str, dict[str, Any]] = {}
     for start in range(0, len(names), 75):
@@ -76,6 +93,7 @@ def _lookup(names: list[str]) -> dict[str, dict[str, Any]]:
 
 def complete_blank_cards(root: Path, cards: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[str]]:
     """The cards with the missing characteristics filled in, and the names still unknown."""
+    cards = [_as_token(card) if is_blank(card) else card for card in cards]
     wanted = {_key(card) for card in cards if is_blank(card)}
     if not wanted:
         return cards, []
