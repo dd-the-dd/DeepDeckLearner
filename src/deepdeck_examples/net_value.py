@@ -911,6 +911,7 @@ class NetValueAgent(Agent):
                 plan.played()
                 self.value_counters["premoved"] += 1
                 reason = f"the next move of the plan ({plan.label}, {plan.value:+.0%}); nothing unexpected."
+                sure = plan.sure
             else:
                 choice = self._weigh(decision, seat)
                 if choice is None or choice.best is None:
@@ -920,7 +921,8 @@ class NetValueAgent(Agent):
                 steps = self._declaration(decision, seat.net, best)
                 self._keep(seat, choice, best)
                 reason = f"the best line is {self._said(best)}. {self._scenarios(best)}"
-            planner._combat = self._declarations(key, seat.net, steps, choice, reason)
+                sure = best.sure
+            planner._combat = {**self._declarations(key, seat.net, steps, choice, reason), "sure": sure}
             self.value_counters["combat"] += 1
             combat = planner._combat
         response = await planner._combat_step(decision)

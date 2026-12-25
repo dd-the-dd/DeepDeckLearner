@@ -193,13 +193,18 @@ class BlockAnswers(ProofTable):
     def _natural_block_sets(self, marking: Mapping[str, float], landmarks: Landmarks,
                             blocks: Sequence[Transition]) -> list[tuple[tuple[Step, ...], dict[str, float]]]:
         """Every blocker on the biggest attacker it can stop (greedy, chump blocks included); the
-        same without chump blocks (a blocker that neither survives nor kills stays home); and for
-        each attacking kind my plan uses (a landmark), that kind blocked by its best blocker alone."""
+        same without chump blocks (a blocker that neither survives nor kills stays home); both again
+        with no second blocker on an attacker while another one is left to block, when a creature
+        joined a block (two attackers of one kind are two attackers); and for each attacking kind my
+        plan uses (a landmark), that kind blocked by its best blocker alone."""
         out: list[tuple[tuple[Step, ...], dict[str, float]]] = []
         # the others lack a token here, and still do after any block
         listed = {t.id for t in blocks}
         blocks = [t for t in self._able_blocks(self._blocks, marking) if t.id in listed]
-        for chump in (True, False):
+        ganged: dict[bool, list[Step]] = {}
+        for gang, chump in ((True, True), (True, False), (False, True), (False, False)):
+            if not gang and not any("#help" in step.transition for step in ganged[chump]):
+                continue  # no creature joined a block: the same declaration
             current = dict(marking)
             steps: list[Step] = []
             for _ in range(64):
@@ -207,10 +212,13 @@ class BlockAnswers(ProofTable):
                            and (chump or self._block_trade(t) > 0)]
                 if not options:
                     break
-                t = max(options, key=lambda t: (self._attacker_power(current, t), self._block_trade(t), t.id))
+                t = max(options, key=lambda t: (gang or "#help" not in t.id, self._attacker_power(current, t),
+                                                self._block_trade(t), t.id))
                 current = self.net.fire(current, t)
                 steps.append(Step(t.id))
-            if steps:
+            if gang:
+                ganged[chump] = steps
+            if steps and (gang or steps != ganged[chump]):
                 out.append((tuple(steps), self.their_moves.settle(current)))
         attackers = sorted({a for p, a, _, _ in map(block_parts, blocks) if f"atk:{p}:{a}" in landmarks.places})
         for a in attackers:

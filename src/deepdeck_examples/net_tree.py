@@ -199,11 +199,17 @@ class _TreePlanner(AdversarialPlannerAgent):
             frozenset[str], list[Mapping[str, Any]], list[Mapping[str, Any]]]:
         key, mine, seen = super()._listed(raw, player_id)
         cards: dict[str, Mapping[str, Any]] = {}
+        limit = self._limits.get(tuple(d.id for d in self.assumed), len(self.assumed))
+        # the cards shown that a net cut to its size (`_built`) has only once they are: they make another net
+        added: set[str] = set()
         shown = {_fold(_front(str(c.get("name") or ""))) for c in seen}
         for rank, deck in enumerate(self.assumed, 1):
             for card in deck.cards or []:
                 if cards.setdefault(_fold(str(card["name"])), card) is card:
-                    self._place[id(card)] = 0 if _fold(_front(str(card["name"]))) in shown else rank
+                    seen_now = _fold(_front(str(card["name"]))) in shown
+                    self._place[id(card)] = 0 if seen_now else rank
+                    if seen_now and rank > limit:
+                        added.add(f"shown:{_fold(str(card['name']))}")
         if not cards:
             return key, mine, seen
         fronts = {_fold(_front(str(c["name"]))): c for c in cards.values()}
@@ -211,7 +217,7 @@ class _TreePlanner(AdversarialPlannerAgent):
             name = str(card.get("name") or "")
             if _fold(name) not in cards and _fold(_front(name)) not in fronts:
                 cards[_fold(name)] = card
-        return key | frozenset(cards), mine, list(cards.values())
+        return key | frozenset(cards) | added, mine, list(cards.values())
 
     def _holdings(self, decision: Decision, net: Any, marking: Mapping[str, float]) -> Holdings | None:
         holdings = super()._holdings(decision, net, marking)
