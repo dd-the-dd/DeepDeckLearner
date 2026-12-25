@@ -21,6 +21,13 @@ and each copy looks new. An activation that cost nothing (it changed nothing
 but the stack) is therefore dropped while one from the same source waits with
 no opponent's object above it: passing resolves it, and the source can be
 activated again after that.
+
+The window also ends with the step, and the same useless activation would come back
+at every step. So an activation that resolved and left the players' side of the state
+as it was is spent for the turn, for that same target. And a shield that only waits for
+damage (Nomads en-Kor moves the next 1 damage dealt to it) is
+not offered at all when no damage is coming to its creature, unless being targeted is
+what counts (Cephalid Illusionist mills three cards each time).
 """
 
 from __future__ import annotations
@@ -28,7 +35,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from deepdeck_agent import Action, Decision
+from deepdeck_agent import Action, Card, Decision
 
 _PASS = "passPriority"
 _ACTIVATE = "activateAbility"
@@ -57,8 +64,8 @@ def _ids(cards: Any) -> list[str]:
     return [str(card.get("instanceId", "")) for card in cards if isinstance(card, dict)]
 
 
-def state_signature(decision: Decision, *, with_stack: bool = True) -> str:
-    """The public game state, without history (events) or decision ids."""
+def _players(decision: Decision) -> list[dict[str, Any]]:
+    """What each player has: life, zones, permanents, mana."""
     raw = decision.game.raw
     players = []
     for player in raw.get("players", []):
@@ -83,6 +90,12 @@ def state_signature(decision: Decision, *, with_stack: bool = True) -> str:
                 else [],
             }
         )
+    return players
+
+
+def state_signature(decision: Decision, *, with_stack: bool = True) -> str:
+    """The public game state, without history (events) or decision ids."""
+    raw = decision.game.raw
     return _dump(
         {
             "turn": raw.get("turnNumber"),
@@ -90,7 +103,7 @@ def state_signature(decision: Decision, *, with_stack: bool = True) -> str:
             "active": raw.get("activePlayer"),
             "stack": raw.get("stack") if with_stack else None,
             "combat": raw.get("combat"),
-            "players": players,
+            "players": _players(decision),
         }
     )
 
@@ -123,6 +136,48 @@ def _source(action: Action) -> str:
     return str(action.raw.get("cardInstanceId") or "")
 
 
+def _triggers_on_target(card: Card) -> list[dict[str, Any]]:
+    """Its abilities that trigger when something becomes the target of a spell or ability."""
+    events = (rule.get("event") for rule in card.rules if isinstance(rule, dict))
+    return [e for e in events if isinstance(e, dict) and e.get("kind") == "becameTarget"]
+
+
+def _idle_shield(decision: Decision, action: Action) -> bool:
+    """Whether the action only shields its own creature, and no damage is coming to it."""
+    if action.kind != _ACTIVATE:
+        return False
+    source = decision.game.permanent(_source(action))
+    rules = [
+        rule
+        for rule in (source.rules if source is not None else ())
+        if isinstance(rule, dict) and rule.get("kind") == "activatedAbility"
+    ]
+    # A card with another ability to activate is left to the scorer.
+    effects = [effect for rule in rules for effect in rule.get("effects") or [{}]]
+    if not effects or not all(
+        effect.get("kind") == "preventDamage" and effect.get("recipient") == {"kind": "self"}
+        for effect in effects
+    ):
+        return False
+    aimed = _dump(action.raw.get("targets"))
+    for player in decision.game.players:
+        for card in player.battlefield:
+            events = _triggers_on_target(card)
+            if events and (
+                card.id in aimed or any(e.get("object") != {"kind": "self"} for e in events)
+            ):
+                return False
+    raw = decision.game.raw
+    if any(
+        isinstance(item, dict) and str(item.get("controller")) != decision.player_id
+        for item in raw.get("stack") or []
+    ):
+        return False
+    combat = raw.get("combat")
+    blocks = combat.get("blockers") if isinstance(combat, dict) else None
+    return _source(action) not in _dump(blocks)
+
+
 class RepeatGuard:
     def __init__(self) -> None:
         self._windows: dict[str, tuple[str, dict[str, set[str]]]] = {}
@@ -130,6 +185,9 @@ class RepeatGuard:
         # sources whose activation left that state as it was: they cost nothing.
         self._activated: dict[str, tuple[str, str]] = {}
         self._free: dict[str, set[str]] = {}
+        # The turn, the activations not known to have resolved (action, then source and
+        # players before it), and those that resolved and changed nothing.
+        self._turns: dict[str, tuple[Any, dict[str, tuple[str, str]], set[str]]] = {}
 
     def _window(self, decision: Decision) -> dict[str, set[str]]:
         raw = decision.game.raw
@@ -146,14 +204,46 @@ class RepeatGuard:
         """``actions`` without those that repeat a loop; never empty if ``actions`` is not."""
         taken = self._window(decision).get(state_signature(decision), set())
         waiting = self._waiting_free(decision)
+        spent = self._spent(decision)
         kept = [
             action
             for action in actions
             if action.kind == _PASS
             or action_key(action) not in taken
-            and not (action.kind == _ACTIVATE and _source(action) in waiting)
+            and not (
+                action.kind == _ACTIVATE
+                and (
+                    _source(action) in waiting
+                    or action_key(action) in spent
+                    or _idle_shield(decision, action)
+                )
+            )
         ]
         return kept or actions
+
+    def _turn(self, decision: Decision) -> tuple[Any, dict[str, tuple[str, str]], set[str]]:
+        turn = decision.game.raw.get("turnNumber")
+        current = self._turns.get(decision.player_id)
+        if current is None or current[0] != turn:
+            current = (turn, {}, set())
+            self._turns[decision.player_id] = current
+        return current
+
+    def _spent(self, decision: Decision) -> set[str]:
+        """The activations of this turn that resolved and left every player as they were."""
+        _, pending, spent = self._turn(decision)
+        waiting = {
+            str((item.get("card") or {}).get("instanceId", ""))
+            for item in decision.game.raw.get("stack") or []
+            if isinstance(item, dict)
+        }
+        now = _dump(_players(decision)) if pending else ""
+        for key, (source, before) in list(pending.items()):
+            if source not in waiting:
+                del pending[key]
+                if before == now:
+                    spent.add(key)
+        return spent
 
     def _waiting_free(self, decision: Decision) -> set[str]:
         """The sources of free activations that wait to resolve (see the module's text)."""
@@ -172,5 +262,7 @@ class RepeatGuard:
         if action.kind == _ACTIVATE:
             state = state_signature(decision, with_stack=False)
             self._activated[decision.player_id] = (_source(action), state)
+            before = _dump(_players(decision))
+            self._turn(decision)[1][action_key(action)] = (_source(action), before)
         else:
             self._activated.pop(decision.player_id, None)

@@ -1357,7 +1357,9 @@ async def run(arguments: argparse.Namespace) -> None:
     serve_tasks: list[asyncio.Task[Any]] = []
     requested_rhythm = str(spec.get("aiSpeed", "1ms"))
     local_interval_ms = {"1ms": 1, "10ms": 10, "100ms": 100}.get(requested_rhythm, 0)
-    transport_speed = PlaySpeed.MS_100 if local_interval_ms else PlaySpeed(requested_rhythm)
+    # The rhythm paces the table; this is only how long the Engine waits for an answer. At
+    # `MS_100` it waits half a second, and a busy computer then had moves drawn at random.
+    transport_speed = PlaySpeed.SECOND_1 if local_interval_ms else PlaySpeed(requested_rhythm)
 
     # Each Playbook runner's pilot and the playbook folders it has loaded: a later game whose
     # random deck brings a new playbook reloads them between games.

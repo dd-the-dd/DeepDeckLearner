@@ -1443,3 +1443,82 @@ async def test_never_blocks_a_menace_attacker_alone_without_a_second_able_blocke
 
     assert (await ForgeReferenceAgent().make_decision(alone)).action_id == "finish"
     assert (await ForgeReferenceAgent().make_decision(paired)).action_id != "finish"
+
+
+_EN_KOR = {
+    "kind": "activatedAbility",
+    "costs": [{"kind": "payMana", "manaCost": "{0}"}],
+    "effects": [
+        {
+            "kind": "preventDamage",
+            "amount": {"kind": "integer", "value": 1},
+            "recipient": {"kind": "self"},
+            "redirectTo": {"id": "targetPermanent", "kind": "chosenTarget"},
+        }
+    ],
+}
+_ILLUSIONIST = {
+    "kind": "triggeredAbility",
+    "event": {"kind": "becameTarget", "object": {"kind": "self"}},
+    "effects": [{"kind": "mill", "count": {"kind": "integer", "value": 3}}],
+}
+
+
+def _en_kor(target: str, *, step: str = "upkeep", blockers: list | None = None) -> Decision:
+    """Nomads en-Kor may aim its free ability at `target`; the Illusionist is there too."""
+    creatures = [
+        card(name, name.title(), "Creature", power=1, toughness=1)
+        for name in ("nomads", "other", "illusionist")
+    ]
+    creatures[0]["definition"]["rules"] = [_EN_KOR]
+    creatures[2]["definition"]["rules"] = [_ILLUSIONIST]
+    state = game(battlefield=creatures, step=step)
+    raw = {**state.raw, "combat": {"blockers": blockers or []}}
+    return decision(
+        "priority",
+        [
+            {
+                "id": "shield",
+                "kind": "activateAbility",
+                "cardInstanceId": "nomads",
+                "targets": {"target": {"permanent": {"instanceId": target}}},
+            },
+            {"id": "pass", "kind": "passPriority"},
+        ],
+        Game(raw, state.player_id),
+    )
+
+
+def test_a_damage_shield_is_not_offered_when_no_damage_is_coming() -> None:
+    from deepdeck_examples.repeat_guard import RepeatGuard
+
+    def allowed(choice: Decision) -> list[str]:
+        return [action.id for action in RepeatGuard().allowed(choice, choice.actions)]
+
+    assert allowed(_en_kor("other")) == ["pass"]
+    # Blocked: the shield has damage to move. Aimed at the Illusionist: it mills three cards.
+    blocked = [{"attackerId": "nomads", "blockerId": "theirs"}]
+    assert allowed(_en_kor("other", blockers=blocked)) == ["shield", "pass"]
+    assert allowed(_en_kor("illusionist")) == ["shield", "pass"]
+
+
+def test_an_activation_that_changed_nothing_is_not_repeated_at_the_next_step() -> None:
+    from deepdeck_examples.repeat_guard import RepeatGuard
+
+    guard = RepeatGuard()
+    first = _en_kor("illusionist")
+    guard.record(first, first.actions[0])
+    later = _en_kor("illusionist", step="draw")  # it resolved, and nobody has anything new
+    assert [action.id for action in guard.allowed(later, later.actions)] == ["pass"]
+
+
+def test_the_illusionist_combo_goes_on_while_it_mills() -> None:
+    from deepdeck_examples.repeat_guard import RepeatGuard
+
+    guard = RepeatGuard()
+    for library in range(30, 0, -3):
+        choice = _en_kor("illusionist")
+        for player in choice.game.raw["players"]:
+            player["library"] = [{"instanceId": f"lib-{n}"} for n in range(library)]
+        assert "shield" in [action.id for action in guard.allowed(choice, choice.actions)]
+        guard.record(choice, choice.actions[0])
