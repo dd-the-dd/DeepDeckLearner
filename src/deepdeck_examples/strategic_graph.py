@@ -1012,6 +1012,42 @@ def _grants_keyword(rules: Any, keyword: str) -> bool:
     return False
 
 
+def _attackers_already_stopped(decision: Decision, source: Card) -> set[str]:
+    """The opposing attackers another copy of `source` (Maze of Ith) already deals with: the target
+    of one on the stack, or a creature it untapped. The view does not show the prevention itself;
+    an attacker is tapped unless it has vigilance (CR 508.1f), so an untapped one without it was
+    untapped by such an effect while one of our copies is tapped."""
+    me = decision.player_id
+    out = {
+        target
+        for item in decision.game.stack
+        if item.get("controller") == me
+        and isinstance(item.get("card"), Mapping)
+        and Card(dict(item["card"])).name == source.name
+        for target in _target_ids(item.get("targets"))
+    }
+    if any(c.name == source.name and c.tapped for c in decision.game.me.battlefield):
+        out |= {
+            card.id
+            for player in decision.game.opponents
+            for card in player.battlefield
+            if not card.tapped and "vigilance" not in combat_keywords(card)
+        }
+    return out
+
+
+def _target_ids(value: Any) -> Iterable[str]:
+    """Every permanent's instance id in a stack object's targets."""
+    if isinstance(value, Mapping):
+        if isinstance(value.get("instanceId"), str):
+            yield value["instanceId"]
+        for child in value.values():
+            yield from _target_ids(child)
+    elif isinstance(value, list):
+        for child in value:
+            yield from _target_ids(child)
+
+
 def block_cannot_complete(decision: Decision, action: Action) -> bool:
     """A block on a menace attacker no complete declaration can hold (CR 509.1b-c).
 
@@ -1824,7 +1860,11 @@ class WeightedDecisionGraph:
         attacks = combat.get("attackers", []) if isinstance(combat, Mapping) else []
         attackers = {str(a.get("attackerId")) for a in attacks if isinstance(a, Mapping)}
         opponents = {player.id for player in decision.game.opponents}
-        stopped = [t for t in targets if t.id in attackers and t.controller in opponents]
+        handled = _attackers_already_stopped(decision, source)
+        stopped = [
+            t for t in targets
+            if t.id in attackers and t.controller in opponents and t.id not in handled
+        ]
         if not stopped:
             return
         power = sum(max(0, t.power) for t in stopped)
@@ -1832,7 +1872,7 @@ class WeightedDecisionGraph:
             max(0, card.power)
             for player in decision.game.opponents
             for card in player.battlefield
-            if card.id in attackers
+            if card.id in attackers and card.id not in handled
         )
         life = decision.game.me.life
         lethal = incoming >= life > incoming - power
