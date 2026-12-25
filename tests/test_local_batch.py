@@ -1162,3 +1162,25 @@ async def test_interrupted_table_does_not_append_a_stale_player_view(tmp_path):
     assert replay["metadata"]["matchSummary"]["roundTurns"] == [
         {"round": 1, "turns": 2, "complete": False}
     ]
+
+
+def test_a_pass_with_nothing_to_play_is_not_recorded():
+    """An agent that proposes is asked at every priority: such a pass is neither a frame nor a pause."""
+
+    class Idle(Agent):
+        last_decision_explanation = {"netPlan": {"forced": True}}
+
+        async def make_decision(self, decision):
+            return decision.choose("pass")
+
+    async def propose(_):
+        raise AssertionError("nothing is asked")
+
+    recorder = DecisionRecorder()
+    agent = RecordingAgent(Idle(), recorder, decision_interval_ms=5_000)
+    raw = {"id": "d", "kind": "priority", "optionsDeferred": True, "options": [{"id": "pass", "kind": "passPriority"}]}
+    game = Game({"players": [{"id": "p", "name": "P"}], "turnNumber": 1}, "p")
+    response = asyncio.run(asyncio.wait_for(agent.make_decision(Decision("d", "p", raw, game, propose)), 2))
+    asyncio.run(agent.on_decision_resolved(SimpleNamespace(request_id="d", action_id="pass", fallback_reason=None)))
+    assert response.action_id == "pass"
+    assert recorder.frames == [] and recorder.unmatched_feedback == 0

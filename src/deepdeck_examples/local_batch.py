@@ -110,6 +110,11 @@ def _table_shown(game: Game) -> tuple[Any, ...]:
     )
 
 
+def _forced(explanation: Any) -> bool:
+    plan = explanation.get("netPlan") if isinstance(explanation, dict) else None
+    return isinstance(plan, dict) and plan.get("forced") is True
+
+
 class RecordingAgent(Agent):
     """Observe SDK decisions without changing the policy or legal-action selection."""
 
@@ -124,6 +129,8 @@ class RecordingAgent(Agent):
         self.table_hold_ms = table_hold_ms
         self._shown: tuple[Any, ...] | None = None
         self._played_at: float | None = None
+        self._skipped: set[str] = set()
+        """The passes with nothing to play, which the Engine asks only of an agent that proposes: not recorded."""
         self.delegate = delegate
         self.recorder = recorder
         self.decision_interval_ms = decision_interval_ms
@@ -163,6 +170,10 @@ class RecordingAgent(Agent):
         await self.delegate.on_game_end(outcome)
 
     async def on_decision_resolved(self, result: DecisionResolvedRequest) -> None:
+        if result.request_id in self._skipped and not result.fallback_reason:
+            self._skipped.discard(result.request_id)
+            await self.delegate.on_decision_resolved(result)
+            return
         for frame in reversed(self.recorder.frames):
             if (
                 (frame.get("decision") or {}).get("id") == result.request_id
@@ -196,6 +207,7 @@ class RecordingAgent(Agent):
         if self.recorder.metrics:
             self.recorder.metrics.observe({"state": decision.game.raw})
         started = time.perf_counter()
+        shown = self._shown
         interval_ms = self._interval_ms(decision)
         frame = compact_view(
             {
@@ -227,6 +239,12 @@ class RecordingAgent(Agent):
                 (time.perf_counter() - policy_started) * 1000, 3
             )
             diagnostics["durationMs"] = round((time.perf_counter() - started) * 1000, 3)
+        explanation = getattr(self.delegate, "last_decision_explanation", None)
+        if decision.deferred and _forced(explanation):
+            self.recorder.frames = [f for f in self.recorder.frames if f is not frame]
+            self._skipped.add(decision.request_id)
+            self._shown = shown
+            return response
         action = next(
             (candidate for candidate in decision.actions if candidate.id == response.action_id),
             None,
@@ -237,7 +255,6 @@ class RecordingAgent(Agent):
             "id": response.action_id,
             "label": action.label if action else decision.kind,
         }
-        explanation = getattr(self.delegate, "last_decision_explanation", None)
         if isinstance(explanation, dict):
             frame["strategy"] = deepcopy(explanation)
         # Local pacing is independent of the League SDK's transport clock. Do
@@ -271,6 +288,7 @@ def _runner(
     on_agent: Callable[[Any], None] | None = None,
     extra_formats: Sequence[str] = (),
 ) -> AgentRunner:
+    agent: Any
     agent, policy = load_programmatic_agent(
         policy_path, shared_playbooks=shared_playbooks, cast_equity=cast_equity,
         net_planner=net_planner,
@@ -281,7 +299,7 @@ def _runner(
         agent = RecordingAgent(
             agent, recorder, decision_interval_ms=decision_interval_ms, table_hold_ms=table_hold_ms
         )
-    config = programmatic_config(policy)
+    config = replace(programmatic_config(policy), priority_proposals=getattr(agent, "proposes", False) is True)
     if namespace:
         config = replace(config, agent_id=f"{config.agent_id}.local.{namespace}")
     if extra_formats:

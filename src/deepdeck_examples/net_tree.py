@@ -20,6 +20,11 @@ An opponent's spell on the stack is weighed the same way (`_answered`): let it r
 (the opponent's steps, attacks and blocks) the two-turn values decide, in a second at most; there a move must be
 better than passing by the margin.
 
+With `DEEPDECK_AGENT_PROPOSES=1` the Engine lists nothing at a priority (`Decision.deferred`): the best line's first
+move names the card to open (`_offered`), and the Engine answers with that card's actions. It is refused: the next
+line. Every action is listed only when the net cannot decide alone: something it could play on the stack, a card or
+an ability it does not read (`_unsaid`), no line the Engine offers, or Playbook v2 deciding (`_fall_back`).
+
 What is known of the opponent's deck (`knows`): its **list** ("known", never its hand), or only the cards seen
 ("discover"), from which the likeliest decks of the Learner's library are guessed.
 
@@ -48,15 +53,16 @@ from typing import Any
 from deepdeck_agent import Action, Agent, Decision, DecisionResponse, Game
 
 from .effect_graph.holdings import Holdings
-from .effect_graph.petri_net import NetTooLarge
+from .effect_graph.petri_net import NetTooLarge, PetriNet, Transition
 from .effect_graph.premove import Plan, Point
 from .effect_graph.scenarios import Choice, Line
+from .effect_graph.search import Step
 from .effect_graph.turn_tree import TurnTree
 from .effect_graph.win_share import OutOfTime
 from .net_adversary import AdversarialPlannerAgent
 from .net_ahead import Job
 from .net_mulligan import HAND, SMALLEST, OpeningHands, clearly_worse
-from .net_planner import _acting_card, _fold
+from .net_planner import PASSES, _acting_card, _fold, _names
 from .net_value import DEFAULT_MARGIN, NetValueAgent, _NoNet, _p, _Ready, _Seat
 
 CANDIDATES = 8
@@ -86,6 +92,10 @@ GUESSES = 2
 SURE = 0.25
 """A deck is guessed from this probability on (the decks that share its list counted with it)."""
 TRACE = "DEEPDECK_AGENT_TRACE"
+PROPOSES = "DEEPDECK_AGENT_PROPOSES"
+"""1: the agent names the card it plays from instead of receiving every legal action. Off until whole games were
+compared. The Engine must know `priorityProposals`; an older one ignores it."""
+ZONES = {"hand": "hand", "gy": "graveyard", "exile": "exile"}
 OPEN_STEPS = {"upkeep", "draw", "precombatMain", "postcombatMain", "end", "endStep"}
 
 
@@ -262,6 +272,8 @@ class TurnTreeAgent(NetValueAgent):
         """The deck `hands` was made for."""
         self._again: tuple[int, set[str]] = (0, set())
         """The turn, and the permanents whose ability Playbook v2 used in it (`_about`)."""
+        self.proposes = os.environ.get(PROPOSES) == "1"
+        """Whether to declare `priorityProposals` (`local_batch._runner`)."""
         self._bottom: list[str] = []
         """The cards to put on the bottom of the hand just kept."""
 
@@ -364,6 +376,8 @@ class TurnTreeAgent(NetValueAgent):
             planner.assumed = assumed
 
     async def _answer(self, decision: Decision) -> DecisionResponse:
+        if not self.planner._deck:
+            await decision.list_all()  # (Playbook v2 decides)
         response = await super()._answer(decision)
         if decision.kind not in ("mulligan", "mulliganBottom") or self.hands is None:
             return response  # (Playbook v2 is asked first all the same: it follows the games)
@@ -500,6 +514,90 @@ class TurnTreeAgent(NetValueAgent):
         out = super().decision_record()
         return {**out, "tree": self.tree} if out is not None and self.tree is not None else out
 
+    # -- the Engine lists what is asked for (`Decision.deferred`)
+
+    async def _fall_back(self, decision: Decision, reason: str) -> DecisionResponse:
+        await decision.list_all()
+        return await super()._fall_back(decision, reason)
+
+    async def _offered(self, decision: Decision, net: PetriNet, steps: Sequence[Step]) -> list[Action] | None:
+        """The Engine's actions for a line's first move, its card opened first when nothing is listed."""
+        step = self.planner._action_step(net, steps) if decision.deferred else None
+        if step is not None and net.transitions[step.transition].kind not in PASSES:
+            for card in _sources(decision, net, net.transitions[step.transition]):
+                if not decision.deferred:
+                    break
+                self.value_counters["proposed"] += 1
+                if await decision.open(card):
+                    actions = self.planner._action_for(decision, net, steps)
+                    if actions:
+                        return actions
+                self.value_counters["proposed.refused"] += 1
+            if decision.deferred:
+                return None
+        return self.planner._action_for(decision, net, steps)
+
+    async def _first_offered(self, decision: Decision, net: PetriNet, ranked: Sequence[Line]) -> tuple[Line, list[Action]] | None:
+        """The first of these lines the Engine offers, and its actions."""
+        while True:
+            for line in ranked:
+                passing = decision.first("passPriority")
+                actions = await self._offered(decision, net, line.steps) if self._acts(net, line) else \
+                    [passing] if passing is not None else None
+                if actions:
+                    return line, actions
+            if not decision.deferred:
+                return None
+            await decision.list_all()
+
+    def _move(self, decision: Decision, net: PetriNet, line: Line) -> tuple[str, str] | None:
+        """What the line's first move is to the Engine (a key: lines with the same one are one move) and its name;
+        None when the Engine does not offer it. With nothing listed, the net's own move."""
+        if not self._acts(net, line):
+            return "pass", "Pass"
+        step = self.planner._action_step(net, line.steps) if decision.deferred else None
+        if step is not None:
+            t = net.transitions[step.transition]
+            return t.id.split("~")[0], t.label or t.id
+        actions = self.planner._action_for(decision, net, line.steps)
+        return (str(actions[0].id), actions[0].label or str(actions[0].id)) if actions else None
+
+    @staticmethod
+    def _unsaid(decision: Decision, net: PetriNet) -> bool:
+        """Whether I have a card in hand, or an ability on the battlefield, that the net has no move for."""
+        read: dict[str, set[Any]] = {}
+        for t in net.transitions.values():
+            if t.side == "me" and t.card:
+                for name in _names(_acting_card(net, t)) | _names(t.card):
+                    read.setdefault(name, set()).add(t.provenance.get("ability"))
+        me = decision.game.me
+        for card, held in [*((c, True) for c in me.hand), *((c, False) for c in me.battlefield)]:
+            moves: set[Any] = set().union(*(read.get(n, set()) for n in _names(card.name)))
+            rules = _definition(card.raw).get("rules")
+            if held and not moves or not held and any(
+                    isinstance(r, Mapping) and r.get("kind") == "activatedAbility" and i not in moves
+                    for i, r in enumerate(rules if isinstance(rules, list) else [])):
+                return True
+        return False
+
+    def _idle(self, decision: Decision) -> bool:
+        """Whether I have nothing to play outside my main phases, or on the stack: the Engine asks all the same."""
+        stack = decision.game.raw.get("stack")
+        bare = decision if not stack else Decision(decision.request_id, decision.player_id, decision.raw,
+                                                   type(decision.game)({**decision.game.raw, "stack": []}, decision.player_id))
+        try:
+            seat = self._seat(bare)
+            if self._unsaid(decision, seat.net):
+                return False
+            tree, marking = self._tree(seat, decision), dict(seat.marking)
+            if tree.coups_rapides("me", marking):
+                return False
+            turn = tree.e.where(marking)[0]
+            return not stack or not any(marking.get(f"hand:me:{card}", 0) >= 1 and tree.facon(marking, "me", card, turn) is not None
+                                        for card in tree.contres["me"])
+        except _NoNet:
+            return False
+
     # -- my moves
 
     async def _instead_of_passing(self, decision: Decision, seat: _Seat, others: Sequence[Action]) -> DecisionResponse | None:
@@ -507,6 +605,11 @@ class TurnTreeAgent(NetValueAgent):
         none when the plan wins."""
         if self._plan is not None and self._plan.value >= 1.0 - 1e-9:
             return None
+        if decision.deferred:
+            if not self._unsaid(decision, seat.net):
+                return None
+            await decision.list_all()
+            others = self._playable(decision)
         known = {_acting_card(seat.net, t) for t in seat.net.transitions.values() if t.side == "me" and t.card}
         faces = {_fold(face) for card in known if card for face in (card, *card.split(" // "))}
         unread = [a for a in others if _fold(str(getattr(decision.card_for(a), "name", None) or "")) not in faces]
@@ -539,21 +642,19 @@ class TurnTreeAgent(NetValueAgent):
         if choice is None or choice.best is None:
             self._plan = None
             return await self._fall_back(decision, "noLine")
-        passing = decision.first("passPriority")
         ranked = sorted((li for li in choice.lines if li.weighed or li is choice.best), key=Choice.rank, reverse=True)
         idle = next((li for li in ranked if not self._acts(net, li)), None)
         if idle is not None and "Main" not in str(decision.game.step) and \
                 not self.arbiter.overrides(_p(ranked[0].value), _p(idle.value)):
             ranked.insert(0, idle)
-        for best in ranked:
-            acts = self._acts(net, best)
-            actions = planner._action_for(decision, net, best.steps) if acts else [passing] if passing is not None else None
-            if actions:
-                break
-        else:
+        found = await self._first_offered(decision, net, ranked)
+        if found is None:
             self._plan = None
             return await self._fall_back(decision, "unmapped")
-        if not acts:
+        best, actions = found
+        if not self._acts(net, best) and (not decision.deferred or self._unsaid(decision, net)):
+            await decision.list_all()
+            actions = [decision.first("passPriority") or actions[0]]
             lines = [li for li in choice.lines if self._acts(net, li)]
             unread = [a for a in decision.actions if a.kind != "passPriority" and not (a.raw.get("decisions") or {}).get("manaAbility")
                       and not any(self._starts(net, li, decision, a) for li in lines)]
@@ -626,7 +727,7 @@ class TurnTreeAgent(NetValueAgent):
             casts = [t for s in line.steps if (t := seat.net.transitions[s.transition]).kind == "cast"]
             if any(tree.risque("me", m, t) > 0 for m in lists for t in casts):
                 continue
-            if not self._acts(seat.net, line) or self.planner._action_for(decision, seat.net, line.steps):
+            if self._move(decision, seat.net, line) is not None:
                 return line
         return None
 
@@ -637,13 +738,10 @@ class TurnTreeAgent(NetValueAgent):
         own: str | None = None
         # v3.2 stops at the moves two turns cannot make better than its best one: over four turns they may be
         for line in sorted(choice.lines, key=lambda li: (li.weighed or li is choice.best, Choice.rank(li)), reverse=True):
-            if self._acts(seat.net, line):
-                actions = self.planner._action_for(decision, seat.net, line.steps)
-                if not actions:
-                    continue  # (the Engine does not offer it)
-                key, name = str(actions[0].id), actions[0].label or str(actions[0].id)
-            else:
-                key, name = "pass", "Pass"
+            move = self._move(decision, seat.net, line)
+            if move is None:
+                continue  # (the Engine does not offer it)
+            key, name = move
             if own is None and prefer is not None and prefer(line):
                 own = key
             moves.setdefault(key, line)
@@ -764,6 +862,17 @@ class TurnTreeAgent(NetValueAgent):
 
     async def _priority(self, decision: Decision) -> DecisionResponse:
         stack = decision.game.raw.get("stack") or []
+        resolving = self._plan is not None and stack and all(str(o.get("controller")) == decision.player_id for o in stack)
+        if decision.deferred and not resolving:
+            mine = str(decision.game.raw.get("activePlayer")) in self._seat_names(decision)
+            passing = decision.first("passPriority")
+            if passing is not None and (stack or not mine or "Main" not in str(decision.game.step)) and self._idle(decision):
+                self.value_counters["idle"] += 1
+                self._explanation = {"kind": decision.kind, "choice": passing.label, "reason": f"{passing.label}: nothing to play.",
+                                     "netPlan": {"model": "turn-tree-v5", "forced": True}}
+                return decision.choose(passing)
+            if stack:
+                await decision.list_all()
         passing = decision.first("passPriority")
         # an ability that waits on the stack resolves before the same permanent's is used again, or it may never
         # (`repeat_guard` has the rule for Playbook v2); above an opponent's object it may be used again
@@ -871,6 +980,23 @@ class TurnTreeAgent(NetValueAgent):
             except (KeyError, ValueError):
                 continue
         return max(found, key=lambda x: x[:2])[2] if found else None
+
+
+def _sources(decision: Decision, net: PetriNet, move: Transition) -> list[str]:
+    """My objects that may be what this move is played from, the likeliest first: in the zone the net takes the card
+    from (else the battlefield for an ability, the hand for the rest), an untapped one before a tapped one. Copies
+    that look the same are one; two at most, the Engine stops asking after three refusals."""
+    names = _names(_acting_card(net, move))
+    taken = [ZONES[p.split(":")[0]] for p, _ in move.inputs if p.count(":") >= 2 and p.split(":")[0] in ZONES
+             and p.split(":")[1] == "me" and _names(p.split(":", 2)[2]) & names]
+    first = [*taken, "battlefield" if move.kind in ("activate", "mana") else "hand"]
+    me = decision.game.me
+    found: dict[tuple[Any, ...], str] = {}
+    for zone in dict.fromkeys([*first, "hand", "battlefield", "graveyard", "exile", "commandZone"]):
+        for card in sorted(me.zone(zone), key=lambda c: c.tapped):
+            if _names(card.name) & names:
+                found.setdefault((zone, card.tapped), card.id)
+    return list(found.values())[:2]
 
 
 def _aims(action: Action, item: Mapping[str, Any]) -> bool:

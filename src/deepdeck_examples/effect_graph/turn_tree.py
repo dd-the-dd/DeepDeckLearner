@@ -365,7 +365,7 @@ class TurnTree(_Base):
             if s.journal is not None: s.journal.append(f"{r} contre {b[1]} avec {a[1]}")
             s.c["reponses"]+=1; return s.parole_contre(q,a[2],s.lance[r,a[1]],obj,root,prof+2)
         return g
-    def coups_rapides(s,r,m):
+    def coups_rapides(s,r: str,m: Any) -> list[Any]:
         k=("r",r,marking_key(m)); L=s.coups.get(k)
         if L is None:
             C=[t for t in s.rapides[r] if t.kind=="activate" or m.get(f"hand:{r}:{t.card}",0)>=1]
