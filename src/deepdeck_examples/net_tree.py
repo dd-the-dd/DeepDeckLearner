@@ -44,6 +44,7 @@ from typing import Any
 
 from deepdeck_agent import Action, Agent, Decision, DecisionResponse, Game
 
+from .effect_graph import netkernel
 from .effect_graph.holdings import Holdings
 from .effect_graph.petri_net import NetTooLarge
 from .effect_graph.premove import Plan, Point
@@ -502,6 +503,7 @@ class TurnTreeAgent(NetValueAgent):
             dropped += len(full.transitions)
             planner._pruned.pop(id(full), None)
             for net in nets:
+                netkernel.forget(net)
                 for tables in (planner._andor, self._attached, self._searches, self._trees):
                     tables.pop(id(net), None)
         if dropped > LARGE:
