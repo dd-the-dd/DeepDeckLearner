@@ -356,3 +356,18 @@ test('an AI seat chooses its deck first, then the agents that master it', async 
   const legacy = (within(agentField).getAllByRole('option') as HTMLOptionElement[]).map(o => o.value).filter(v => v && v !== 'random' && !v.startsWith(commanderAgent.id));
   expect(legacy).toEqual(agentChoices([burnPilot], { format: 'legacy' }).map(choice => choice.value));
 });
+
+test('AI seats offer the decks of every format, and both keep their agent version when the table switches', async () => {
+  const cats: DeckSummary = { ...human, id: 'cats', name: 'Cats and dogs', format: 'open', playableCardCount: 40 };
+  const reanimator: DeckSummary = { ...cats, id: 'reanimator', name: 'Reanimator' };
+  const openPilot = { ...agent, id: 'programmatic-0123456789ab', name: 'Open pilot', format: 'open', deckVersionIds: [cats.id, reanimator.id], decks: [cats, reanimator] } as ProgrammaticAgent;
+  render(<PlayHub {...props()} agents={[agent, openPilot]} decks={[mastered, cats, reanimator]} initialBatchSize={5} />);
+  const v2 = agentChoices([agent], { format: 'legacy' }).find(choice => choice.value.includes('v2'))!.value;
+  chooseAgent(seatAt(0), v2); chooseAgent(seatAt(1), v2);
+  chooseDeck(seatAt(0), cats.name);
+  expect(screen.getByText('Open · 2 seats')).toBeInTheDocument();
+  chooseDeck(seatAt(1), reanimator.name);
+  fireEvent.click(screen.getByRole('button', { name: 'Run batch' }));
+  await waitFor(() => expect(api.startJob).toHaveBeenCalledWith(expect.objectContaining({ kind: 'playtest.batch', format: 'open', games: 5, seats: [
+    { kind: 'agent', agent_id: openPilot.id, deck_id: cats.id, playbook: 'v2' }, { kind: 'agent', agent_id: openPilot.id, deck_id: reanimator.id, playbook: 'v2' }] })));
+});

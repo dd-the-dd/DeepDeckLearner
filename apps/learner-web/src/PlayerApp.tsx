@@ -243,7 +243,7 @@ export function PlayHub({
       const kept = agents.find((candidate) => candidate.id === seat.agentId && candidate.format === format);
       const fallback = kept ? null : defaultAgentChoice(formatAgents(agents, format));
       const agent = kept ?? fallback?.agent ?? agents.find((candidate) => candidate.format === format);
-      return { ...seat, kind, playbook: kind !== 'agent' || seat.agentId === 'random' || !agent ? false : kept ? seat.playbook && supportsPlaybookVariant(agent) ? seat.playbook : false : fallback?.playbook ?? false, agentId: kind === "agent" ? seat.agentId === 'random' ? 'random' : agent?.id ?? "" : "", deckId: kind === "agent" ? (seat.agentId === 'random' || agent?.deckVersionIds.includes(seat.deckId) ? seat.deckId : "random") : seat.deckId === 'random' ? 'random' : decks.some((deck) => deck.id === seat.deckId && deck.format === format) ? seat.deckId : '' } as Seat;
+      return { ...seat, kind, playbook: kind !== 'agent' || seat.agentId === 'random' || !agent ? false : seat.playbook && supportsPlaybookVariant(agent) ? seat.playbook : kept ? false : fallback?.playbook ?? false, agentId: kind === "agent" ? seat.agentId === 'random' ? 'random' : agent?.id ?? "" : "", deckId: kind === "agent" ? (seat.agentId === 'random' || agent?.deckVersionIds.includes(seat.deckId) ? seat.deckId : "random") : seat.deckId === 'random' ? 'random' : decks.some((deck) => deck.id === seat.deckId && deck.format === format) ? seat.deckId : '' } as Seat;
     });});
   }, [agents, decks, format, mode]);
 
@@ -276,7 +276,7 @@ export function PlayHub({
     const current = pilots.find((agent) => agent.id === seat.agentId && mastersDeck(agent, deckId));
     if (current) return { deckId };
     const choice = defaultAgentChoice(pilots.filter((agent) => mastersDeck(agent, deckId)));
-    return { deckId, agentId: choice?.agent.id ?? seat.agentId, playbook: choice?.playbook ?? false };
+    return { deckId, agentId: choice?.agent.id ?? seat.agentId, playbook: seat.playbook && choice && supportsPlaybookVariant(choice.agent) ? seat.playbook : choice?.playbook ?? false };
   }
   const switchNote = (item: { format?: string }) => item.format && item.format !== format ? `Switches to a ${formatLabel(item.format)} table (${item.format === 'commander' ? 4 : 2} seats)` : undefined;
   // The seat lists this format's agents, then the other formats' (choosing one switches the table).
@@ -352,21 +352,23 @@ export function PlayHub({
     {status && !status.engine.healthy && <section className="runtime-setup feature-card"><div><strong>{engineJob ? "Preparing your local game engine…" : "Start your local game engine"}</strong><p>{engineJob ? "The first build can take a few minutes. You can keep preparing decks and agents." : "DeepDeck runs your games on this computer. Start it once before playing."}</p></div><AsyncActionButton loading={starting || Boolean(engineJob)} loadingLabel="Starting…" onClick={async () => { setStarting(true); setError(""); try { onStarted(await startJob({ kind: "dependency.engine.start" })); } catch (reason) { setError(reason instanceof Error ? reason.message : "The engine could not start."); } finally { setStarting(false); } }}>Start game engine</AsyncActionButton></section>}
 
     <section className="seat-section">
-      <header className="feature-heading"><div><span className="section-kicker">Seats</span><h2>Who is playing?</h2><p>AI seats only show decks that agent has learned. “Random” lets it choose from that pool.</p></div><Pill state={status?.engine.healthy ? "ready" : "warn"}>{!status ? "Checking Engine…" : status.engine.healthy ? "Engine ready" : "Engine setup needed"}</Pill></header>
+      <header className="feature-heading"><div><span className="section-kicker">Seats</span><h2>Who is playing?</h2><p>AI seats show the decks your agents have learned. A deck of another format switches the table and its agent.</p></div><Pill state={status?.engine.healthy ? "ready" : "warn"}>{!status ? "Checking Engine…" : status.engine.healthy ? "Engine ready" : "Engine setup needed"}</Pill></header>
       <div className={`seat-grid seats-${seats.length}`}>{seats.map((seat, index) => {
         const selectedAgent = eligibleAgents.find((agent) => agent.id === seat.agentId);
         const possibleAgents = eligibleAgents.filter((agent) => labelMatch(agent, seat.agentTag, seat.agentCollection));
         // Deck first: an AI seat lists every deck one of its possible agents masters, then the agents that master the chosen deck.
-        const mastered = [...new Map(possibleAgents.flatMap((agent) => agent.decks.filter((deck) => !deck.unavailable)).map((deck) => [deck.id, decks.find((known) => known.id === deck.id) ?? deck] as const)).values()];
-        const deckPool = seat.kind === "agent" ? mastered : decks.filter((deck) => deck.format === format);
+        const learned = (pilots: ProgrammaticAgent[]) => [...new Map(pilots.flatMap((agent) => agent.decks.filter((deck) => !deck.unavailable)).map((deck) => [deck.id, decks.find((known) => known.id === deck.id) ?? deck] as const)).values()];
+        const deckPool = seat.kind === "agent" ? learned(possibleAgents) : decks.filter((deck) => deck.format === format);
         const fixedDeck = seat.kind === 'agent' && seat.deckId && seat.deckId !== 'random' ? seat.deckId : undefined;
-        // A human seat also offers the other formats' decks: choosing one switches the table.
-        const choosable = (seat.kind === 'human' ? decks.filter((deck) => isDeckFormat(deck.format)) : deckPool).filter((deck) => labelMatch(deck, seat.deckTag, seat.deckCollection));
+        // Every seat also offers the other formats' decks: choosing one switches the table.
+        const otherPilots = seatFormats.slice(1).flatMap((item) => formatAgents(agents, item));
+        const otherDecks = seat.kind === 'human' ? decks.filter((deck) => deck.format !== format && isDeckFormat(deck.format)) : learned(otherPilots);
+        const choosable = [...deckPool, ...otherDecks].filter((deck) => labelMatch(deck, seat.deckTag, seat.deckCollection));
         return <article className={`seat-card ${seat.kind}`} key={index}>
           <header><span>Seat {index + 1}</span><ParticipantKindPicker kind={seat.kind} humanDisabled={mode === 'batch'} onChange={kind => {const choice = defaultAgentChoice(eligibleAgents); updateSeat(index, kind === 'human' ? {kind, agentId: '', playbook: false} : {kind, agentId: choice?.agent.id ?? eligibleAgents[0]?.id ?? '', deckId: 'random', playbook: choice?.playbook ?? false});}} /></header>
           <div className="seat-avatar">{seat.kind === "human" ? <span>{seats.filter(item=>item.kind==='human').length>1 ? `PLAYER ${index+1}` : 'YOU'}</span> : <Icon name="bot" />}</div>
           {selectionEnabled && <SelectionFilters kind="deck" items={deckPool} value={seat} onChange={(patch) => updateSeat(index, {...patch,deckId:'random'})} />}
-          <DeckPicker variant="compact" label="Deck" decks={choosable} value={seat.deckId} onChange={(deckId) => updateSeat(index, seat.kind === 'agent' ? seatDeckChoice(seat, deckId, possibleAgents) : { deckId })} note={switchNote} issues={(deck) => deckIssues(deck, { kind: 'local' })}
+          <DeckPicker variant="compact" label="Deck" decks={choosable} value={seat.deckId} onChange={(deckId) => updateSeat(index, seat.kind === 'agent' ? seatDeckChoice(seat, deckId, [...possibleAgents, ...otherPilots]) : { deckId })} note={switchNote} issues={(deck) => deckIssues(deck, { kind: 'local' })}
             extraOptions={seat.kind === 'agent' || selectionEnabled ? [{ value: 'random', label: seat.deckTag || seat.deckCollection ? 'Random deck from filtered pool' : seat.kind === 'agent' ? 'Random from mastered decks' : 'Random · all eligible local decks' }] : []}
             browse={seat.kind === 'human' ? { onImported: refreshDecks ?? refresh } : undefined} />
           {seat.kind === 'agent' && selectionEnabled && <SelectionFilters kind="agent" items={eligibleAgents} value={seat} onChange={(patch) => updateSeat(index, {...patch, agentId:'random',deckId:'random',playbook:false})} />}
