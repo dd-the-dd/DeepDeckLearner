@@ -259,6 +259,9 @@ class PetriNet:
         self.counted: dict[str, Expr] = {}
         """`counted:i` -> the number of permanents, or the amount (a life total), a count bonus reads:
         the count its bonuses were last brought to (`count_bonuses`); the reader sets it."""
+        self.counted_per: dict[str, float] = {}
+        """`counted:i` -> N, for a bonus given for every N of its amount: the place holds the whole
+        groups of N, rounded down."""
         self.count_unborn: list[tuple[str, str, str, float]] = []
         """(counted place, creature kind zone prefix side:kind, bonus place, per-unit amount): the
         bonus a creature's count static gives its kind, for the reader to set while none is out."""

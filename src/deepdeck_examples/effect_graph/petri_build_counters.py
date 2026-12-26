@@ -491,7 +491,8 @@ class CountersBuilder(ManaBuilder):
             return [t]
         base = list(t.outputs)
         if loss:
-            arc = next((a for a in base if a[0] == f"lifeLost:{side}" and a[1].constant() == loss), None)
+            arc = next((a for a in base if a[0] in {f"lifeLost:{side}", f"lifeLost:{other(side)}"}
+                        and a[1].constant() == loss), None)
             if arc is not None:
                 base.remove(arc)
         # the walker's count of the controller's sacrifice: the controller's own sacrifice takes

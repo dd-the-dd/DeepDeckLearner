@@ -1180,6 +1180,36 @@ by emptying each candidate and checking that h_me becomes infinite. The opponent
     card in play, minus the one leaving when it says "another".
   - **Not read:** "dies after this source damaged it this turn", the death of the permanent an
     Aura or Equipment is attached to, and "whenever you sacrifice".
+- **Keywords as flags** (`petri_build_flags.py`). A keyword gained by one creature moves it to a kind
+  of its own, and combat is built per pair of kinds. A keyword a whole team gains, a keyword counter,
+  a static's "other Cats you control have lifelink" and indestructible are instead a place the moves
+  read, with no new kind:
+  - **Where it comes from:** `team:<side>:<keyword>` (until cleanup, set while a card of the
+    graveyard has the keyword), `pctr:<side>:<card>:<counter>` (keyword counters, those copied from
+    a target included), `staticKw:` (while the source is there), `indestEot:<side>:<kind>`.
+  - **What reads it:** flying forbids blocks by creatures with neither flying nor reach; lifelink
+    gains life on strikes and hits; deathtouch marks lethal damage; haste readies the creature;
+    hexproof keeps the other player's targets off a team.
+  - **Approximate:** first strike, double strike, menace, trample, reach and vigilance are not read
+    from a flag. On an opponent's creature they fill `approxKeywords`, which flags the proof. A flag
+    is on the kind, so every creature of the kind has it; a creature that arrives after a team's
+    grant has it too.
+- **Indestructible**: destruction and lethal damage wait until the flag is gone, and a move held on
+  the stack resolves doing nothing. Printed on the card, those moves do not exist. No toughness,
+  exile, sacrifice and bounce still take the creature. "Destroy each" takes a flagged creature all
+  the same (approximate); a printed one is spared.
+- **"Choose one" enter triggers** wait on the stack, one resolution per mode. Conditions read on a
+  trigger: life gained this turn, cards exiled this turn, creatures that left this turn, the
+  counters on the source, creatures controlled.
+- **Tokens and zones:** tokens doubled by a replacement; tokens that enter attacking (`atk`); a token
+  made blocking enters out of the block (approximate); creatures entering tapped (`entersTapped:`);
+  a flicker that returns its card at once or at a later step; a card that dies and returns as an
+  enchantment (a permanent named `<card> (no creature)`); an exiled card its owner may cast for a
+  given cost (`recast:`); a card that returns itself from the graveyard to the hand.
+- **"As this enters, discard any number of creature cards"** offers one cast per card discarded, one
+  card at most (approximate).
+- **"Any number of target players each ..."**: the effects a bound player performs are that
+  player's; the controller aiming at itself is not offered (approximate).
 
 ### Checking in the Engine
 

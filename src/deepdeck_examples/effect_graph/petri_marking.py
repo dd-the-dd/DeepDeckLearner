@@ -12,7 +12,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from .petri_combat import _strike_steps
-from .petri_ir import _definition, _keywords, _main_deck, _number
+from .petri_ir import RETURNED_AS, _definition, _keywords, _main_deck, _number
 from .petri_kinds import (
     ANIMATED,
     UNKNOWN_KIND,
@@ -72,6 +72,14 @@ def _stolen_aura_kind(net: PetriNet, sides: Mapping[str, Mapping[str, Any]], sid
                      keywords=info["keywords"], power=info["power"], toughness=info["toughness"])
 
 
+def _types_set(definition: Mapping[str, Any], without: str) -> bool:
+    """Whether an effect set the permanent's card types, `without` not among them (the Engine's
+    `cardTypeSetModification` in its rules, the latest one)."""
+    sets = [r.get("cardTypes") or [] for r in definition.get("rules") or []
+            if isinstance(r, Mapping) and r.get("kind") == "cardTypeSetModification"]
+    return bool(sets) and without not in sets[-1]
+
+
 def marking_from_decision(net: PetriNet, decision: Mapping[str, Any], *,
                           decks: Mapping[str, Sequence[Mapping[str, Any]]] | None = None) -> dict[str, float]:
     """The marking of the visible state of one Engine decision, as an agent receives it:
@@ -88,6 +96,8 @@ def marking_from_decision(net: PetriNet, decision: Mapping[str, Any], *,
     # (CR 715.3d): an `adventureCastPermission` naming it. The Engine omits an empty list.
     on_adventure = {str(p.get("cardInstanceId")) for p in observation.get("permissions") or []
                     if isinstance(p, Mapping) and p.get("kind") == "adventureCastPermission"}
+    castable_from_exile = {str(p.get("cardInstanceId")) for p in observation.get("permissions") or []
+                           if isinstance(p, Mapping) and p.get("action") == "cast" and p.get("whileInZone") == "exile"}
     players = [p for p in observation.get("players") or [] if isinstance(p, Mapping)]
     sides: dict[str, Mapping[str, Any]] = {}
     for player in players:
@@ -157,6 +167,9 @@ def marking_from_decision(net: PetriNet, decision: Mapping[str, Any], *,
             marking[f"lostAtTurn:{side}"] = -float(lost_this_turn[str(player.get("id"))])
         if f"startTotal:{side}" in net.places:
             marking[f"startTotal:{side}"] = _number(player.get("startingLife", player.get("startingLifeTotal", 20)))
+    turn_events = [e for e in observation.get("events") or [] if isinstance(e, Mapping) and e.get("turnNumber") == turn]
+    if "exiledThisTurn" in net.places:
+        marking["exiledThisTurn"] = float(sum(e.get("kind") == "cardEnteredExile" for e in turn_events))
     died_this_turn = Counter(str(e.get("playerId")) for e in observation.get("events") or []
                              if isinstance(e, Mapping) and e.get("kind") == "permanentDied"
                              and e.get("turnNumber") == turn and (e.get("detail") or {}).get("wasCreature"))
@@ -166,6 +179,14 @@ def marking_from_decision(net: PetriNet, decision: Mapping[str, Any], *,
             marking[f"attacked:{side}"] = float(attackers_this_turn[str(player.get("id"))])
         if died_this_turn.get(str(player.get("id"))):
             marking[f"creaturesDied:{side}"] = float(died_this_turn[str(player.get("id"))])
+        own_events = [e for e in turn_events if str(e.get("playerId")) == str(player.get("id"))]
+        if f"gainedAtTurn:{side}" in net.places:  # life gained so far this turn (below the counter's 0)
+            marking[f"gainedAtTurn:{side}"] = -sum(_number((e.get("detail") or {}).get("amount", 0))
+                                                   for e in own_events if e.get("kind") == "lifeGained")
+        if f"creaturesLeft:{side}" in net.places:
+            marking[f"creaturesLeft:{side}"] = float(sum(
+                e.get("kind") == "permanentLeftBattlefield" and bool((e.get("detail") or {}).get("wasCreature"))
+                for e in own_events))
         if player.get("hasLost"):
             marking[f"Lost:{side}"] = 1
         else:
@@ -238,6 +259,9 @@ def marking_from_decision(net: PetriNet, decision: Mapping[str, Any], *,
                 seen[name] += 1
                 if short == "gy" and f"gy:{side}:{name}" in net.places:
                     marking[f"gy:{side}:{name}"] += 1
+                if short == "exile" and f"recast:{side}:{name}" in net.places and \
+                        str(card.get("instanceId")) in castable_from_exile:
+                    marking[f"recast:{side}:{name}"] += 1  # its owner may cast it from there (`recast_casts`)
                 if short == "exile" and f"adventure:{side}:{name}" in net.places \
                         and str(card.get("instanceId")) in on_adventure:
                     # an adventurer exiled on an adventure (castable from there), not one exiled otherwise
@@ -251,6 +275,7 @@ def marking_from_decision(net: PetriNet, decision: Mapping[str, Any], *,
                     marking[place] += weight.value(marking)
         boosts: dict[str, list[float]] = defaultdict(list)
         toughs: dict[str, list[float]] = defaultdict(list)
+        gated: list[Any] = []  # what the statics with a condition add while it holds
         live_kinds: set[str] = set()  # kinds read from the Engine's live stats, the anthem included
         damaged: dict[str, list[float]] = defaultdict(list)  # the damage marked on each creature of a kind
         for card in player.get("battlefield") or []:
@@ -260,6 +285,8 @@ def marking_from_decision(net: PetriNet, decision: Mapping[str, Any], *,
             seen[name] += 1
             definition = _definition(card)
             creature = "Creature" in str(definition.get("typeLine") or "")
+            if creature and f"bf:{side}:{name}{RETURNED_AS}" in net.places and _types_set(definition, "Creature"):
+                name, creature = name + RETURNED_AS, False  # returned as no creature (`returned_as`)
             owner = str(card.get("owner") or "")
             stolen = bool(owner) and owner != str(card.get("controller") or owner) and (side, f"stolen:{name}") in net.kinds
             kind = f"stolen:{name}" if stolen else \
@@ -353,7 +380,8 @@ def marking_from_decision(net: PetriNet, decision: Mapping[str, Any], *,
             marking[net.place(f"{zone}:{side}:{kind}", "card", side)] += 1
             marking[f"perms:{side}"] += 1
             for card_type, count in (("Land", "lands"), ("Creature", "creatures"), ("Artifact", "artifacts")):
-                if card_type in str(definition.get("typeLine") or card.get("typeLine") or ""):
+                if card_type in str(definition.get("typeLine") or card.get("typeLine") or "") and \
+                        not (card_type == "Creature" and name.endswith(RETURNED_AS)):
                     marking[f"{count}:{side}"] += 1
             if animated:
                 marking[f"creatures:{side}"] += 1
@@ -361,11 +389,13 @@ def marking_from_decision(net: PetriNet, decision: Mapping[str, Any], *,
                 if target.startswith("landDrops:"):
                     continue  # the land drops left are read from the observation
                 marking[target] += weight.value(marking)
-            for on, holds, arcs in net.cards.get(f"{side}:{name}", {}).get("gated", []):
-                if holds.holds(marking):  # a static whose condition holds now adds its arcs
-                    marking[on] += 1
-                    for target, weight in arcs:
-                        marking[target] += weight.value(marking)
+            gated += net.cards.get(f"{side}:{name}", {}).get("gated", [])
+        for on, holds, arcs in gated:
+            # a static whose condition holds adds its arcs, read once the side's permanents are all there
+            if holds.holds(marking):
+                marking[on] += 1
+                for target, weight in arcs:
+                    marking[target] += weight.value(marking)
         for kind, values in boosts.items():
             # one kind, one power: the creatures' live power differs from the kind's by its average;
             # the side's anthem, which the net adds itself, is out of a live power
@@ -478,6 +508,8 @@ def marking_from_decision(net: PetriNet, decision: Mapping[str, Any], *,
     for counted_place, counted_expr in net.counted.items():
         # the count bonuses are in the bonuses the Engine shows; a kind with none out keeps its own
         marking[counted_place] = counted_expr.value(marking)
+        if counted_place in net.counted_per:
+            marking[counted_place] = float(marking[counted_place] // net.counted_per[counted_place])
     for counted_place, holder, bonus_place, unit in net.count_unborn:
         if not any(marking.get(f"{zone}:{holder}") for zone in BATTLEFIELD_ZONES):
             added = unit * marking[counted_place]

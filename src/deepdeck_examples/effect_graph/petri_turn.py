@@ -31,6 +31,7 @@ from .petri_net import (
 )
 from .petri_zones import (
     COLORS,
+    IDLE_ZONES,
     PRIORITY_STEPS,
     SORCERY_STEPS,
     STEPS,
@@ -153,6 +154,13 @@ def _step_pass(net: PetriNet, player: str, step: str, nxt_player: str, nxt_step:
         t.resets += [f"attacked:{q}" for q in players]  # "this turn" counts start again
         t.resets += [f"leftThisTurn:{q}" for q in players]
         t.resets += [f"creaturesDied:{q}" for q in players]
+        t.resets += [p for p in ("exiledThisTurn", *(f"creaturesLeft:{q}" for q in players)) if p in net.places]
+        for q in players:
+            if f"gainedAtTurn:{q}" in net.places:
+                # the life gained so far, as `lostAtTurn` for the life lost
+                t.resets.append(f"gainedAtTurn:{q}")
+                t.outputs.append((f"gainedAtTurn:{q}", tokens(f"lifeGained:{q}")))
+        t.resets += [place for place in net.places if place.startswith("fired:")]  # "once each turn" triggers
         # the life each player has lost so far: "life lost this turn" counts from here
         # (`lifeLost` less this snapshot; outputs read the marking before the resets)
         t.resets += [f"lostAtTurn:{q}" for q in players]
@@ -188,6 +196,8 @@ def _step_pass(net: PetriNet, player: str, step: str, nxt_player: str, nxt_step:
         t.resets += [f"{zone}:{side}:{kind}" for side, kind in net.kinds for zone in ("dmg", "dmgEach")]
         t.resets += [f"{zone}:{side}:{kind}" for side, kind in net.kinds for zone in ("boostEot", "toughEot")]
         t.resets += [place for place in net.places if place.startswith("shield:")]  # regeneration shields
+        # what a team, or a creature, has until end of turn (`read_flags`)
+        t.resets += [place for place in net.places if place.startswith(("team:", "indestEot:"))]
         t.resets += [place for place in net.places
                      if place.startswith(("untapLands:", "granted:", "equipped:", "installed:"))]
         # a keyword granted until end of turn ends: the creature is its base kind again
@@ -210,7 +220,9 @@ def _step_pass(net: PetriNet, player: str, step: str, nxt_player: str, nxt_step:
                 owner = event_place.split(":")[1]
                 if owner == nxt_player:
                     card = event_place.split(":")[2]
-                    t.outputs.append((event_place, tokens(f"bf:{owner}:{card}")))
+                    # tapped or just arrived, it triggers too (CR 603.2)
+                    there = [z for z in IDLE_ZONES if z == "bf" or f"{z}:{owner}:{card}" in net.places]
+                    t.outputs.append((event_place, Lin(0.0, tuple((1.0, f"{z}:{owner}:{card}", False) for z in there))))
     return t
 
 

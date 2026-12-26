@@ -11,7 +11,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from .graph import other
-from .petri_build_stack import StackBuilder
+from .petri_build_flags import FlagsBuilder
 from .petri_ir import (
     _animation,
     _damage_lifegain,
@@ -35,7 +35,7 @@ from .petri_turn import add_control_net
 from .petri_zones import COMBAT_ZONES
 
 
-class NetBuilder(StackBuilder):
+class NetBuilder(FlagsBuilder):
     """Compiles two decklists (with their Engine `rules`) into a `PetriNet`, through the v1 graph."""
 
     def graveyards_exiled(self) -> None:
@@ -46,11 +46,12 @@ class NetBuilder(StackBuilder):
                 continue
             rules = (self.definitions.get(t.side, {}).get(t.card) or {}).get("rules") or []
             players = _graveyards_exiled(rules, t)
-            read = next((arc for arc in t.inputs if arc[0] == f"gy:{t.side}" and isinstance(arc[1], Least)), None)
-            if players and read is not None:
-                # the graph reads the effect as one card of my graveyard exiled (a cost's arc is no `Least`)
+            for read in [arc for arc in t.inputs if arc[0] in {f"gy:{q}" for q in self.net.players}
+                         and isinstance(arc[1], Least)] if players else []:
+                # the graph reads the effect as one card exiled from each graveyard it may be (a
+                # cost's arc is no `Least`)
                 t.inputs.remove(read)
-                one = next((arc for arc in t.outputs if arc[0] == f"exile:{t.side}"), None)
+                one = next((arc for arc in t.outputs if arc[0] == read[0].replace("gy:", "exile:")), None)
                 if one is not None:
                     t.outputs.remove(one)
             for player in players:
@@ -133,6 +134,7 @@ class NetBuilder(StackBuilder):
                     # the combat keywords it gives move with it (haste only lifts summoning sickness)
                     "keywords": tuple(sorted(k for k in attached["keywords"] if k in COMBAT_KEYWORDS and k != "haste"))}
         self.watch_enters()
+        self.watch_created_triggers()
         for side in ("me", "opponent"):
             for name, definition in self.definitions[side].items():
                 rules = [r for r in definition.get("rules") or [] if isinstance(r, Mapping)]
@@ -161,9 +163,11 @@ class NetBuilder(StackBuilder):
                 if _is_type(definition, "Land"):
                     self.basic_mana(side, name, definition, rules)
         self.casts()
+        self.entry_discards()
         self.animated_variants()
         self.installed_triggers()
         self.owed_pick_moves()
+        self.recast_casts()
         self.picked_enters()
         self.granted_abilities()
         self.granted_returns()
@@ -226,6 +230,7 @@ class NetBuilder(StackBuilder):
         self.persist_returns()
         self.damage_signals()
         self.delayed_return_moves()
+        self.delayed_flicker_moves()
         self.leaving_kinds()
         self.zone_change_signals()
         self.attached_death_signals()
@@ -253,6 +258,8 @@ class NetBuilder(StackBuilder):
         self.conditions_read_after_costs()
         self.marks_follow()
         self.generic_splits()
+        self.read_flags()
+        self.enters_tapped()
         self.life_gain_prohibited()
         for guard, side, card, present in self._presence_guards:
             guard.rhs = self._presence_rhs(side, card, present)  # every kind of the card now known
@@ -260,6 +267,8 @@ class NetBuilder(StackBuilder):
             # its creatures in play, blocked attackers in their pair places included
             others = [p for p in in_play_places(self.net, side, kind) if p != guard.place]
             guard.rhs = Lin(n, tuple((-1.0, p, False) for p in others), floor=-BIG_GUARD)
+        for guard, tally_side, tally_card, where, least in self._tally_guards:
+            guard.rhs = self._tally_rhs(guard.place, tally_side, tally_card, where, least)
         self.draw_signals()
         self.stack_waits()
         self.draws_atomic()
@@ -268,6 +277,7 @@ class NetBuilder(StackBuilder):
             for own in ("paid", "drew"):
                 self.net.place(f"{own}:{side}", "rule", side)
         self.graveyards_exiled()
+        self.exiles_counted()
         self.combat_is_over()
         merge_duplicates(self.net)
         self.net.builder_base_kinds = self.base_kinds
@@ -284,7 +294,10 @@ def _graveyards_exiled(rules: Sequence[Any], t: Transition) -> list[str]:
         if not isinstance(rule, Mapping) or (rule.get("kind") != "spellAbility" if spell else
                                              str(t.provenance.get("ability")) != str(index)):
             continue
-        for effect in rule.get("effects") or []:
+        chosen = str(t.provenance.get("mode"))
+        for effect in [e for whole in rule.get("effects") or [] if isinstance(whole, Mapping) for e in (
+                [whole] if (whole.get("condition") or {}).get("kind") != "selectionContains" else
+                whole.get("then") or [] if str(whole["condition"].get("value")) == chosen else [])]:
             cards = effect.get("cards") if isinstance(effect, Mapping) and effect.get("kind") == "moveCards" else None
             if not isinstance(cards, Mapping) or cards.get("kind") != "cardsInZone":
                 continue

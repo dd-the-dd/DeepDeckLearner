@@ -13,11 +13,14 @@ from collections.abc import Mapping
 from dataclasses import replace
 from typing import Any
 
+from .petri_build_core import TARGET_POWER
 from .petri_build_counters import CountersBuilder
 from .petri_combat import defender_of
 from .petri_ir import (
     OPTIONAL_EFFECTS,
     OWN_REMOVALS,
+    _castable_from_exile,
+    _flicker,
     _is_type,
     _keywords,
     _mentions_x,
@@ -58,7 +61,7 @@ from .petri_net import (
     const,
     tokens,
 )
-from .petri_zones import BATTLEFIELD_ZONES, IDLE_ZONES, _other
+from .petri_zones import BATTLEFIELD_ZONES, ENGINE_STEPS, IDLE_ZONES, _other
 
 MAX_X_PICKS = 6
 """The most cards a spell that moves X chosen cards is read moving (`_x_picks`)."""
@@ -145,18 +148,6 @@ def _becomes(definition: Mapping[str, Any], path: str) -> tuple[str | None, floa
         elif other.get("kind") not in {"modifySubtypeSet", "setCardTypes", "addCardType"}:
             return None  # another change on the same creature: not read with this one
     return colors, power, toughness
-
-
-def _exile_returns(rule: Any) -> bool:
-    """A rule that exiles an object, then puts that same object onto the battlefield (a flicker:
-    an `exilePermanent` bound, a `moveCards` of the bound objects to the battlefield)."""
-    if not isinstance(rule, Mapping):
-        return False
-    effects = [e for e in rule.get("effects") or [] if isinstance(e, Mapping)]
-    bound = {e.get("bind") for e in effects if e.get("kind") == "exilePermanent" and e.get("bind")}
-    return any(e.get("kind") == "moveCards" and (e.get("to") or {}).get("kind") == "battlefield" and
-               (e.get("cards") or {}).get("kind") == "boundObjects" and (e.get("cards") or {}).get("binding") in bound
-               for e in effects)
 
 
 PAIRED_EFFECTS = frozenset({"destroyPermanent", "exilePermanent", "returnToOwnersHand", "tapPermanent"})
@@ -257,7 +248,7 @@ class TargetsBuilder(CountersBuilder):
         chooses. One variant per card of the owner's list, from `hand:{owner}:{card}` to its
         graveyard by name; the unnamed move stays for an empty hand, or one holding a card the
         net does not name (a hidden one), so the named hand never outlives the count."""
-        names = sorted(self.definitions.get(owner, {}))
+        names = sorted(name for name in self.definitions.get(owner, {}) if name not in self.returned_as.get(owner, {}))
         if not names:
             return [base]
         named = tuple((1.0, f"hand:{owner}:{card}", False) for card in names)
@@ -343,6 +334,8 @@ class TargetsBuilder(CountersBuilder):
                 base.provenance.get("targetId") == str(target.get("id")):
             return self._grant_on_target(base, keyword)
         side = base.side or str(effect["from"]).split(":")[1]
+        if keyword == "indestructible":
+            return self._grant_indestructible(base, side, effect)
         if effect.get("object", {}).get("kind") == "eachPermanent":
             return [self._grant_each(base, side, effect, keyword)]
         own = effect.get("object", {}).get("kind") == "self"
@@ -492,6 +485,40 @@ class TargetsBuilder(CountersBuilder):
                 outputs=[*moved, (ending, const(1))], generic=base.generic, max_fires=base.max_fires,
                 provenance={**base.provenance, "grant": keyword, "kind": kind, "granted": ending}))
         return out
+
+    def _grant_indestructible(self, base: Transition, side: str, effect: Mapping[str, Any]) -> list[Transition]:
+        """Indestructible until end of turn: a flag on the creature's kind (`indestEot:side:kind`,
+        `read_flags`), with no kind of its own: on the source's kinds, on each creature kind a
+        filter accepts, or one variant per kind of its controller's a target may be. A second
+        creature of the kind has it too (an over-approximation)."""
+        target = effect.get("object") or {}
+        where, but, only = target.get("where"), None, None
+        if target.get("kind") == "self":
+            only = effect.get("source")
+        elif target.get("kind") == "chosenTarget":
+            name, index = str(effect["from"]).split(":", 2)[2].rsplit(":", 1)
+            rule = (self.definitions.get(side, {}).get(name) or {}).get("rules", [])[int(index)]
+            decision = next((d for d in (rule.get("declaration") or {}).get("decisions") or []
+                             if isinstance(d, Mapping) and d.get("id") == target.get("id")), {})
+            candidates = decision.get("candidates") or {}
+            where, but = candidates.get("where"), name if candidates.get("excludeSource") else None
+        flags: list[tuple[str, str]] = []
+        for (q, kind), info in sorted(self.net.kinds.items()):
+            definition = self.definitions.get(q, {}).get(str(info.get("card") or kind))
+            if q != side or kind in UNKNOWN_KINDS or only is not None and info.get("card") != only or \
+                    info.get("card") == but or where and definition is not None and \
+                    not self.kind_accepts(definition, info, where):
+                continue
+            flags.append((kind, self.net.place(f"indestEot:{side}:{kind}", "rule", side, conserved=False)))
+        provenance = {**base.provenance, "grant": "indestructible"}
+        if target.get("kind") != "chosenTarget":
+            return [replace(base, inputs=list(base.inputs), reads=list(base.reads), guards=list(base.guards),
+                            outputs=[*base.outputs, *((place, const(1)) for _, place in flags)], provenance=provenance)]
+        return [replace(base, id=f"{base.id}+indestructible@{kind}", label=f"{base.label}: {kind} is indestructible",
+                        inputs=list(base.inputs), reads=list(base.reads),
+                        guards=[*base.guards, self._count_guard(side, kind, ">=", 1.0)],
+                        outputs=[*base.outputs, (place, const(1))], provenance={**provenance, "kind": kind})
+                for kind, place in flags] or [base]
 
     def _grant_again(self, base: Transition, granted: str, keyword: str) -> Transition:
         """A second keyword the same ability gives its source: it acts on the creature the first
@@ -722,6 +749,12 @@ class TargetsBuilder(CountersBuilder):
             elif damage is None:
                 self.net.unclassified["target:damageNotConstant"] += 1
                 return [base]
+        if any(TARGET_POWER in w.places() for _, w in base.outputs):
+            # "its controller gains life equal to its power": per target below, none without one
+            base = replace(base, outputs=[arc for arc in base.outputs if TARGET_POWER not in arc[1].places()])
+            power_life = True
+        else:
+            power_life = False
         out = [base]
         # whose creatures the target may be (CR 115.1: any the candidates accept); a removal
         # aimed at its controller's own creature is a variant too
@@ -730,6 +763,7 @@ class TargetsBuilder(CountersBuilder):
         controllers = _target_controllers(source, path)
         decision = _target_decision(source, path, "permanent", "object", "recipient") or {}
         another = bool((decision.get("candidates") or {}).get("excludeSource"))
+        owned = (decision.get("candidates") or {}).get("ownership") == "owned"
         # a target it must have (a creature or other permanent, chosen as it is cast, in no mode of
         # its own), and an effect on it that always happens: no move without one, its damage on its
         # own controller's creatures too
@@ -794,6 +828,8 @@ class TargetsBuilder(CountersBuilder):
             returned: str | None = None
             if q not in sides or kind in UNKNOWN_KINDS or another and q == side and info.get("card") == base.card:
                 continue
+            if owned and kind.startswith("stolen:"):
+                continue  # "target creature you own": not one its owner lost control of to me
             definition = self.definitions.get(q, {}).get(str(info.get("card")))
             if accepted and not self.kind_accepts(definition, info, accepted):
                 continue
@@ -925,6 +961,11 @@ class TargetsBuilder(CountersBuilder):
                 back = self._returned_from_exile(source, path, effect, q, kind, info)
                 if back is not None:
                     outputs, returned = back
+                elif effect == "exilePermanent" and not info.get("token"):
+                    owner_of = _other(q) if kind.startswith("stolen:") else q
+                    outputs += self._owed_from_exile(source, path, side, str(base.card), owner_of,
+                                                     str(info.get("card") or kind))
+                    outputs += self._castable_again(source, path, owner_of, str(info.get("card") or kind))
                 if not info.get("token"):
                     outputs += self._exile_link(base, edge, effect, q, str(info.get("card") or kind))
             arcs = [arc for arc in base.outputs if face is None or arc is not face]
@@ -971,7 +1012,11 @@ class TargetsBuilder(CountersBuilder):
             out = [base, *(t for t in out[1:] if (self._target_place(base, t) or ("", "", ""))[0] in combat)]
         self._follow_target(out[1:], decision, effect, sides, side)
         out += self._target_pairs(base, decision, effect, side, singles, face)
-        if resource in {"permanents", "artifacts"} and effect in {"destroyPermanent", "exilePermanent", "returnToOwnersHand"}:
+        for t in out[1:] if power_life else ():
+            aimed = self._target_place(base, t)
+            if aimed is not None and (aimed[1], aimed[2]) in self.net.kinds:
+                t.outputs.append((f"lifeGained:{aimed[1]}", power_of(aimed[1], aimed[2], self.net.kinds[(aimed[1], aimed[2])])))
+        if resource in {"permanents", "artifacts", "lands"} and effect in {"destroyPermanent", "exilePermanent", "returnToOwnersHand"}:
             out += self._noncreature_targets(base, edge, effect, sides, side, another)
         out = [base, *self._departed_variants(base, ability, decision, out[1:])]
         out = [base, *(v for t in out[1:] for v in self._until_source_there(base, t))]
@@ -1125,20 +1170,54 @@ class TargetsBuilder(CountersBuilder):
         the exiled object): it comes back under its owner's control as a new object (CR 400.7),
         untapped and just arrived, as its card's own kind (what modified it is gone), and its
         enter triggers fire (`picked_enters`, through the `picks` it is given). A token does not
-        come back (CR 111.7)."""
+        come back (CR 111.7). The +1/+1 counters it returns with go on its card's kind (its lasting
+        bonus, shared by the creatures of the kind, as any counter: `_counters_on_kinds`)."""
         from .graph import other
 
-        if effect != "exilePermanent" or info.get("token") or \
-                not _exile_returns(_node_at(source.get("rules"), path.split(".", 1)[0])):
+        found = _flicker(source, path) if effect == "exilePermanent" and not info.get("token") else None
+        if found is None or found.step is not None:
             return None
         card = str(info.get("card") or kind)
         owner = other(q) if kind.startswith("stolen:") else q
         if (owner, card) not in self.net.kinds:
             return None
         types = {"Creature", *_permanent_types(self.definitions.get(owner, {}).get(card) or {})}
+        counters = [] if not found.counters else [
+            (f"boost:{owner}:{card}", carried_const(found.counters)),
+            (f"tough:{owner}:{card}", carried_const(found.counters)),
+            (self.net.place(f"ctr:{owner}:{card}", "rule", owner), const(found.counters))]
         return [(self.net.place(f"new:{owner}:{card}", "zone", owner), const(1)),
-                (f"creatures:{owner}", const(1)), (f"perms:{owner}", const(1)),
+                (f"creatures:{owner}", const(1)), (f"perms:{owner}", const(1)), *counters,
                 *self.enters_signal(owner, types, card)], card
+
+    def _owed_from_exile(self, source: Mapping[str, Any], path: str, side: str, by: str, owner: str,
+                         card: str) -> list[tuple[str, Expr]]:
+        """A permanent card exiled until a later step returns it ("return it at the beginning of
+        the next end step", `_flicker` with a step): a token owed, `back:<step>:<owner>:<card>`,
+        that `delayed_flickers` turns into the card entering once that step comes. A return under
+        another control than its owner's is owed only for a card of that player's own; with a
+        reward for the source, the place names the source too."""
+        found = _flicker(source, path)
+        definition = self.definitions.get(owner, {}).get(card)
+        if found is None or found.step is None or definition is None or not found.owner and owner != side or \
+                "Aura" in str(definition.get("typeLine") or ""):
+            return []
+        step = ENGINE_STEPS.get(found.step, found.step)
+        rewarded = bool(found.source_counters) and owner == side
+        place = f"back:{step}:{owner}:{card}" + (f"#{by}" if rewarded else "")
+        self.delayed_flickers[place] = (owner, card, step, by if rewarded else None,
+                                        found.source_counters if rewarded else 0.0)
+        return [(self.net.place(place, "rule", owner), const(1))]
+
+    def _castable_again(self, source: Mapping[str, Any], path: str, owner: str, card: str) -> list[tuple[str, Expr]]:
+        """An exiled permanent card its owner may cast for a given cost while it stays exiled
+        (`_castable_from_exile`): a token `recast:<owner>:<card>` (`recast_casts` casts it)."""
+        cost = _castable_from_exile(source, path)
+        if cost is None or card not in self.definitions.get(owner, {}) or card in self.pieces[owner]:
+            return []
+        place = self.net.place(f"recast:{owner}:{card}", "card", owner)
+        self.recasts[place] = (owner, card, cost)
+        return [(place, const(1))]
 
     def _follow_target(self, variants: list[Transition], decision: Mapping[str, Any], effect: str,
                        sides: set[str], side: str) -> None:
@@ -1173,11 +1252,18 @@ class TargetsBuilder(CountersBuilder):
                              side: str, another: bool) -> list[Transition]:
         """A permanent that is no creature (a land, an artifact, an enchantment) as the target of
         a destroy, exile or bounce: one variant per card the filter accepts and place it may be in
-        (ready or tapped), off its counts, to its owner's graveyard, exile or hand."""
+        (ready or tapped), off its counts, to its owner's graveyard, exile or hand. One the same
+        effect returns from exile (`_flicker`) enters again: untapped (a land may be tapped for
+        mana once more), its enter triggers fired (`picked_enters`); one a later step returns is
+        owed (`_owed_from_exile`). An Aura is not returned (it would be attached as it enters)."""
+        source = self.definitions.get(side, {}).get(str(base.card)) or {}
+        path = str((edge.get("provenance") or {}).get("path", ""))
+        found = _flicker(source, path) if effect == "exilePermanent" else None
         out: list[Transition] = []
         for q in sorted(sides):
             for name, definition in sorted(self.definitions.get(q, {}).items()):
-                if _is_type(definition, "Creature") or name in self.pieces.get(q, set()) or \
+                card = self.returned_as.get(q, {}).get(name, name)
+                if _is_type(definition, "Creature") or name in self.pieces.get(q, set()) and card == name or \
                         not any(_is_type(definition, t) for t in ("Land", "Artifact", "Enchantment", "Planeswalker")):
                     continue
                 if another and q == side and name == base.card or \
@@ -1186,8 +1272,16 @@ class TargetsBuilder(CountersBuilder):
                 counts = [(f"{place}:{q}", const(1)) for card_type, place in (("Land", "lands"), ("Artifact", "artifacts"))
                           if _is_type(definition, card_type)]
                 zone = {"exilePermanent": "exile", "returnToOwnersHand": "hand"}.get(effect, "gy")
-                gone = [(f"{zone}:{q}", const(1)), *([] if zone == "exile" else [(f"{zone}:{q}:{name}", const(1))]),
-                        *self._exile_link(base, edge, effect, q, name)]
+                gone: list[tuple[str, Expr]] = [
+                    (f"{zone}:{q}", const(1)), *([] if zone == "exile" else [(f"{zone}:{q}:{card}", const(1))]),
+                        *self._exile_link(base, edge, effect, q, card),
+                        *(self._owed_from_exile(source, path, side, str(base.card), q, card) if found is not None else [])]
+                again = found is not None and found.step is None and "Aura" not in str(definition.get("typeLine") or "")
+                if again:
+                    # it never stops being counted: what its statics add while it is there stays too
+                    presence = self.net.cards.get(f"{q}:{name}", {}).get("presence", [])
+                    gone = [arc for arc in self.enter_arcs(q, card, self.definitions[q][card])
+                            if arc not in presence and not arc[0].startswith(("loyalty", "loose:"))]
                 for where in ("bf", "tapped"):
                     if f"{where}:{q}:{name}" not in self.net.places:
                         continue
@@ -1197,7 +1291,8 @@ class TargetsBuilder(CountersBuilder):
                         inputs=[*base.inputs, (f"{where}:{q}:{name}", const(1)), (f"perms:{q}", const(1)), *counts],
                         reads=list(base.reads), guards=list(base.guards), generic=base.generic,
                         max_fires=base.max_fires, outputs=[*base.outputs, *gone],
-                        provenance={**base.provenance, "target": name, "effect": effect}))
+                        provenance={**base.provenance, "target": name, "effect": effect,
+                                    **({"picks": card} if again else {})}))
         return out
 
     def _expand_picked(self, base: Transition, picks: list[tuple[Mapping[str, Any], str, str]]) -> list[Transition]:
@@ -1383,6 +1478,20 @@ class TargetsBuilder(CountersBuilder):
             return
         for effect in rule.get("effects") or []:
             count = (effect.get("count") or {}) if isinstance(effect, Mapping) else {}
+            if isinstance(effect, Mapping) and effect.get("kind") == "putCounters" and \
+                    (effect.get("permanent") or {}).get("kind") == "self" and \
+                    effect.get("counter") == "+1/+1" and count.get("kind") == "countEventsThisTurn":
+                # as many +1/+1 counters as something counts as it resolves
+                self._scope = (side, name)
+                try:
+                    counted_now = self.quantity(count, side)
+                finally:
+                    self._scope = None
+                t.outputs = [arc for arc in t.outputs if arc[0] != f"counters:{side}"]
+                t.provenance = {**t.provenance, "selfPump": f"{side}:{name}"}
+                t.outputs += [(f"boost:{side}:{name}", counted_now), (f"tough:{side}:{name}", counted_now),
+                              (self.net.place(f"ctr:{side}:{name}", "rule", side), counted_now)]
+                continue
             if isinstance(effect, Mapping) and effect.get("kind") == "putCounters" and \
                     (effect.get("permanent") or {}).get("kind") == "self" and \
                     effect.get("counter") in {"+1/+1", "-1/-1"} and count.get("kind") == "integer":

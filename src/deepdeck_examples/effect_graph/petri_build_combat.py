@@ -420,7 +420,7 @@ class CombatBuilder(AbilitiesBuilder):
                     self.net.place(carried_to, self.net.places[marked].kind if marked in self.net.places else "rule",
                                    to_q)
                     t.outputs.append((carried_to, share))
-                for counter in ("ctr", "mctr"):
+                for counter in ("ctr", "mctr", "indestEot"):
                     place, to_place = f"{counter}:{q}:{kind}", f"{counter}:{to_q}:{to_kind}"
                     if place in self.net.places and place not in touched and to_place not in touched:
                         self.net.place(to_place, "rule", to_q)
