@@ -96,7 +96,8 @@ def _named_search(definition: Mapping[str, Any]) -> tuple[int, frozenset[str], b
         effects = [e for e in rule.get("effects") or [] if isinstance(e, Mapping)]
         named = {str(e.get("id")) for e in effects if e.get("kind") == "chooseCardName"}
         for choose in effects:
-            sets = (choose.get("from") or {}).get("sets") or []
+            source = choose.get("from")  # a list for "hexproof from blue and black"
+            sets = source.get("sets") or [] if isinstance(source, Mapping) else []
             if choose.get("kind") != "chooseCards" or not sets or _number(choose.get("minimum", 0)) != 0:
                 continue
             zones = [part.get("zone") or {} for part in sets if isinstance(part, Mapping)]

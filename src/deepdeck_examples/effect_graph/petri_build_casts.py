@@ -467,7 +467,7 @@ class CastsBuilder(AttachmentsBuilder):
         for index, rule in enumerate(rules):
             if rule.get("kind") == "spellAbility":
                 ins, outs, more = self.effect_arcs(side, name, index)
-                outs = [*outs, *self.land_untaps(side, rule)]
+                outs = [*outs, *self.land_untaps(side, rule), *self.spell_mana_arcs(side, card or name, rule)]
                 acts = acts or bool(ins or outs)
                 t.inputs += ins
                 if storm:
