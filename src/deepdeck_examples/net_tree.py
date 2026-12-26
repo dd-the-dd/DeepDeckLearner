@@ -53,6 +53,8 @@ CANDIDATES = 8
 TURNS = 4
 LEAST = 3
 """The playouts per move below which they are not trusted."""
+COST_FADES = 0.8
+"""What the measured cost of a playout keeps each time it rules the playouts out."""
 PRIOR = 2
 """The playouts the two-turn value counts for in a move's average."""
 FIRST_SHARE, FIRST_SECONDS = 0.3, 3.0
@@ -579,6 +581,8 @@ class TurnTreeAgent(NetValueAgent):
             return again(self._left(), prefer) if choice.cut else choice
         if self._left() < LEAST * len(kept) * self._cost:
             self.value_counters["tree.short"] += 1
+            # (only a playout measures its cost: one slow position must not rule them out for good)
+            self._cost *= COST_FADES
             return again(self._left(), prefer)  # (too few playouts to say anything: v3.2 has the time)
         tree = self._tree(seat, decision)
         root = dict(marking)

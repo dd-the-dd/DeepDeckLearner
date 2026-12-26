@@ -200,3 +200,24 @@ def test_a_draft_deck_of_forty_cards_is_guessed() -> None:
     agent.face({}, [draft])
     agent._learn(shown("Swamp", "Card 1"), "me")
     assert [d.id for _, d in agent.guess] == ["draft"]
+
+
+def test_one_slow_playout_does_not_rule_them_out_for_the_series(monkeypatch: pytest.MonkeyPatch) -> None:
+    agent = TurnTreeAgent(Quiet(), seconds=2.0)
+    lines = [SimpleNamespace(steps=(name,), value=0.1, weighed=True) for name in ("land", "creature")]
+    choice: Any = SimpleNamespace(lines=lines, best=lines[0], cut=False)
+    seat: Any = SimpleNamespace(net=None)
+    monkeypatch.setattr("deepdeck_examples.net_tree.Choice", SimpleNamespace(rank=lambda line: line.value))
+    monkeypatch.setattr(agent, "_acts", lambda net, line: True)
+    monkeypatch.setattr(agent.planner, "_action_for", lambda decision, net, steps: [SimpleNamespace(id=steps[0], label=None)])
+    monkeypatch.setattr(agent, "_left", lambda: 1.3)
+    tried: list[int] = []
+    monkeypatch.setattr(agent, "_tree", lambda seat, decision: None)
+    monkeypatch.setattr(agent, "_explore", lambda *args: tried.append(1))
+    agent._cost = 0.5  # (what one slow position measured)
+    for _ in range(4):
+        agent._followed(choice, Any, seat, {}, None, lambda left, prefer: choice)
+    assert agent.value_counters["tree.short"] == 4
+    assert not tried
+    agent._followed(choice, Any, seat, {}, None, lambda left, prefer: choice)
+    assert len(tried) == 1
