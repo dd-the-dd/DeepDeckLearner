@@ -209,13 +209,18 @@ class FlagsBuilder(StackBuilder):
         for t in self.net.transitions.values() if reached else ():
             if t.kind in {"clear", "pass"}:
                 continue
+            if not any(p in reached for p, _ in t.outputs):
+                continue
             entering = {q for p, _ in t.outputs for q in self.net.players if p == f"perms:{q}"}
             outputs: list[tuple[str, Expr]] = []
             for p, w in t.outputs:
                 places = reached.get(p)
+                if not places:
+                    outputs.append((p, w))
+                    continue
                 q, _, name = p.partition(":")[2].partition(":")
                 here = any(a.split(":", 2)[1:] == [q, name] and a.split(":", 1)[0] in IDLE_ZONES for a, _ in t.inputs)
-                if not places or q not in entering or here and not t.provenance.get("picks"):
+                if q not in entering or here and not t.provenance.get("picks"):
                     outputs.append((p, w))
                     continue
                 untapped: Expr = w
