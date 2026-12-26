@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from collections import Counter
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -978,3 +979,106 @@ def test_a_random_deck_skips_decks_with_warnings_unless_the_field_includes_them(
 
     assert {drawn(seed) for seed in range(8)} == {"deck-a2"}
     assert {drawn(seed, include=True) for seed in range(16)} == {"deck-a1", "deck-a2"}
+
+
+def _series(tmp_path: Path, wins: int = 3) -> tuple[CompetitionService, SeriesManager, dict[str, Any]]:
+    (tmp_path / ".deepdeck").mkdir(exist_ok=True)
+    manager = SeriesManager()
+    store = CompetitionService(tmp_path, manager)
+    c = event("single", 2, playoff_wins=wins)
+    store._save(c)
+    store.tick(c)
+    return store, manager, c
+
+
+class SeriesManager(FakeManager):
+    def __init__(self) -> None:
+        super().__init__()
+        self.last: list[bool] = []
+
+    def create(self, payload: dict[str, Any]) -> dict[str, Any]:
+        job = super().create(payload)
+        job["details"] = {"series": payload["series"], "recentGames": []}
+        return job
+
+    def set_last_game(self, _key: str, last: bool) -> None:
+        self.last.append(last)
+
+    def play(self, key: str, *seats: int | None) -> None:
+        details = self.jobs[key]["details"]
+        for seat in seats:
+            number = len(details["recentGames"]) + 1
+            game = {"completed": number, "winner": f"batch-seat-{seat}" if seat else None, "replayId": f"{key}-{number}"}
+            details["recentGames"].append(game)
+            details.update(game)
+
+
+def test_one_worker_plays_a_whole_series(tmp_path: Path) -> None:
+    store, manager, c = _series(tmp_path)
+    request, match = manager.requests[0], c["matches"][0]
+    assert request["games"] == 5
+    assert request["series"] == {
+        "winsNeeded": 3, "wins": {"batch-seat-1": 0, "batch-seat-2": 0}, "alternate": True,
+    }
+    manager.play("1", 1, 2)
+    store.tick(c)
+    store.tick(c)  # (a game is recorded once)
+    assert match["status"] == "playing" and match["seriesWins"] == [1, 1]
+    assert [g["replayId"] for g in match["seriesGames"]] == ["1-1", "1-2"]
+    manager.play("1", 1, 1)
+    store.tick(c)
+    assert c["status"] == "completed" and c["champion"] == match["players"][0]
+    assert len(manager.requests) == 1 and c["activeJobs"] == [] and c["error"] is None
+
+
+def test_a_paused_series_goes_on_where_it_stopped(tmp_path: Path) -> None:
+    store, manager, c = _series(tmp_path)
+    c["status"] = "pausing"
+    store.tick(c)
+    assert manager.last[-1] is True
+    manager.play("1", 2)
+    manager.jobs["1"]["status"] = "completed"
+    store.tick(c)
+    assert c["status"] == "paused" and c["matches"][0]["status"] == "ready" and c["error"] is None
+    c["status"] = "running"
+    store.tick(c)
+    assert manager.requests[1]["games"] == 4
+    assert manager.requests[1]["series"]["wins"] == {"batch-seat-1": 0, "batch-seat-2": 1}
+    assert manager.requests[1]["starting_seat"] != manager.requests[0]["starting_seat"]
+    assert manager.requests[1]["seed"] == manager.requests[0]["seed"] + 1
+    manager.play("2", 2)
+    store.tick(c)
+    assert manager.last[-1] is False and c["matches"][0]["seriesWins"] == [0, 2]
+
+
+def test_a_series_worker_that_fails_keeps_the_games_played(tmp_path: Path) -> None:
+    store, manager, c = _series(tmp_path)
+    manager.play("1", 1)
+    manager.jobs["1"].update(status="failed", logs=["Engine failed"])
+    store.tick(c)
+    match = c["matches"][0]
+    assert c["status"] == "paused" and c["error"] == "Engine failed"
+    assert match["status"] == "error" and match["seriesWins"] == [1, 0]
+
+
+def test_a_drawn_series_game_stops_the_series_once(tmp_path: Path) -> None:
+    store, manager, c = _series(tmp_path)
+    manager.play("1", None)
+    store.tick(c)
+    match = c["matches"][0]
+    assert c["status"] == "paused" and match["status"] == "error" and "draw" in c["error"]
+    assert manager.jobs["1"]["status"] == "stopped" and c["activeJobs"] == []
+
+
+def test_each_game_of_a_series_has_the_whole_time(tmp_path: Path) -> None:
+    store, manager, c = _series(tmp_path)
+    now = datetime.now(timezone.utc)
+    limit = c["playSettings"]["matchTimeoutSeconds"]
+    job = manager.jobs["1"]
+    job["started_at"] = (now - timedelta(seconds=5 * limit)).isoformat()
+    job["details"]["gameStartedAt"] = now.isoformat()
+    store.tick(c)
+    assert c["matches"][0]["status"] == "playing"
+    job["details"]["gameStartedAt"] = (now - timedelta(seconds=limit + 61)).isoformat()
+    store.tick(c)
+    assert c["matches"][0]["status"] == "error" and job["status"] == "stopped"

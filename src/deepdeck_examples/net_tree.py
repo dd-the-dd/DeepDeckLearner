@@ -99,6 +99,8 @@ class DeckList:
     load: Callable[[], Sequence[Mapping[str, Any]]]
     cards: list[Mapping[str, Any]] | None = None
     asked: bool = False
+    partial: bool = False
+    """Only the cards seen in the earlier games of a match, not a whole list."""
 
     def ready(self, wait: bool = False) -> bool:
         """Whether the cards are here; asks for them, beside the decisions unless `wait`."""
@@ -127,9 +129,9 @@ def deck_list(deck_id: str, cards: Iterable[Mapping[str, Any]], *, counted: bool
     return DeckList(deck_id, copies, (lambda: load(single)) if load is not None else (lambda: single))
 
 
-def cards_seen(raw: Mapping[str, Any], player_id: str) -> Counter[str]:
-    """The opponent's cards an observation shows (front names), those on the stack among them."""
-    seen: Counter[str] = Counter()
+def definitions_seen(raw: Mapping[str, Any], player_id: str) -> list[Mapping[str, Any]]:
+    """The opponent's cards an observation shows, those on the stack among them."""
+    seen: list[Mapping[str, Any]] = []
     zones = [c for p in raw.get("players") or [] for z in ("battlefield", "graveyard", "exile", "hand")
              for c in (p.get(z) or [] if isinstance(p.get(z), list) else [])]
     zones += [o["card"] for o in raw.get("stack") or [] if isinstance(o.get("card"), Mapping) and not o.get("abilityKind")]
@@ -138,8 +140,13 @@ def cards_seen(raw: Mapping[str, Any], player_id: str) -> Counter[str]:
         name = str(definition.get("name") or "")
         if str(card.get("owner")) != player_id and name and name != "Hidden card" and \
                 not definition.get("isToken") and not card.get("isToken"):
-            seen[_front(name)] += 1
+            seen.append(definition)
     return seen
+
+
+def cards_seen(raw: Mapping[str, Any], player_id: str) -> Counter[str]:
+    """How many of each the opponent's cards an observation shows are (front names)."""
+    return Counter(_front(str(c["name"])) for c in definitions_seen(raw, player_id))
 
 
 def likely(seen: Counter[str], decks: Sequence[DeckList]) -> list[tuple[float, DeckList]]:
@@ -218,7 +225,9 @@ class _TreePlanner(AdversarialPlannerAgent):
         if holdings is None or not self.assumed:
             return holdings
         seen = cards_seen(decision.game.raw, decision.player_id)
-        lists = [d.copies for d in self.assumed]
+        lists = [d.copies for d in self.assumed if not d.partial]
+        if not lists:
+            return holdings  # (how many copies the deck has of the cards seen earlier is not known)
         copies = {name: float(max(0, round(sum(c.get(name, 0) for c in lists) / len(lists)) - seen[_front(name)]))
                   for name in holdings.copies}
         return replace(holdings, copies=copies)
@@ -237,6 +246,10 @@ class TurnTreeAgent(NetValueAgent):
         """Each seat's list, by player id."""
         self.library: list[DeckList] = []
         self.guess: list[tuple[float, DeckList]] = []
+        self._game: dict[str, tuple[int, Mapping[str, Any]]] = {}
+        """The opponent's cards seen in this game: by front name, the most copies at once and the card."""
+        self._earlier: dict[str, tuple[int, Mapping[str, Any]]] = {}
+        """The same for the earlier games against this opponent ("discover")."""
         self.tree: dict[str, Any] | None = None
         """What the last decision's playouts said."""
         self._cost = 0.15
@@ -251,14 +264,34 @@ class TurnTreeAgent(NetValueAgent):
         self._bottom: list[str] = []
         """The cards to put on the bottom of the hand just kept."""
 
-    def face(self, decks: Mapping[str, Sequence[Mapping[str, Any]]], library: Sequence[DeckList]) -> None:
+    def face(self, decks: Mapping[str, Sequence[Mapping[str, Any]]], library: Sequence[DeckList],
+             again: bool = False) -> None:
         """The lists at the table, before a game, and the decks to guess from. In "discover" the list at the
-        table is never read."""
+        table is never read; what the last game showed is kept when it was against the same deck (`again`:
+        the next game of a series)."""
         self._ids = {p: {str(c.get("id")) for c in cards} for p, cards in decks.items()}
         self.decks = {p: deck_list(p, cards, counted=False) for p, cards in decks.items()} if self.knows == "known" else {}
         self.library = list(library) if self.knows == "discover" else []
+        if again:
+            self._game_over()
+            return
+        self._game, self._earlier = {}, {}
         self.guess = []
         self._assume([])
+
+    def _game_over(self) -> None:
+        """The cards this game showed are known in the next ones."""
+        for name, (n, card) in self._game.items():
+            self._earlier[name] = (max(n, self._earlier.get(name, (0, card))[0]), card)
+        self._game = {}
+
+    def _seen_earlier(self) -> list[DeckList]:
+        """The cards of the earlier games, for a deck that looks like none of the library's."""
+        if not self._earlier:
+            return []
+        cards = [card for _, card in self._earlier.values()]
+        copies = Counter({str(card["name"]): n for n, card in self._earlier.values()})
+        return [DeckList("seen:" + "|".join(sorted(self._earlier)), copies, lambda: cards, cards, True, True)]
 
     def _assume(self, decks: list[DeckList]) -> None:
         planner = self.planner
@@ -274,9 +307,13 @@ class TurnTreeAgent(NetValueAgent):
                 self.guess = [(1.0, other)]
                 self._assume([other])
             return
+        shown = {_front(str(c["name"])): c for c in definitions_seen(raw, player_id)}
         seen = cards_seen(raw, player_id)
+        for name, n in seen.items():
+            self._game[name] = (max(n, self._game.get(name, (0, None))[0]), shown[name])
         if not seen and self.guess:
             return  # (the next game of a match: it faces the deck it saw in the last one)
+        seen |= Counter({name: n for name, (n, _) in self._earlier.items()})
         found = likely(seen, self.library) if seen else []
         best = found[:GUESSES]
         if not best or sum(w for w, d in found if _same(d, best[0][1])) < SURE:
@@ -285,7 +322,7 @@ class TurnTreeAgent(NetValueAgent):
         if all([d.ready() for _, d in best]):  # (every one asked for)
             total = sum(w for w, _ in best)
             self.guess = [(w / total, d) for w, d in best]
-            self._assume([d for _, d in best])
+            self._assume([d for _, d in best] or self._seen_earlier())
 
     async def analyze_starting_situation(self, observation: dict[str, object],
                                          known_deck: list[dict[str, object]]) -> None:
@@ -413,6 +450,7 @@ class TurnTreeAgent(NetValueAgent):
 
     async def on_game_start(self, game: Any, known_deck: list[dict[str, object]]) -> None:
         self._trees.clear()
+        self._game_over()
         self._learn(game.raw, game.player_id)
         await super().on_game_start(game, known_deck)
 
@@ -532,9 +570,11 @@ class TurnTreeAgent(NetValueAgent):
                 own = key
             moves.setdefault(key, line)
             names.setdefault(key, name)
-        kept = list(moves)[:max(2, min(CANDIDATES, int(self._left() / self._cost / LEAST)))]
+        most = max(2, min(CANDIDATES, int(self._left() / self._cost / LEAST)))
+        kept = list(moves)[:most]
         if own is not None and own not in kept:
-            kept.append(own)
+            # (with little time, one move more would leave too few playouts for any)
+            kept = [*(kept if most == CANDIDATES else kept[:-1]), own]
         if len(kept) < 2:
             return again(self._left(), prefer) if choice.cut else choice
         if self._left() < LEAST * len(kept) * self._cost:
@@ -746,7 +786,9 @@ def _aims(action: Action, item: Mapping[str, Any]) -> bool:
 
 
 def _same(a: DeckList, b: DeckList) -> bool:
-    return sum((a.copies & b.copies).values()) >= 45
+    """Three quarters of the smaller list in common, 45 cards at most (a draft deck has 40 in all)."""
+    size = min(sum(a.copies.values()), sum(b.copies.values()))
+    return size > 0 and sum((a.copies & b.copies).values()) >= min(45, 0.75 * size)
 
 
 def _settled(got: Mapping[str, list[float]]) -> bool:

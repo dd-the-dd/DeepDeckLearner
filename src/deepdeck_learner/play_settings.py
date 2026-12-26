@@ -12,7 +12,7 @@ MAX_SEED = 2**31 - 1
 PLAYBOOK_FORMATS = frozenset(FORMATS)
 """Formats whose pilots get the "<pilot> · Playbook" variant (the deck's shared generic playbook;
 in Commander it leans toward the most threatening opponent, see `deepdeck_examples.playbook.threat`)."""
-TREE_SECONDS = ("0.4", "1", "5", "10", "20")
+TREE_SECONDS = ("0.4", "1", "2", "5", "10", "20")
 TREE_KNOWS = {"known": "known deck", "discover": "guessed deck"}
 TREE_VARIANTS = {f"v5-{knows}-{seconds}s": f"Playbook v5 {said} {seconds}s"
                  for knows, said in TREE_KNOWS.items() for seconds in TREE_SECONDS}

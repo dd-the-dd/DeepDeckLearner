@@ -7,6 +7,7 @@ import json
 import os
 import random
 import time
+from collections import Counter
 from collections.abc import Callable, Sequence
 from copy import deepcopy
 from dataclasses import replace
@@ -15,6 +16,7 @@ from pathlib import Path
 from typing import Any
 
 import httpx
+import psutil
 from deepdeck_agent import (
     Agent,
     AgentRunner,
@@ -34,6 +36,7 @@ from deepdeck_learner.decision_audit import summarize_decisions
 from deepdeck_learner.experience import ReplayStorageError, write_replay
 from deepdeck_learner.formats import engine_mode
 from deepdeck_learner.local_seats import local_player_ids
+from deepdeck_learner.memory_guard import match_memory_limit_bytes
 from deepdeck_learner.play_settings import TREE_VARIANTS, game_seed
 from deepdeck_learner.replay_summary import replay_match_summary
 from deepdeck_learner.statistics_metrics import ProfileCollector
@@ -817,8 +820,33 @@ def _starting_player(spec: dict[str, Any], game_index: int, randomizer: random.R
     if setting == "rotate":
         return (game_index - 1) % seats
     if type(setting) is int and 1 <= setting <= seats:
+        if (spec.get("series") or {}).get("alternate"):  # The seat of the first game, then the others.
+            return (int(setting) + game_index - 2) % seats
         return int(setting) - 1
     return game_index % seats  # Preserve old saved batch specifications.
+
+
+def series_over(spec: dict[str, Any], games: Sequence[dict[str, Any]]) -> bool:
+    """Whether a playoff series stops after these games: a player has the wins it takes, or a game
+    had no winner (the competition decides what a draw means)."""
+    series = spec.get("series")
+    if not series:
+        return False
+    if any(game.get("winner") is None for game in games):
+        return True
+    wins = Counter({str(player): int(n) for player, n in series["wins"].items()})
+    wins.update(str(game["winner"]) for game in games)
+    return max(wins.values(), default=0) >= int(series["winsNeeded"])
+
+
+def _memory_is_high() -> bool:
+    """Whether this process holds so much that another game could reach its limit: the series then goes on
+    in a new process."""
+    limit = match_memory_limit_bytes()
+    return bool(limit) and int(psutil.Process().memory_info().rss) > limit * SERIES_MEMORY_SHARE
+
+
+SERIES_MEMORY_SHARE = 0.6
 
 
 def _write_json(path: Path, value: dict[str, Any]) -> None:
@@ -1177,6 +1205,7 @@ async def _one_game(
         + json.dumps(
             {
                 "sessionId": session_id,
+                "gameStartedAt": datetime.now(timezone.utc).isoformat(),
                 "engineUrl": str(client.base_url).rstrip("/"),
                 "deckVersionIds": [deck["id"] for deck in decks],
                 "deckNames": [deck["name"] for deck in decks],
@@ -1437,11 +1466,15 @@ async def run(arguments: argparse.Namespace) -> None:
         completed: list[dict[str, Any]] = []
         interrupted_game: dict[str, Any] | None = None
         stop_path = arguments.spec.parent / "stop.request"
+        # A paused competition: the game being played is the last one of this process.
+        last_game_path = arguments.spec.parent / "last-game.request"
         async with httpx.AsyncClient(
             base_url=arguments.engine_url.rstrip("/"), timeout=45
         ) as client:
             for game_index in range(1, int(spec["games"]) + 1):
                 if stop_path.is_file():
+                    break
+                if completed and spec.get("series") and (last_game_path.is_file() or _memory_is_high()):
                     break
                 if spec.get("selectionVersion") == "per-match/v1":
                     # Selection and shuffling for one match can be reproduced
@@ -1466,7 +1499,7 @@ async def run(arguments: argparse.Namespace) -> None:
                     lists = {p: deck["cards"] for p, deck in zip(ids, drawn["decks"], strict=True)}
                     for pilot, _, _ in pilots.values():
                         if callable(face := getattr(pilot, "face", None)):
-                            face(lists, library or [])
+                            face(lists, library or [], again=bool(completed and spec.get("series")))
                 result = await _one_game(
                     client, root, batch_id, game_index, match_spec, runners, randomizer, recorder,
                     **drawn,
@@ -1487,7 +1520,7 @@ async def run(arguments: argparse.Namespace) -> None:
                     ),
                     flush=True,
                 )
-                if interrupted_game:
+                if interrupted_game or series_over(spec, completed):
                     break
         summary = {
             "schemaVersion": "deepdeck-local-batch/v1",

@@ -31,10 +31,10 @@ export type PlaybookChoice = boolean | 'v2' | 'v3.1' | 'v3.2' | TreeChoice;
 /** Playbook v5, an experiment: v3.2's moves played out over four turns, with a stack and answers. It
  * knows the opponent's list (never its hand) or discovers it from the cards seen, and thinks for so
  * many seconds at most per decision that is new. */
-export const TREE_SECONDS = ['0.4', '1', '5', '10', '20'] as const;
+export const TREE_SECONDS = ['0.4', '1', '2', '5', '10', '20'] as const;
 export type TreeSeconds = typeof TREE_SECONDS[number];
 export type TreeChoice = `v5-${'known' | 'discover'}-${TreeSeconds}s`;
-const TREE = /^v5-(known|discover)-(0\.4|1|5|10|20)s$/;
+const TREE = /^v5-(known|discover)-(0\.4|1|2|5|10|20)s$/;
 export const isTree = (playbook?: PlaybookChoice): playbook is TreeChoice => typeof playbook === 'string' && TREE.test(playbook);
 export const treeSeconds = (playbook: TreeChoice) => TREE.exec(playbook)![2] as TreeSeconds;
 export const withTreeSeconds = (playbook: TreeChoice, seconds: TreeSeconds): TreeChoice => `v5-${TREE.exec(playbook)![1] as 'known' | 'discover'}-${seconds}s`;

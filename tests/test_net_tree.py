@@ -153,3 +153,50 @@ def test_a_net_stops_growing_at_its_most() -> None:
     with pytest.raises(NetTooLarge):
         net.add(Transition("c", "cast"))
     assert len(net.transitions) == 2
+
+
+def test_a_series_remembers_the_cards_of_the_earlier_games() -> None:
+    red = deck_list("red", [{"name": "Mountain", "quantity": 20}, {"name": "Lightning Bolt", "quantity": 4}], counted=True)
+    blue = deck_list("blue", [{"name": "Island", "quantity": 20}, {"name": "Lightning Bolt", "quantity": 4}], counted=True)
+    for deck in (red, blue):
+        deck.cards = [{"name": n} for n in deck.copies]
+    agent = TurnTreeAgent(Quiet(), knows="discover")
+    agent.face({}, [blue, red])
+    agent._learn(shown("Mountain", "Mountain"), "me")
+    agent.face({}, [blue, red], again=True)
+    assert [d.id for _, d in agent.guess] == ["red"]  # (known before the first card of the next game)
+    agent._learn(shown("Lightning Bolt"), "me")  # (both decks have it)
+    assert [d.id for _, d in agent.guess] == ["red"]
+    agent.face({}, [blue, red])  # (another opponent)
+    assert agent.guess == [] and agent.planner.assumed == [] and agent._earlier == {}
+
+
+def test_a_deck_the_library_does_not_have_is_known_by_the_cards_it_showed() -> None:
+    agent = TurnTreeAgent(Quiet(), knows="discover")
+    agent.face({}, [])
+    agent._learn(shown("Swamp", "Reanimate"), "me")
+    assert agent.planner.assumed == []  # (this game's cards are in the net already)
+    agent.face({}, [], again=True)
+    agent._learn(shown(), "me")
+    deck, = agent.planner.assumed
+    assert deck.partial and deck.copies == Counter({"Swamp": 1, "Reanimate": 1})
+    assert agent.guess == []  # (its other cards are not known: no hand is dealt from these alone)
+
+
+def test_a_known_list_is_the_same_deck_in_the_next_game() -> None:
+    agent = TurnTreeAgent(Quiet(), knows="known")
+    table = {"me": cards("Ponder"), "you": cards("Mountain")}
+    agent.face(table, [])
+    agent._learn(shown(), "me")
+    agent.face(table, [], again=True)
+    agent._learn(shown(), "me")
+    assert [d.copies for d in agent.planner.assumed] == [Counter({"Mountain": 1})]
+
+
+def test_a_draft_deck_of_forty_cards_is_guessed() -> None:
+    draft = deck_list("draft", [{"name": "Swamp", "quantity": 17}, *({"name": f"Card {i}"} for i in range(23))], counted=True)
+    draft.cards = [{"name": n} for n in draft.copies]
+    agent = TurnTreeAgent(Quiet(), knows="discover")
+    agent.face({}, [draft])
+    agent._learn(shown("Swamp", "Card 1"), "me")
+    assert [d.id for _, d in agent.guess] == ["draft"]
