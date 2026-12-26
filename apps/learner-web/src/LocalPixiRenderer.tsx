@@ -87,6 +87,11 @@ type PixiRuntime = {
   projectGameSessionView: (view: EngineView, options: Record<string, unknown>) => Projection;
   /** A Scryfall image URL routed through the host's image cache (PixiImageUrl.mjs). */
   pixiImageUrl: (url: string) => string;
+  // The opening hand's commands, shared with the playtest (PixiMulligan.mjs).
+  pixiMulliganDecisionActions: (
+    decision: unknown,
+    options: { events: unknown[]; freeMulligans: number },
+  ) => Array<{ id: string; label: string; primary?: boolean; disabled?: boolean }>;
   // Pass turn loop shared with the site (PixiQuickPlay.mjs).
   passTurnStep: (projection: Projection, run: QuickPlayRun | null) => QuickPlayStep;
   rememberStack: (run: QuickPlayRun, projection: Projection) => QuickPlayRun;
