@@ -5,7 +5,8 @@ import LocalPixiTable, { latestEngineView, matchFinished } from "./LocalPixiTabl
 import { jobResultRecorded, type Job } from "./api";
 
 vi.mock("./LocalPixiRenderer", () => ({
-  default: ({ matchup, onAction, onExit, view: currentView, controlledPlayerId, onHideHand }: {
+  default: ({ matchup, onAction, onExit, view: currentView, controlledPlayerId, onHideHand, live }: {
+    live?: unknown;
     matchup: string;
     onAction: (actionId: string) => void;
     onExit: () => void;
@@ -14,6 +15,7 @@ vi.mock("./LocalPixiRenderer", () => ({
     onHideHand?: () => void;
   }) => <div data-testid="pixi-renderer">
     <span>{matchup}</span>
+    <span data-testid="live">{JSON.stringify(live ?? null)}</span>
     <button type="button" onClick={onExit}>Back to lab</button>
     <pre data-testid="seat-view">{JSON.stringify(currentView.state)}</pre>
     <span data-testid="controlled-seat">{controlledPlayerId}</span>
@@ -187,6 +189,24 @@ describe("local behavior test", () => {
       });
     });
   });
+});
+
+test('after a click, the table repeats the choice and passes on who the Engine waits for, never a guess', async () => {
+  const activity = { phase: 'awaitingDecision', playerId: 'local-agent', startedAtUnixMs: 7, elapsedMs: 400 };
+  let answer: (value: Response) => void = () => {};
+  vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+    if (init?.method === 'POST') return new Promise<Response>(resolve => { answer = resolve; });
+    return response(String(input).includes('/spectator') ? { frames: [], activity } : view);
+  }));
+  render(<LocalPixiTable engineUrl="http://127.0.0.1:8897" sessionId={view.sessionId} matchup="Against the computer" onClose={vi.fn()} />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Keep opening hand' }));
+  await waitFor(() => expect(JSON.parse(screen.getByTestId('live').textContent ?? '')).toMatchObject({ activity }));
+  expect(screen.getByRole('status')).toHaveTextContent('Keep opening hand');
+  expect(screen.queryByText(/thinking/)).toBeNull();
+  // The person's turn again: nobody else is waited for.
+  answer(await response({ ...view, revision: 2 }));
+  await waitFor(() => expect(screen.getByTestId('live')).toHaveTextContent('null'));
+  expect(screen.queryByRole('status')).toBeNull();
 });
 
 test('two humans explicitly hand over, remount the viewer, and never render the other private hand',async()=>{

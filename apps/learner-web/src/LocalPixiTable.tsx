@@ -17,7 +17,7 @@ import { viewForLocalSeat } from './local-seat-privacy';
 import type { TargetPrompts } from './pixiInteraction';
 import { PositionBanner } from './PositionLoader';
 import type { PositionSummary } from './api';
-import { useLiveProgress, useWaitingSeconds } from './liveTable';
+import { useLiveProgress } from './liveTable';
 import './local-seat-privacy.css';
 
 type EngineAction = {
@@ -214,9 +214,7 @@ export default function LocalPixiTable({ flags, deckVersionIds = [], humanPlayer
   const [sent, setSent] = useState("");
   const [nudge, setNudge] = useState(0);
   const waiting = busy && !hotSeat;
-  const progress = useLiveProgress(engineEndpoint(engineUrl, sessionId), currentView, waiting);
-  const waited = useWaitingSeconds(waiting);
-  const computer = currentView?.state?.players?.filter(player => !humans.includes(player.id)) ?? [];
+  const { view: progress, live } = useLiveProgress(engineEndpoint(engineUrl, sessionId), currentView, waiting);
   const closeRequested = useRef(false);
   const deckVersionIdsKey = deckVersionIds.join("|");
 
@@ -381,9 +379,8 @@ export default function LocalPixiTable({ flags, deckVersionIds = [], humanPlayer
       {closing && currentView && !handover && <p className="local-table-closing" role="status">Saving replay & closing…</p>}
       {waiting && <p key={nudge} className={`table-waiting${nudge ? " nudged" : ""}`} role="status">
         <i aria-hidden="true" />
-        <span>{waited < 0.5 || !computer.length
-          ? sent || "Sending your choice…"
-          : `${computer.length === 1 ? computer[0].name : "The other players"} ${computer.length === 1 ? "is" : "are"} thinking… ${Math.floor(waited)} s`}</span>
+        {/* Who the game then waits for is the table's to say, from the Engine: it takes this one's place. */}
+        <span>{sent || "Sending your choice…"}</span>
       </p>}
       <main className="local-game-stage">
         {position && <PositionBanner position={position} />}
@@ -413,6 +410,7 @@ export default function LocalPixiTable({ flags, deckVersionIds = [], humanPlayer
                   onAction={(actionId, extra) => void submit(actionId, extra)}
                   onActionSequence={submitSequence}
                   actionsBusy={busy}
+                  live={live}
                   onExit={() => void leave()}
                 />
               </Suspense>

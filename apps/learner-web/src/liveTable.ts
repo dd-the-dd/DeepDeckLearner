@@ -6,6 +6,10 @@ import type { Job } from "./api";
 
 type Frame = { sequence: number; state?: EngineView["state"]; matchState?: EngineView["matchState"]; calculatedStats?: unknown };
 
+/** Who the Engine waits for, as its spectator stream last said it (`activity`, absent from an older Engine),
+ * and when its newest frame arrived. The table turns it into "… is thinking" or "Engine is computing". */
+export type LiveActivity = { activity: unknown; lastFrameAt: number };
+
 const lastEvent = (state: unknown) => {
   const events = (state as { events?: Array<{ sequence?: number }> } | null | undefined)?.events ?? [];
   return Number(events.at(-1)?.sequence ?? 0);
@@ -23,9 +27,11 @@ export function progressView(shown: EngineView, frame: Frame): EngineView | null
 
 /**
  * The Engine answers a click only once it is this player's turn to decide again: while the computer
- * thinks and plays, its spectator frames show each step. Null when there is nothing newer to show.
+ * thinks and plays, its spectator frames show each step (`view`: null when there is nothing newer to
+ * show) and who the game waits for (`live`).
  */
-export function useLiveProgress(sessionUrl: string, view: EngineView | null, waiting: boolean): EngineView | null {
+export function useLiveProgress(sessionUrl: string, view: EngineView | null, waiting: boolean): { view: EngineView | null; live: LiveActivity | null } {
+  const [live, setLive] = useState<LiveActivity | null>(null);
   const [progress, setProgress] = useState<{ base: EngineView; view: EngineView } | null>(null);
   useEffect(() => {
     if (!waiting || !view) return;
@@ -33,37 +39,28 @@ export function useLiveProgress(sessionUrl: string, view: EngineView | null, wai
     let timer = 0;
     let cursor: number | null = null;
     let shown = view;
+    let lastFrameAt = Date.now();
     const poll = async () => {
       try {
         const response = await fetch(`${sessionUrl}/spectator${cursor === null ? "" : `/${cursor}`}`);
-        const packet = response.ok ? await response.json() as { frames?: Frame[] } : null;
+        const packet = response.ok ? await response.json() as { frames?: Frame[]; activity?: unknown } : null;
         const frame = packet?.frames?.at(-1);
         if (active && frame) {
+          // The first read only repeats the last answered decision.
+          if (cursor !== null) lastFrameAt = Date.now();
           cursor = frame.sequence;
           const next = progressView(shown, frame);
           if (next) { shown = next; setProgress({ base: view, view: next }); }
         }
-      } catch { /* The action itself reports a lost connection. */ }
+        if (active) setLive(packet && { activity: packet.activity, lastFrameAt });
+      } catch { if (active) setLive(null); /* The action itself reports a lost connection. */ }
       if (active) timer = window.setTimeout(() => void poll(), 200);
     };
     void poll();
-    return () => { active = false; window.clearTimeout(timer); };
+    return () => { active = false; window.clearTimeout(timer); setLive(null); };
   }, [sessionUrl, view, waiting]);
   // The answer replaces every step shown on the way to it.
-  return waiting && progress && progress.base === view ? progress.view : null;
-}
-
-/** Seconds spent waiting, counted only while it lasts. */
-export function useWaitingSeconds(waiting: boolean): number {
-  const [elapsed, setElapsed] = useState(0);
-  useEffect(() => {
-    setElapsed(0);
-    if (!waiting) return;
-    const start = performance.now();
-    const timer = window.setInterval(() => setElapsed((performance.now() - start) / 1000), 100);
-    return () => window.clearInterval(timer);
-  }, [waiting]);
-  return elapsed;
+  return { view: waiting && progress && progress.base === view ? progress.view : null, live: waiting ? live : null };
 }
 
 /** Each player's flag, by Engine player id, from the characters the match gave them. */

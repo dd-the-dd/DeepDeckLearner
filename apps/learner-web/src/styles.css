@@ -1881,7 +1881,7 @@ input:focus {
   object-fit: cover;
 }
 
-/* A click was taken: the button gives way at once, then the table says who it waits for. */
+/* A click was taken: the button gives way at once, and the table repeats the choice sent. */
 .local-pixi-table.is-waiting, .local-pixi-table.is-waiting * { cursor: progress; }
 .local-pixi-table.is-waiting .pixi-control-primary,
 .local-pixi-table.is-waiting .pixi-decision-dock button { opacity: .5; }
@@ -1919,6 +1919,9 @@ input:focus {
   border-radius: 50%;
   animation: table-waiting-spin .8s linear infinite;
 }
+
+/* The table says who the game waits for: one notice at a time. */
+.local-pixi-table:has(.pixi-activity) .table-waiting { visibility: hidden; }
 
 .table-waiting.nudged { animation: table-waiting-nudge .25s ease-out; }
 
