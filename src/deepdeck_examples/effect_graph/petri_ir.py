@@ -297,6 +297,174 @@ OWN_COUNTERS_ELSEWHERE = frozenset({"+1/+1", "-1/-1", "loyalty", "lore", "poison
 a planeswalker's loyalty, a Saga's lore, a player's poison."""
 
 
+KEYWORD_COUNTERS = {"flying": "flying", "first strike": "firstStrike", "double strike": "doubleStrike",
+                    "deathtouch": "deathtouch", "haste": "haste", "hexproof": "hexproof", "indestructible": "indestructible",
+                    "lifelink": "lifelink", "menace": "menace", "reach": "reach", "trample": "trample",
+                    "vigilance": "vigilance"}
+"""A keyword counter's name to the keyword it gives (CR 122.1b)."""
+FLAG_KEYWORDS = frozenset({"flying", "lifelink", "deathtouch", "haste", "indestructible"})
+"""Keywords the net reads as a flag on a creature (`read_flags`), with no kind of its own."""
+
+
+RETURNED_AS = " (no creature)"
+"""The name suffix of a card that came back with other types ("it's an enchantment")."""
+
+
+def _returned_types(rule: Any) -> list[str] | None:
+    """"When this dies, if it was a creature, return it to the battlefield under its owner's
+    control. It's an enchantment. (It's not a creature.)": the types it has then, or None."""
+    if not isinstance(rule, Mapping) or rule.get("kind") != "triggeredAbility":
+        return None
+    event, condition, effects = rule.get("event") or {}, rule.get("condition"), rule.get("effects") or []
+    if event.get("kind") != "permanentDied" or (event.get("object") or {}).get("kind") != "self" or condition is not None and (
+            condition.get("kind") != "objectMatchesFilter" or (condition.get("object") or {}).get("kind") != "self" or
+            condition.get("where") != {"kind": "cardTypeContains", "value": "Creature"}):
+        return None
+    moved, types = None, None
+    for effect in effects:
+        kind = effect.get("kind") if isinstance(effect, Mapping) else None
+        if kind == "moveCards" and (effect.get("cards") or {}).get("kind") == "triggeringCard" and \
+                (effect.get("to") or {}).get("kind") == "battlefield":
+            moved = effect.get("bind")
+        elif kind == "setCardTypes" and moved and (effect.get("duration") or {}).get("kind") == "permanent":
+            types = [str(t) for t in effect.get("cardTypes") or []]
+        elif kind != "bind" or (effect.get("value") or {}).get("binding") != moved:
+            return None
+    return types if types and "Creature" not in types else None
+
+
+def _castable_from_exile(definition: Mapping[str, Any], path: str) -> str | None:
+    """The cost for which an exiled card's owner may cast it while it stays exiled, when the
+    `exilePermanent` at `path` is followed by that permission ("its owner may cast it for {2}")."""
+    exile = _node_at(definition.get("rules"), path)
+    siblings = _node_at(definition.get("rules"), path.rsplit("[", 1)[0]) if "[" in path else None
+    if not isinstance(exile, Mapping) or exile.get("kind") != "exilePermanent" or not exile.get("bind") or \
+            not isinstance(siblings, list):
+        return None
+    for node in siblings:
+        action = (node.get("action") or {}) if isinstance(node, Mapping) and node.get("kind") == "grantPermission" else {}
+        if action.get("kind") == "cast" and (action.get("card") or {}).get("binding") == exile["bind"] and \
+                action.get("alternativeManaCost") and (node.get("player") or {}).get("kind") == "ownerOf" and \
+                (node.get("duration") or {}).get("kind") == "whileInExile":
+            return str(action["alternativeManaCost"])
+    return None
+
+
+def _target_power_life(definition: Mapping[str, Any]) -> bool:
+    """"Exile target creature. Its controller gains life equal to its power": the life is the
+    target's controller's, its amount the target's power, both bound before it leaves."""
+    from .cast_profile import _walk
+
+    binds = {str(n.get("id")): n.get("value") or {} for n in _walk(definition.get("rules")) if n.get("kind") == "bind"}
+
+    def read(node: Any, kind: str) -> bool:
+        node = binds.get(str(node.get("id")), {}) if node.get("kind") == "boundValue" else node
+        if node.get("kind") == "maximum":
+            node = next((n for n in node.get("operands") or [] if n.get("kind") != "integer"), {})
+        return node.get("kind") == kind and (node.get("object") or {}).get("kind") == "chosenTarget"
+
+    gains = [n for n in _walk(definition.get("rules")) if n.get("kind") == "gainLife"]
+    return len(gains) == 1 and read(gains[0].get("amount") or {}, "powerOf") and \
+        read(gains[0].get("player") or {}, "controllerOf")
+
+
+def _keyword_test(where: Any, negated: bool = False) -> str | None:
+    """The keyword a filter `hasKeyword K` tests (`negated`: `not hasKeyword K`), else None."""
+    if negated:
+        where = where.get("operand") if isinstance(where, Mapping) and where.get("kind") == "not" else None
+    return str(where.get("value")) if isinstance(where, Mapping) and where.get("kind") == "hasKeyword" else None
+
+
+def _copied_keywords(rule: Mapping[str, Any]) -> tuple[str, dict[str, str]] | None:
+    """"If that creature has flying and this doesn't, put a flying counter on this. Do the same
+    for ...": the target decision and each keyword with the counter it gives, or None unless every
+    effect of the rule reads so."""
+    found: dict[str, str] = {}
+    targets: set[str] = set()
+    for effect in rule.get("effects") or []:
+        tests = ((effect.get("condition") or {}).get("operands") or []) if isinstance(effect, Mapping) else []
+        then = effect.get("then") or [] if isinstance(effect, Mapping) else []
+        if len(tests) != 2 or len(then) != 1 or effect.get("else") or (effect.get("condition") or {}).get("kind") != "and" or \
+                any(t.get("kind") != "objectMatchesFilter" for t in tests):
+            return None
+        aimed, own = tests[0].get("object") or {}, tests[1].get("object") or {}
+        keyword, counter = _keyword_test(tests[0].get("where")), _own_counter(then[0])
+        if aimed.get("kind") != "chosenTarget" or own.get("kind") != "self" or keyword is None or \
+                _keyword_test(tests[1].get("where"), negated=True) != keyword or KEYWORD_COUNTERS.get(str(counter)) != keyword:
+            return None
+        targets.add(str(aimed.get("id")))
+        found[keyword] = str(counter)
+    return (targets.pop(), found) if found and len(targets) == 1 else None
+
+
+def _graveyard_keyword(effect: Any) -> tuple[str, str] | None:
+    """"Creatures you control gain K until end of turn if a creature card in your graveyard has L":
+    (K, L), else None."""
+    condition = (effect.get("condition") or {}) if isinstance(effect, Mapping) and effect.get("kind") == "conditional" else {}
+    then = effect.get("then") or [] if condition else []
+    left, right = condition.get("left") or {}, condition.get("right") or {}
+    if len(then) != 1 or effect.get("else") or then[0].get("kind") != "grantKeyword" or left.get("kind") != "countCards" or \
+            condition.get("operator") != ">=" or right.get("value") != 1:
+        return None
+    where, zone, target = left.get("where") or {}, left.get("zone") or {}, then[0].get("object") or {}
+    tests = where.get("operands") or [] if where.get("kind") == "and" else []
+    held = next((k for t in tests if (k := _keyword_test(t)) is not None), None)
+    creature = {"kind": "cardTypeContains", "value": "Creature"}
+    if held is None or len(tests) != 2 or creature not in tests or zone.get("kind") != "graveyard" or \
+            (zone.get("player") or {}).get("kind") != "controllerOf" or target.get("kind") != "eachPermanent" or \
+            (target.get("player") or {}).get("kind") != "controllerOf" or target.get("where") != creature or \
+            (then[0].get("duration") or {}).get("kind") != "untilEndOfCurrentTurn":
+        return None
+    return str(then[0].get("keyword")), held
+
+
+def _trigger_modes(rule: Mapping[str, Any]) -> tuple[str, list[str]] | None:
+    """A triggered ability that chooses one of its modes (CR 700.2), each effect in the branch of
+    one: the decision's id and its modes, else None."""
+    for decision in (rule.get("declaration") or {}).get("decisions") or []:
+        if isinstance(decision, Mapping) and decision.get("kind") == "chooseModes":
+            options = [str(o) for o in decision.get("options") or []]
+            if _number(decision.get("maximum", 1)) != 1 or _number(decision.get("minimum", 1)) != 1 or len(options) < 2 or \
+                    any((mode := _selection_mode([{"effects": [e]}], "rules[0].effects[0]")) is None or
+                        mode[0] != decision.get("id") for e in rule.get("effects") or []):
+                return None
+            return str(decision.get("id")), options
+    return None
+
+
+def _entry_discards(definition: Mapping[str, Any]) -> tuple[Any, dict[str, str]] | None:
+    """"As this enters, discard any number of <filter> cards. It enters with a flying counter if a
+    card discarded this way has flying ..." (`discardEntryChoices`): the filter, and each keyword
+    with the counter it gives, or None."""
+    for rule in definition.get("rules") or []:
+        steps = [s for s in rule.get("replacement") or [] if isinstance(s, Mapping)] \
+            if isinstance(rule, Mapping) and rule.get("kind") == "replacementEffect" else []
+        discard = next((s for s in steps if s.get("kind") == "discardEntryChoices"), None)
+        if discard is None:
+            continue
+        chosen: Mapping[str, Any] = next((d for d in rule.get("decisions") or [] if d.get("id") == discard.get("decisionId")), {})
+        gives: dict[str, str] = {}
+        for step in steps:
+            left = (step.get("condition") or {}).get("left") or {}
+            keyword = _keyword_test(left.get("where")) if left.get("kind") == "countDecisionCardsMatching" else None
+            put: Mapping[str, Any] = next((e for e in step.get("then") or [] if e.get("kind") == "putEnteringCounters"), {})
+            if keyword is not None and KEYWORD_COUNTERS.get(str(put.get("counter"))) == keyword:
+                gives[keyword] = str(put["counter"])
+        return (chosen.get("where"), gives) if gives else None
+    return None
+
+
+def _lifted_condition(rule: Mapping[str, Any]) -> tuple[Any, Mapping[str, Any]]:
+    """A trigger's condition and the rule under it: "At the beginning of your end step, draw a card
+    if ..." (its one effect a conditional with nothing else to do) reads as the condition it is."""
+    effects = rule.get("effects") or []
+    if rule.get("condition") is None and len(effects) == 1 and isinstance(effects[0], Mapping) and \
+            effects[0].get("kind") == "conditional" and not effects[0].get("else") and \
+            (effects[0].get("condition") or {}).get("kind") == "compare":
+        return effects[0]["condition"], {**rule, "effects": effects[0].get("then") or []}
+    return rule.get("condition"), rule
+
+
 def _own_counter(node: Any) -> str | None:
     """The counter kind of a `putCounters` effect or a `removeCounters` cost on its own permanent
     (`self`), one the net does not keep elsewhere (`OWN_COUNTERS_ELSEWHERE`): a charge, a spore.
@@ -588,6 +756,10 @@ def _events_this_turn(condition: Mapping[str, Any], side: str) -> tuple[str, flo
     if condition.get("kind") != "compare" or condition.get("operator") not in {">=", ">"}:
         return None
     left, right = condition.get("left") or {}, condition.get("right") or {}
+    if left.get("kind") == "countEventsThisTurn" and left.get("event") == "cardEnteredExile" and \
+            not left.get("where") and not left.get("player") and right.get("kind") == "integer":
+        # cards put into exile this turn, whoever owns them (`exiles_counted`)
+        return "exiledThisTurn", _number(right.get("value")) + (1 if condition.get("operator") == ">" else 0)
     if left.get("kind") != "countEventsThisTurn" or right.get("kind") != "integer":
         return None
     if left.get("where") or (left.get("player") or {}).get("kind") not in {"controllerOf", "you"}:

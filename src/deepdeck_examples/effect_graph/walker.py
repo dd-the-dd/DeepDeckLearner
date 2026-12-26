@@ -132,6 +132,7 @@ class CardWalker:
         self.definition = definition
         self.name = str(definition.get("name", ""))
         self.type_line = str(definition.get("typeLine", ""))
+        self.zone = "battlefield"  # where the ability being read is activated from
         self.card = f"card:{side}:{self.name}"
         self.bindings: dict[str, dict[str, Any]] = {}
         self.options: dict[str, list[str]] = {}
@@ -308,6 +309,7 @@ class CardWalker:
             self.missing(f"rule:{kind}", path)
             return
         self.bindings = {}
+        self.zone = str(rule.get("activationZone") or "battlefield")
         self.event = (rule.get("event") or {}) if kind == "triggeredAbility" else {}
         # "When it enters untapped" (Mystic Sanctuary): the trigger needs the card to enter untapped.
         entry = ((rule.get("event") or {}).get("entryState") or {}) if kind == "triggeredAbility" else {}
@@ -725,7 +727,22 @@ class CardWalker:
             if isinstance(effect, Mapping):
                 self.effect(effect, f"{path}[{e}]", optional)
 
+    def performed(self, effect: Mapping[str, Any]) -> Mapping[str, Any]:
+        """An effect another player performs ("any number of target players each discard a card",
+        "each opponent mills two cards": the `performer` a `forEachPlayer` binds): its "you" is
+        that player. Chosen target players are read as the opponents: a controller who would also
+        aim at itself is left out (an under-approximation of its choices)."""
+        performer = effect.get("performer") or {}
+        each = self.players.get(str(performer.get("id", ""))) if performer.get("kind") == "boundValue" else None
+        if each is None or effect.get("kind") not in {"discardCards", "mill", "loseLife"}:
+            return effect
+        if each.get("kind") == "chosenTargets":
+            each = {"kind": "opponentsOf", "player": {"kind": "controllerOf", "object": {"kind": "self"}}}
+            return {**{key: value for key, value in effect.items() if key != "performer"}, "player": each}
+        return effect if effect.get("kind") == "loseLife" else {**effect, "player": performer}
+
     def effect(self, effect: Mapping[str, Any], path: str, optional: bool) -> None:  # noqa: C901
+        effect = self.performed(effect)
         kind = str(effect.get("kind", ""))
         res = self.b.resource
         me = self.side
@@ -873,6 +890,10 @@ class CardWalker:
             name = battlefield_resource(target.get("where"))
             self.emit("targets", self.ability, res(other(me), name), path, effect=kind,
                       filter=target.get("where"), temporary=bool(effect.get("duration")) or None)
+        elif kind == "discardEntryChoices":
+            # "As this enters, discard any number of <filter> cards" (Indominus Rex)
+            self.emit("moves", res(me, "hand"), res(me, "graveyard"), path, via=self.ability,
+                      quantity={"kind": "decisionResult", "decisionId": effect.get("decisionId")}, optional=True)
         elif kind == "grantPermission" and (effect.get("action") or {}).get("kind") == "cast":
             # Cast a chosen card from where it is (Emry: an artifact card from the graveyard).
             source = self.bound((effect.get("action") or {}).get("card") or {}) or {}
@@ -1203,7 +1224,7 @@ class CardWalker:
 
     def bound(self, cards: Mapping[str, Any]) -> dict[str, Any] | None:
         kind = cards.get("kind")
-        if kind == "boundObjects":
+        if kind in {"boundObjects", "boundObject"}:
             return self.bindings.get(str(cards.get("binding", "")))
         if kind == "decisionResult":
             return self.bindings.get(str(cards.get("decisionId", "")))
@@ -1218,8 +1239,9 @@ class CardWalker:
             return {"zone": {"kind": "exile"}, "where": None, "exiledWithSource": True}
         if kind == "self":
             # The card itself, from wherever it is (a spell going back to the library, a dredger).
+            # An ability activated from the graveyard moves it from there (Blessed Ghoul).
             return {"zone": {"kind": "graveyard" if "Instant" in self.type_line or "Sorcery" in self.type_line
-                             else "battlefield"}, "where": None, "count": {"kind": "integer", "value": 1}}
+                             or self.zone == "graveyard" else "battlefield"}, "where": None, "count": {"kind": "integer", "value": 1}}
         if kind == "attachedObject" and (cards.get("attachment") or {}).get("kind") == "self":
             return self.enchanted_card()
         if kind == "setDifference":

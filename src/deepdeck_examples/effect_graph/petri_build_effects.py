@@ -10,14 +10,20 @@ import re
 from collections.abc import Iterator, Mapping
 from typing import Any
 
+from .petri_build_core import CREATURES, TARGET_POWER
 from .petri_build_statics import StaticsBuilder
 from .petri_combat import shielded
 from .petri_ir import (
+    FLAG_KEYWORDS,
     LEAVE_EVENTS,
     OWN_REMOVALS,
     X_DECISION,
     _animation,
+    _copied_keywords,
     _effect_paths,
+    _graveyard_keyword,
+    _is_type,
+    _keywords,
     _kicker,
     _kicker_branch,
     _modal_effects,
@@ -30,12 +36,13 @@ from .petri_ir import (
     _shrink,
     _target_controllers,
     _target_decision,
+    _target_power_life,
     _target_pump,
     _token_key,
     _walk_effects,
 )
 from .petri_kinds import ANIMATED, GRANTED, _protection_choices, is_combat_keyword, register_kind
-from .petri_net import Expr, Least, Lin, Transition, const, tokens
+from .petri_net import APPROX_PREFIX, Expr, Least, Lin, Transition, const, tokens
 from .petri_zones import BATTLEFIELD_ZONES, ENGINE_STEPS
 
 TARGET_EFFECTS = frozenset({"destroyPermanent", "exilePermanent", "returnToOwnersHand", "dealDamage",
@@ -189,6 +196,19 @@ def _in_created_trigger(definition: Mapping[str, Any], path: str) -> bool:
                for depth in range(1, len(parts)))
 
 
+def _taps_itself(rules: Any, edge: Mapping[str, Any]) -> bool:
+    """"Tap it": a `tapPermanent` of the ability's own source."""
+    node = _node_at(rules, str(edge.get("provenance", {}).get("path", "")))
+    return isinstance(node, Mapping) and (node.get("permanent") or {}).get("kind") == "self"
+
+
+def _returns_itself(rules: Any, index: int) -> bool:
+    """An ability activated from the graveyard whose effect moves its own card from there."""
+    rule = rules[index] if 0 <= index < len(rules) and isinstance(rules[index], Mapping) else {}
+    return rule.get("activationZone") == "graveyard" and [
+        (e.get("cards") or {}).get("kind") for e in rule.get("effects") or [] if e.get("kind") == "moveCards"] == ["self"]
+
+
 class EffectsBuilder(StaticsBuilder):
     """An ability's effects as input and output arcs."""
 
@@ -300,6 +320,9 @@ class EffectsBuilder(StaticsBuilder):
                     owner = str(edge["to"] if edge["type"] == "targets" else edge["from"]).split(":")[1]
                     self._event_arcs[ability] += [(owner, arc) for arc in outputs[n_out:]]
 
+        own_rules = ability_card.get("rules") or []
+        copied_keywords = 0 <= index < len(own_rules) and isinstance(own_rules[index], Mapping) and \
+            _copied_keywords(own_rules[index]) is not None
         for edge in gated_edges():
             kind = edge["type"]
             q = edge.get("quantity")
@@ -376,7 +399,8 @@ class EffectsBuilder(StaticsBuilder):
                         # a token with haste may attack at once: it enters ready
                         ready = "haste" in self.net.kinds[(owner, token)]["keywords"]
                         entered = [(f"creatures:{owner}", amount), (f"perms:{owner}", amount),
-                                   (f"{'bf' if ready else 'new'}:{owner}:{token}", amount)]
+                                   (f"{'atk' if (made or {}).get('attacking') else 'bf' if ready else 'new'}"
+                                    f":{owner}:{token}", amount)]
                         spec = (made or {}).get("token") if isinstance(made, Mapping) else None
                         types = {"Creature", *_permanent_types(self.definitions.get(owner, {}).get(token) or {}),
                                  *((spec.get("types") or []) if isinstance(spec, Mapping) else [])}
@@ -392,11 +416,16 @@ class EffectsBuilder(StaticsBuilder):
                         outputs += self.times_tokens(owner, entered)
                 elif resource == "counters" and (own := _own_counter(
                         _node_at(ability_card.get("rules"), str(edge.get("provenance", {}).get("path", ""))))):
+                    if copied_keywords:
+                        continue  # those the target has (`_keyword_copies`)
                     # counters put on the ability's own permanent: its counters, not its controller's
                     outputs.append((self.net.place(f"pctr:{side}:{name}:{own}", "counter", side), amount))
                 elif resource == "counters":
                     counter = str(edge.get("counter") or "")
                     outputs.append((f"poison:{owner}" if counter == "poison" else f"counters:{owner}", amount))
+                elif resource == "life" and _target_power_life(ability_card):
+                    # the life of the target's controller: each target's variant gives it
+                    outputs.append((f"lifeGained:{owner}", tokens(TARGET_POWER)))
                 elif resource == "life":
                     outputs.append((f"lifeGained:{owner}", amount))
                 elif resource == "win":
@@ -457,6 +486,16 @@ class EffectsBuilder(StaticsBuilder):
                     if not any(self.each_destroys.get(p) == each for p, _ in outputs):
                         self.each_destroys[place] = each
                         outputs.append((place, const(1)))
+                elif edge.get("effect") == "tapPermanent" and _taps_itself(own_rules, edge):
+                    continue  # its own source, no target (`activated`)
+                elif resource == "lands" and edge.get("effect") in {"destroyPermanent", "exilePermanent"} and \
+                        _target_decision(ability_card, str(edge.get("provenance", {}).get("path", "")), "permanent"):
+                    # "destroy target nonbasic land": one edge per player, one set of variants
+                    path = edge.get("provenance", {}).get("path")
+                    if owner != side or not any(
+                            e["type"] == "targets" and e.get("provenance", {}).get("path") == path
+                            and str(e["to"]).startswith(f"res:{other_side}:") for e in edges):
+                        picks.append((edge, "target", resource))
                 elif resource in {"creatures", "permanents", "artifacts"} and owner != side and \
                         edge.get("effect") in TARGET_EFFECTS and not self.own_choice(side, name, index):
                     picks.append((edge, "target", resource))
@@ -524,7 +563,14 @@ class EffectsBuilder(StaticsBuilder):
                 _, owner_to, target = str(edge["to"]).split(":", 2)
                 if source == "exile" and _read_in_flicker(ability_card, str(edge.get("provenance", {}).get("path", ""))):
                     continue  # the exiled target comes back: read on each of its variants (`expand_targets`)
-                amount = self.quantity(q, owner) if q is not None else const(1)
+                every = source == "graveyard" and target == "exile" and (q or {}).get("kind") == "all"
+                # (a whole graveyard exiled: `graveyards_exiled` takes every card of it)
+                amount = self.quantity(q, owner) if q is not None and not every else const(1)
+                if source == "graveyard" and target == "hand" and _returns_itself(own_rules, index):
+                    # "return this card from your graveyard to your hand": the card itself
+                    inputs += [(f"gy:{side}:{name}", const(1)), (f"gy:{side}", const(1))]
+                    outputs += [(f"hand:{side}:{name}", const(1)), (f"hand:{side}", const(1))]
+                    continue
                 if edge.get("chooser") not in {None, side} and owner == owner_to == edge.get("chooser") and \
                         source == "graveyard" and target in {"creatures", "permanents"}:
                     # the other player's own pick ("each player returns a creature card from their
@@ -583,6 +629,7 @@ class EffectsBuilder(StaticsBuilder):
         outputs += self._library_seen(side, name, index)
         outputs += self._proliferate(side, name, index)
         outputs += self._installs(side, name, index)
+        outputs += self._team_keywords(side, name, index)
         return inputs, outputs, picks
 
     def _copied_spells(self, definition: Mapping[str, Any], edge: Mapping[str, Any]) -> tuple[Any, bool] | None:
@@ -627,6 +674,39 @@ class EffectsBuilder(StaticsBuilder):
         count = sum(1 for effect in self._chosen_effects(rule) for e in _walk_effects(effect)
                     if e.get("kind") == "proliferate")
         return [(self.net.place(f"prolif:{side}", "event", side), const(float(count)))] if count else []
+
+    def _team_keywords(self, side: str, name: str, index: int) -> list[tuple[str, Expr]]:
+        """"Creatures you control gain flying until end of turn if a creature card in your graveyard
+        has flying. The same is true for ...": per keyword, a flag on the team until cleanup
+        (`team:side:keyword`, `read_flags`; hexproof keeps the other player's targets off,
+        `untargetable_targets`), set while such a card is in the graveyard. A creature that arrives
+        later in the turn has it too (an over-approximation, CR 611.2c). A keyword no flag reads is
+        left out, and an opponent's fills `approxKeywords`."""
+        rules = (self.definitions.get(side, {}).get(name) or {}).get("rules") or []
+        rule = rules[index] if 0 <= index < len(rules) and isinstance(rules[index], Mapping) else {}
+        out: list[tuple[str, Expr]] = []
+        for effect in rule.get("effects") or []:
+            found = _graveyard_keyword(effect)
+            if found is None:
+                continue
+            keyword, held = found
+            cards = tuple((1.0, f"gy:{side}:{card}", False) for card, definition in sorted(self.definitions[side].items())
+                          if f"gy:{side}:{card}" in self.net.places and _is_type(definition, "Creature") and
+                          held in _keywords(definition))
+            if not cards:
+                continue
+            place = f"team:{side}:{keyword}"
+            if keyword not in FLAG_KEYWORDS and keyword != "hexproof":
+                if side == "me":
+                    continue
+                place = f"{APPROX_PREFIX}Keywords"
+            elif place not in self.net.places and keyword == "hexproof":
+                self.untargetable.append((side, place, CREATURES, None))
+            elif place not in self.net.places:
+                self.keyword_flags.append((place, keyword, side, CREATURES, None, None))
+            self.net.place(place, "rule", side if place.startswith("team:") else None, conserved=False)
+            out.append((place, Least(const(1), Lin(0.0, cards))))
+        return out
 
     def _library_seen(self, side: str, name: str, index: int) -> list[tuple[str, Expr]]:
         """An ability that looks at the top cards of its controller's library and puts them back
@@ -755,7 +835,7 @@ class EffectsBuilder(StaticsBuilder):
                 keyword = GRANTED.get(str(effect.get("keyword")), str(effect.get("keyword")))
             if (effect.get("duration") or {}).get("kind") != "untilEndOfCurrentTurn" or \
                     target not in {"chosenTarget", "self", "eachPermanent"} or \
-                    (not is_combat_keyword(keyword) and keyword != "cantBlock") or \
+                    (not is_combat_keyword(keyword) and keyword not in {"cantBlock", "indestructible"}) or \
                     (target == "eachPermanent" and keyword == "cantBlock"):
                 self.net.unclassified[f"grant:{keyword}:{target}"] += 1
                 continue

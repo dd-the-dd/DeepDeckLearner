@@ -15,8 +15,9 @@ from dataclasses import replace
 from itertools import product
 from typing import Any
 
-from .petri_build_core import TOKEN_TIMES, BuilderCore
+from .petri_build_core import STATIC_FLAGS, TOKEN_TIMES, BuilderCore
 from .petri_ir import (
+    FLAG_KEYWORDS,
     _blocks_only_flyers,
     _creature_count_guards,
     _keyword_abilities,
@@ -579,6 +580,26 @@ class StaticsBuilder(BuilderCore):
                                 [other(side)] if controller in {"opponentsOf", "opponent"} else [side, other(side)]:
                             self.untargetable.append((q, place, selector.get("where"),
                                                       name if selector.get("excludeSource") else None))
+                elif kind == "permanentsEnterTapped" and (modifier.get("objects") or {}).get("kind") == "permanents":
+                    # creatures (a filter's permanents) enter tapped while the source is there
+                    self.net.families["enters:tapped"] += 1
+                    objects = modifier["objects"]
+                    controller = (objects.get("controller") or {}).get("kind")
+                    for q in [side] if controller in {"controllerOf", "you"} else \
+                            [other(side)] if controller in {"opponentsOf", "opponent"} else [side, other(side)]:
+                        place = self.net.place(f"entersTapped:{q}:{name}:{at}", "rule", q, conserved=False)
+                        presence.append((place, const(1)))
+                        self.enter_tapped.append((place, q, objects.get("where")))
+                elif kind == "grantKeyword" and str(modifier.get("keyword")) in FLAG_KEYWORDS and \
+                        (modifier.get("objects") or {}).get("kind") == "permanents" and \
+                        ((modifier["objects"].get("controller") or {}).get("kind") in {"controllerOf", "you"}):
+                    # "other Cats you control have lifelink": a flag on their kinds (`read_flags`)
+                    self.net.families["grant:flag"] += 1
+                    objects = modifier["objects"]
+                    place = self.net.place(f"staticKw:{side}:{name}:{at}:{modifier['keyword']}", "rule", side, conserved=False)
+                    presence.append((place, const(1)))
+                    self.keyword_flags.append((place, str(modifier["keyword"]), side, objects.get("where"), None,
+                                               name if objects.get("excludeSource") else None))
                 elif (modifier.get("objects") or {}).get("kind") == "attachedPermanent" and \
                         kind in {*CONTINUOUS, "grantKeyword"}:
                     # an Aura's bonus goes to the creature it enchants (`attach_variants`), not to all
@@ -1326,7 +1347,7 @@ class StaticsBuilder(BuilderCore):
                 card = str((self.net.kinds.get((side, kind)) or {}).get("card") or kind)
                 own = others.get((side, card))
                 for place, weight in self.net.cards.get(f"{side}:{card}", {}).get("presence", []):
-                    if place.startswith(("ctrPlus:", TOKEN_TIMES)) and weight.constant():
+                    if place.startswith(("ctrPlus:", TOKEN_TIMES, *STATIC_FLAGS)) and weight.constant():
                         t.inputs.append((place, Least(weight, tokens(place))))
                         continue
                     if place.split(":", 1)[0] not in ("boost", "tough") or \

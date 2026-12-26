@@ -1094,6 +1094,8 @@ class ZonesBuilder(TargetsBuilder):
                 if zone == "gy" and (info is not None or _is_type(self.definitions.get(side, {}).get(card, {}), "Creature")):
                     # a creature of the player's died: "if a creature died this turn" (morbid)
                     t.outputs.append((f"creaturesDied:{side}", const(1)))
+                if info is not None and f"creaturesLeft:{side}" in self.net.places:
+                    t.outputs.append((f"creaturesLeft:{side}", const(1)))
             for side in {side for side, _, _ in self._leaving(t)}:
                 taken = [w for p, w in t.inputs if p == f"perms:{side}"]
                 given = sum(w.constant() or 1.0 for p, w in t.outputs if p == f"perms:{side}" and not _token_extra(w))

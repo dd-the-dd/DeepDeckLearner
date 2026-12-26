@@ -112,6 +112,7 @@ class StackBuilder(CombatBuilder):
         the search answers at the AND node after `~cast`. A target nobody can take stays atomic."""
         from .graph import other
 
+        savers: set[tuple[str, str]] = set()
         takers: set[tuple[str, str]] = set()  # (side, kind) an instant-speed move of the other player takes
         for u in self.net.transitions.values():
             if u.side is None or u.kind == "resolve" or \
@@ -122,7 +123,11 @@ class StackBuilder(CombatBuilder):
                 q, _, kind = rest.partition(":")
                 if zone in BATTLEFIELD_ZONES and kind and q in self.net.players:
                     takers.add((f"{u.side}>{q}", kind))
+            # or makes indestructible, which answers a move that would destroy it
+            savers |= {(f"{u.side}>{p.split(':', 2)[1]}", p.split(":", 2)[2]) for p, _ in u.outputs
+                       if p.startswith("indestEot:")}
         held: dict[tuple[str, str, str], list[Transition]] = defaultdict(list)
+        destroys = {"destroyPermanent", "dealDamage"}
         # every targeted variant as built, the held ones included: an enter trigger's new target
         originals = {tid: t for tid, t in self.net.transitions.items() if tid in self.target_bases}
         retarget: dict[str, tuple[Transition, str]] = {}
@@ -131,7 +136,8 @@ class StackBuilder(CombatBuilder):
             if found is None:
                 continue
             mark, q, aimed = found
-            if (f"{other(str(t.side))}>{q}", aimed) not in takers:
+            answer = (f"{other(str(t.side))}>{q}", aimed)
+            if answer not in takers and not (answer in savers and t.provenance.get("effect") in destroys):
                 continue
             held[(mark, q, aimed)].append(t)
         for (mark, q, kind), variants in held.items():

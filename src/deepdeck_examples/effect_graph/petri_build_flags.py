@@ -1,0 +1,250 @@
+"""Net builder, layer 13: keywords read as flags, and what a permanent's state adds late.
+
+A keyword a creature gains usually moves it to a kind of its own (`derive_kind`), and combat is built
+per pair of kinds. A keyword a whole team gains, a keyword counter, or a keyword that changes no
+block is a flag instead: a place read by the moves it changes, which adds no kind. Owns the flags
+(`keyword_flags`), indestructible, creatures entering tapped, the events counted this turn.
+"""
+
+from __future__ import annotations
+
+from collections import defaultdict
+from collections.abc import Mapping
+from dataclasses import replace
+
+from .petri_build_stack import StackBuilder
+from .petri_ir import KEYWORD_COUNTERS, _is_type, _keywords
+from .petri_kinds import UNKNOWN_KINDS, in_play_places, power_of, toughness_of
+from .petri_net import BIG_GUARD, Expr, Guard, Least, Lin, Transition, Unless, const, tokens
+from .petri_zones import BATTLEFIELD_ZONES, IDLE_ZONES
+
+INDESTRUCTIBLE = "indestructible"
+Kind = tuple[str, str]
+
+
+class FlagsBuilder(StackBuilder):
+    """The late passes that read the keyword flags."""
+
+    def _flags_of(self) -> dict[str, dict[Kind, list[str]]]:
+        """Per keyword, the creature kinds each flag reaches and its places: a team's
+        (`team_flags`), one static's or one creature's (`keyword_flags`), and the keyword counters
+        on a card (`pctr:side:card:<keyword>`, CR 122.1b), on every kind of the card."""
+        flags = list(self.keyword_flags)
+        for place in sorted(self.net.places):
+            if place.startswith("pctr:"):
+                q, _, rest = place[len("pctr:"):].partition(":")
+                card, _, counter = rest.rpartition(":")
+                if counter in KEYWORD_COUNTERS:
+                    flags.append((place, KEYWORD_COUNTERS[counter], q, None, card, None))
+        out: dict[str, dict[Kind, list[str]]] = defaultdict(lambda: defaultdict(list))
+        for (side, kind) in self.net.kinds:
+            if f"indestEot:{side}:{kind}" in self.net.places:  # one creature's (`_grant_indestructible`)
+                out[INDESTRUCTIBLE][(side, kind)].append(f"indestEot:{side}:{kind}")
+        for place, keyword, q, where, only, but in flags:
+            for (side, kind), info in sorted(self.net.kinds.items()):
+                card = str(info.get("card") or kind)
+                if side != q or kind in UNKNOWN_KINDS or keyword in info["keywords"] or \
+                        only is not None and card != only or card == but:
+                    continue
+                definition = self.definitions.get(q, {}).get(card)
+                if where and definition is not None and not self.kind_accepts(definition, info, where):
+                    continue
+                if place not in out[keyword][(side, kind)]:
+                    out[keyword][(side, kind)].append(place)
+        return out
+
+    def read_flags(self) -> None:
+        """Each flag on the moves it changes:
+        - flying: a creature without flying or reach does not block a flagged attacker;
+        - lifelink: its strikes and its unblocked hits gain its controller that much life;
+        - deathtouch: its strikes mark a lethal damage;
+        - haste: it is ready as soon as it is there;
+        - indestructible: `_indestructible`.
+        First strike, double strike, menace, trample, reach and vigilance change which steps and
+        blocks exist: a flag does not read them (`FLAG_KEYWORDS`), an under-approximation that
+        fills `approxKeywords` when the creature is the opponent's."""
+        flags = self._flags_of()
+        flying, lifelink, deathtouch = (flags.get(k) or {} for k in ("flying", "lifelink", "deathtouch"))
+        for t in self.net.transitions.values() if flying or lifelink or deathtouch else ():
+            if t.kind == "block" and flying:
+                attacker = next((p.split(":", 2)[1:] for p, _ in (*t.inputs, *t.reads)
+                                 if p.startswith(("atk:", "blockedKind:"))), None)
+                blockers = [self.net.kinds.get((p.split(":", 2)[1], p.split(":", 2)[2])) for p, _ in t.inputs
+                            if p.startswith("bf:")]
+                if attacker is not None and any(b is not None and not {"flying", "reach"} & b["keywords"] for b in blockers):
+                    t.guards += [Guard(place, "<=", const(0), "prohibition")
+                                 for place in flying.get((attacker[0], attacker[1]), [])]
+            elif t.kind in {"hit", "strike"}:
+                striker = self._striker(t)
+                if striker is None:
+                    continue
+                if places := lifelink.get(striker):
+                    t.outputs.append((f"lifeGained:{striker[0]}", Least(
+                        power_of(*striker, self.net.kinds[striker]), _while(places))))
+                if places := deathtouch.get(striker):
+                    for place, _ in [arc for arc in t.outputs if arc[0].startswith("dmg:")]:
+                        q, struck = place.split(":", 2)[1:]
+                        t.outputs.append((place, Least(toughness_of(q, struck, self.net.kinds[(q, struck)]),
+                                                       _while(places))))
+        for (q, kind), places in sorted((flags.get("haste") or {}).items()):
+            for n, place in enumerate(places):
+                self.net.add(Transition(
+                    f"haste:{q}:{kind}:{n}", "clear", q, self.net.kinds[(q, kind)].get("card"), f"{kind} has haste",
+                    urgent=True, guards=[Guard(place, ">=", const(1))], inputs=[(f"new:{q}:{kind}", const(1))],
+                    outputs=[(f"bf:{q}:{kind}", const(1))], provenance={"card": kind, "path": "haste"}))
+        self._indestructible(flags.get(INDESTRUCTIBLE) or {})
+
+    def _striker(self, t: Transition) -> Kind | None:
+        """The creature kind whose damage a `hit` or a `strike` deals."""
+        for place, _ in (*t.reads, *t.inputs):
+            zone = place.split(":", 1)[0]
+            if t.kind == "strike" and zone == "blocking" or t.kind == "hit" and zone in {"atk", "struck"}:
+                q, kind = place.split(":", 2)[1:]
+                return (q, kind) if (q, kind) in self.net.kinds else None
+        return next((self.net.pairs[p] for p, _ in t.reads if p in self.net.pairs), None) if t.kind == "strike" else None
+
+    def _indestructible(self, flagged: Mapping[Kind, list[str]]) -> None:
+        """Indestructible (CR 702.12b): no destroy effect and no lethal damage destroys the
+        creature; it still dies of no toughness, is sacrificed, exiled or returned to a hand. On a
+        kind whose card has it printed, those moves are dropped; on a flagged kind they wait until
+        the flag is gone. What waited to destroy it (a sweep's damage, a pending destruction, a
+        move held on the stack) is spent. A flag is on the kind: a second creature of the kind has
+        it too while it is there. A "destroy each permanent" move takes a flagged one all the same."""
+        printed = {(q, kind) for (q, kind), info in self.net.kinds.items() if not info.get("blank") and
+                   not info.get("token") and kind not in UNKNOWN_KINDS and
+                   INDESTRUCTIBLE in _keywords(self.definitions.get(q, {}).get(str(info.get("card") or kind)) or {})}
+        if not printed and not flagged:
+            return
+        waiting: dict[str, tuple[Transition, Kind]] = {}
+        for t in list(self.net.transitions.values()):
+            if printed and t.transfers:
+                kept = [(a, b) for a, b in t.transfers if not (b.startswith("gy:") and self._kind_in(a) in printed)]
+                if len(kept) != len(t.transfers):
+                    spared = {a for a, _ in t.transfers} - {a for a, _ in kept}
+                    t.transfers = kept
+                    t.inputs = [(p, _without(w, spared)) for p, w in t.inputs]
+                    t.outputs = [(p, _without(w, spared)) for p, w in t.outputs]
+            kind = self._destroyed(t)
+            if kind is None or kind not in printed and kind not in flagged:
+                continue
+            if kind in printed:
+                del self.net.transitions[t.id]
+                if t.kind == "resolve" and (steps := self.net.resolvers.get(str(t.provenance.get("held")))):
+                    self.net.resolvers[str(t.provenance["held"])] = [s for s in steps if s is not t]
+            else:
+                t.guards += [Guard(place, "<=", const(0)) for place in flagged[kind]]
+            if t.kind in {"resolve", "trigger"}:
+                waiting.setdefault(str(t.provenance.get("held") or t.inputs[0][0]), (t, kind))
+        for mark, (t, kind) in waiting.items():
+            guards = [Guard(place, ">=", const(1)) for place in flagged.get(kind, [])[:1]]
+            if t.kind == "resolve":
+                fizzle = next((s for s in self.net.resolvers.get(mark, []) if s.provenance.get("fizzle")), None)
+                if fizzle is not None:
+                    self.net.resolvers[mark].append(self.net.add(replace(
+                        fizzle, id=f"{fizzle.id}~{INDESTRUCTIBLE}", guards=guards, inputs=list(fizzle.inputs),
+                        outputs=list(fizzle.outputs), label=f"{t.label} (it is indestructible)")))
+            else:
+                self.net.add(Transition(
+                    f"{t.id}~{INDESTRUCTIBLE}", "trigger", t.side, t.card, f"{t.label} (it is indestructible)",
+                    inputs=[t.inputs[0]], guards=[*guards, Guard(f"creatures:{kind[0]}", ">=", const(1))],
+                    provenance={**t.provenance, "declined": True}))
+        for q, name in sorted({*printed, *flagged}):
+            card = self.net.kinds[(q, name)].get("card")
+            while_on = [Guard(place, ">=", const(1)) for place in flagged.get((q, name), [])[:1]]
+            for mark in ("swept", "doom", "fought"):
+                place = f"{mark}:{q}:{name}"
+                if place in self.net.places:
+                    self.net.add(Transition(
+                        f"{place}:{INDESTRUCTIBLE}", "sweep", q, card, f"{name} is indestructible", urgent=True,
+                        priority=-1, guards=[*while_on, Guard(place, ">=", const(1e-9))],
+                        inputs=[(place, tokens(place))]))
+            own = f"indestEot:{q}:{name}"
+            if own in self.net.places:
+                there = in_play_places(self.net, q, name)
+                self.net.add(Transition(
+                    f"{own}:leaves", "clear", q, card, f"{name} is gone", urgent=True,
+                    guards=[Guard(own, ">=", const(1)), Guard(there[0], "<=", Lin(
+                        0.0, tuple((-1.0, p, False) for p in there[1:]), floor=-BIG_GUARD))],
+                    inputs=[(own, tokens(own))]))
+
+    def _kind_in(self, place: str) -> Kind | None:
+        if place in self.net.pairs:
+            return self.net.pairs[place]
+        parts = place.split(":", 2)
+        kind = (parts[1], parts[2]) if len(parts) == 3 and parts[0] in (*BATTLEFIELD_ZONES, "struck", "done") else None
+        return kind if kind in self.net.kinds else None
+
+    def _destroyed(self, t: Transition) -> Kind | None:
+        """The creature kind a move destroys: a death of marked damage or of a pending
+        destruction, a destroy or a damage spell's variant that takes its target away."""
+        if t.kind == "die":
+            marked = next((p for p, _ in t.inputs if p.startswith(("dmg:", "doom:"))), None)
+            return None if marked is None else self._kind_in(f"bf:{marked.split(':', 1)[1]}")
+        if t.provenance.get("effect") not in {"destroyPermanent", "dealDamage"} or t.provenance.get("regenerated") or \
+                t.provenance.get("fizzle"):
+            return None
+        target = str(t.provenance.get("target"))
+        return next((k for p, _ in t.inputs if (k := self._kind_in(p)) is not None and k[1] == target
+                     and any(place.startswith(f"gy:{k[0]}") for place, _ in t.outputs)), None)
+
+    def enters_tapped(self) -> None:
+        """"Creatures your opponents control enter tapped" (`permanentsEnterTapped`, CR 614.13):
+        while a source is there (`entersTapped:`), what the filter accepts enters on its `tapped`
+        place rather than ready or just arrived. A creature entering attacking keeps its place."""
+        reached: dict[str, list[str]] = {}
+        for place, q, where in self.enter_tapped:
+            cards = {(q, name): definition for name, definition in self.definitions.get(q, {}).items()
+                     if not _is_type(definition, "Creature")}
+            for (side, kind), info in self.net.kinds.items():
+                if side == q and kind not in UNKNOWN_KINDS:
+                    cards[(q, kind)] = self.definitions[q].get(str(info.get("card") or kind)) or {}
+            for (_, name), definition in cards.items():
+                body = self.net.kinds.get((q, name))
+                if where and not (self._matches(definition, where) if body is None or not definition else
+                                  self.kind_accepts(definition, body, where)):
+                    continue
+                for zone in ("bf", "new"):
+                    if f"{zone}:{q}:{name}" in self.net.places:
+                        reached.setdefault(f"{zone}:{q}:{name}", []).append(place)
+        for t in self.net.transitions.values() if reached else ():
+            if t.kind in {"clear", "pass"}:
+                continue
+            entering = {q for p, _ in t.outputs for q in self.net.players if p == f"perms:{q}"}
+            outputs: list[tuple[str, Expr]] = []
+            for p, w in t.outputs:
+                places = reached.get(p)
+                q, _, name = p.partition(":")[2].partition(":")
+                here = any(a.split(":", 2)[1:] == [q, name] and a.split(":", 1)[0] in IDLE_ZONES for a, _ in t.inputs)
+                if not places or q not in entering or here and not t.provenance.get("picks"):
+                    outputs.append((p, w))
+                    continue
+                untapped: Expr = w
+                for place in places:
+                    untapped = Unless(place, untapped)
+                outputs += [(p, untapped), (f"tapped:{q}:{name}", Least(w, _while(places)))]
+            t.outputs = outputs
+
+    def exiles_counted(self) -> None:
+        """"If a card was put into exile this turn" (`cardEnteredExile`): every move that puts
+        cards into exile counts them (`exiledThisTurn`, reset as a turn starts), one that returns
+        at once included. Only when a rule reads it."""
+        counted = "exiledThisTurn"
+        if counted not in self.net.places:
+            return
+        zones = {f"exile:{q}" for q in self.net.players}
+        for t in self.net.transitions.values():
+            put = [w for p, w in t.outputs if p in zones] + [tokens(a) for a, b in t.transfers if b in zones]
+            if not put and t.provenance.get("effect") == "exilePermanent" and t.provenance.get("picks"):
+                put = [const(1)]
+            t.outputs += [(counted, w) for w in put]
+
+
+def _while(places: list[str]) -> Lin:
+    """Without bound while one of these places holds a token, 0 otherwise."""
+    return Lin(0.0, tuple((BIG_GUARD, p, False) for p in places))
+
+
+def _without(weight: Expr, spared: set[str]) -> Expr:
+    """A count of what a sweep takes, less the places it spares."""
+    return replace(weight, terms=tuple(term for term in weight.terms if term[1] not in spared)) \
+        if isinstance(weight, Lin) and weight.terms else weight

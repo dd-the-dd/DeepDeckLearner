@@ -225,6 +225,25 @@ class CastsBuilder(AttachmentsBuilder):
                 if face not in self.adventures[side]:
                     self.face_play(side, face, card)
 
+    def recast_casts(self) -> None:
+        """A card exiled so that its owner may cast it from there for a given cost ("its owner may
+        cast it for {2} rather than its mana cost", `_castable_again`): that cast, at the card's
+        own timing; its enter triggers with a target wait on the stack (`picked_enters`)."""
+        from .cast_profile import cast_profile
+
+        for place, (side, card, cost) in sorted(self.recasts.items()):
+            definition = self.definitions[side][card]
+            window = instant_window(side) if cast_profile(definition)["timing"] == "instant" else sorcery_window(side)
+            reducers = tuple(r for card_filter, r in self.reducers.get(side, []) if self._matches(definition, card_filter))
+            mana, generic = self.mana_cost_arcs(side, cost, reducers)
+            self.net.add(Transition(
+                f"cast:{side}:{card}@recast", "cast", side, card, f"{side} casts {card} from exile",
+                inputs=[(place, const(1)), (f"exile:{side}", const(1)), *mana], reads=[(window, const(1))], generic=generic,
+                guards=[Guard(p, "<=", const(0), "prohibition") for p in self.prohibited.get(f"cast:{side}", [])],
+                outputs=[(f"storm:{side}", const(1)), *self.enter_arcs(side, card, definition, cast=True),
+                         *self.cast_signal(side, definition)],
+                provenance={"card": card, "path": "manaCost", "picks": card, "from": "exile"}))
+
     def face_play(self, side: str, face: str, card: str) -> None:
         """One face of a split or modal double-faced card in the hand: a land face is played as a
         land, any other face cast for its own cost and timing, with its own rules (CR 709.3, 712.12)."""

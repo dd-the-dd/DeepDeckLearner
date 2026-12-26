@@ -21,6 +21,7 @@ from typing import Any
 from .petri_ir import (
     COLOR_LETTERS,
     EVENT_AMOUNTS,
+    RETURNED_AS,
     X_DECISION,
     _is_type,
     _keywords,
@@ -29,9 +30,11 @@ from .petri_ir import (
     _number,
     _permanent_types,
     _power,
+    _returned_types,
     _spell_x,
     _split_faces,
     _target_controllers,
+    _target_power_life,
     _token_key,
     _toughness,
     _x_in_costs,
@@ -243,6 +246,12 @@ def _paid_x(definition: Mapping[str, Any]) -> bool:
                for rule in definition.get("rules") or [])
 
 
+CREATURES: Mapping[str, Any] = {"kind": "cardTypeContains", "value": "Creature"}
+"""The filter "creature"."""
+STATIC_FLAGS = ("entersTapped:", "staticKw:")
+"""The places a static holds while its source is on the battlefield (`anthems_leave` takes them back)."""
+TARGET_POWER = "bound:target:power"
+"""The amount of a life gain equal to the target's power, until `expand_targets` knows the target."""
 TOKEN_TIMES = "tokenTimes:"
 
 
@@ -453,6 +462,25 @@ class BuilderCore:
                 if back is not None and str(back["name"]) not in self.definitions[side]:
                     self.definitions[side][str(back["name"])] = back
                     self.pieces[side].add(str(back["name"]))
+        # a card that comes back as no creature (`_returned_types`): a permanent of its own, in no
+        # list, with the card's other rules
+        self.returned_as: dict[str, dict[str, str]] = {side: {} for side in self.decks}
+        """Per side, the returned permanent's name to its card's name."""
+        for side, deck in self.decks.items():
+            for definition in deck:
+                name = str(definition.get("name", ""))
+                types = next((t for r in definition.get("rules") or [] if (t := _returned_types(r)) is not None), None)
+                if types is None or name + RETURNED_AS in self.definitions[side]:
+                    continue
+                self.definitions[side][name + RETURNED_AS] = {
+                    **{key: value for key, value in definition.items() if key not in {"power", "toughness"}},
+                    "name": name + RETURNED_AS, "typeLine": " ".join(types), "manaCost": "",
+                    "rules": [r for r in definition.get("rules") or [] if _returned_types(r) is None
+                              and r.get("kind") != "keywordAbility"]}
+                self.returned_as[side][name + RETURNED_AS] = name
+                self.pieces[side].add(name + RETURNED_AS)
+        self.recasts: dict[str, tuple[str, str, str]] = {}
+        """Per `recast:` place: the owner, the card and the cost it may be cast for from exile."""
         self.graph = graph if graph is not None else build_effect_graph(  # (an earlier pass's: the same lists)
             [*deck_a, *(self.definitions["me"][t] for t in sorted({*self.pieces["me"], *self.faces["me"]}))],
             [*deck_b, *(self.definitions["opponent"][t]
@@ -520,6 +548,11 @@ class BuilderCore:
         "whenever a creature enters, you may attach this to it" knows which creature."""
         self.not_built: set[tuple[str, str, str, str]] = set()
         """(trigger place, side, card, zone) `card_trigger` could not build: each counted once."""
+        self.keyword_flags: list[tuple[str, str, str, Any, str | None, str | None]] = []
+        """(place, keyword, player, filter, only this card, not this card): a keyword the player's
+        creatures have while the place holds a token (`read_flags`)."""
+        self.enter_tapped: list[tuple[str, str, Any]] = []
+        """(place, player, filter) of each "permanents enter tapped" static (`enters_tapped`)."""
         self.token_times: dict[str, tuple[int, int]] = {}
         """Per player, a replacement that multiplies the tokens made for them: (the factor, the most
         copies of it the player may have in play), `times_tokens`; `tokenTimes:<player>` counts them."""
@@ -650,6 +683,20 @@ class BuilderCore:
                     else None
                 if q is not None:
                     return Lin(0.0, ((1.0, f"lifeLost:{q}", False), (-1.0, f"lostAtTurn:{q}", False)), floor=0.0)
+            if kind == "countEventsThisTurn" and quantity.get("event") == "permanentLeftBattlefield" and \
+                    (quantity.get("where") or CREATURES) == CREATURES:
+                # the permanents, or the creatures, that left under a player's control this turn (`left_this_turn`)
+                q = self._player_side(quantity.get("player"), side)
+                return tokens(self.net.place(f"creaturesLeft:{q}", "counter", q, conserved=False)
+                              if quantity.get("where") else f"leftThisTurn:{q}")
+            if kind == "countCounters" and (quantity.get("object") or {}).get("kind") == "self" and self._scope is not None:
+                # the counters on the source: none yet as it enters, but those it enters with
+                # (`entry_discards` adds what they give)
+                owner, name = self._scope
+                if self._entering == self._scope:
+                    return const(0)
+                return Lin(0.0, tuple((1.0, p, False) for p in sorted(self.net.places)
+                                      if p == f"ctr:{owner}:{name}" or p.startswith(f"pctr:{owner}:{name}:")))
             value = evaluate_quantity(quantity, self.decks.get(side, ()))
             if value is not None:
                 return const(round(value, 3))
@@ -767,6 +814,8 @@ class BuilderCore:
         if kind == "boundValue" and str(quantity.get("id")) in bindings["values"]:
             # "where X is ...": X counted as the effect resolves (CR 107.3, 608.2h)
             return self.quantity(bindings["values"][str(quantity.get("id"))], side)
+        if (kind == "boundValue" or kind == "powerOf" and obj.get("kind") == "chosenTarget") and _target_power_life(scoped):
+            return tokens(TARGET_POWER)  # one value per target (`expand_targets`)
         if kind in {"powerOf", "toughnessOf"} and obj.get("kind") == "self":
             # the source's own power or toughness: its creature kind's when the net tracks one,
             # else the printed value
