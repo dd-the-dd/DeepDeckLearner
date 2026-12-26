@@ -1062,6 +1062,7 @@ class CompetitionService:
             for key, value in db.execute("SELECT id, payload FROM local_competitions").fetchall():
                 c = json.loads(value)
                 if c["status"] in {"running", "pausing", "deleting"}:
+                    c.pop("pausedByFailure", None)
                     c.update(
                         status="paused",
                         error="Application restarted while deleting this competition. Delete it again to finish."
@@ -1352,6 +1353,7 @@ class CompetitionService:
                 # Resuming while other matches finish (after a failure or a pause) keeps
                 # them playing and requeues the failed match.
                 c.update(status="running", error=None)
+                c.pop("pausedByFailure", None)
                 for m in c["matches"]:
                     if m["status"] == "dispatching" and m.get("dispatchId"):
                         # Recover the narrow crash window between persisting a
@@ -1462,8 +1464,11 @@ class CompetitionService:
                 )
             settle_without_playing(c, match, winner)
         set_active_jobs(c, [job for job in active_jobs(c) if job["matchId"] not in keys])
-        if c.get("error") and not any(m["status"] == "error" for m in c["matches"]):
+        if not any(m["status"] == "error" for m in c["matches"]):
             c["error"] = None
+            if c.pop("pausedByFailure", False):
+                # The decision settles what stopped the event: it goes on by itself.
+                c["status"] = "running"
         if c["status"] == "pausing" and not active_jobs(c):
             c["status"] = "paused"
         advance(c)
@@ -1746,7 +1751,10 @@ class CompetitionService:
             set_active_jobs(c, playing)
             if failure is not None:
                 # Let the other matches finish and record their results; the
-                # failed match is retried only on an explicit resume.
+                # failed match is retried only on an explicit resume. A pause the
+                # organizer asked for stays once the failure is settled.
+                if c["status"] == "running":
+                    c["pausedByFailure"] = True
                 c.update(status="pausing" if playing else "paused", error=failure)
                 self._save(c)
                 return

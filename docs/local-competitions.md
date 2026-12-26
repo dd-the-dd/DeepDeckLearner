@@ -114,7 +114,9 @@ the screen. Multiple human opponents are never silently converted to AIs.
 Keep the app running to schedule subsequent matches. Pause finishes the current
 match but dispatches no next match. Engine errors, timeouts and stopped children
 pause the organizer without recording a false loss. Resume reconnects a known
-child or retries only the unfinished match. An application restart preserves
+child or retries only the unfinished match. Ending that match, or disqualifying
+one of its players, settles the failure: the event goes on by itself, unless it was paused on
+purpose. An application restart preserves
 results and requires explicit resume; it never silently relaunches a tournament.
 Dispatch intents and child identifiers are persisted so resume can recover a
 child created immediately before an app crash. Seeds vary per match and retry.
