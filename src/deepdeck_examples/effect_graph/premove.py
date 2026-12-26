@@ -55,6 +55,8 @@ class Plan:
     """The net's and the Engine's view of the position it starts from."""
     index: int = 0
     """The first point not played yet."""
+    sure: bool = False
+    """Whether the line wins in every scenario (`Line.sure`)."""
     refused: set[str] = field(default_factory=set)
     """The policy's moves this plan was already preferred to, in the position it is in now: a play of the
     plan changes that position, so it ends them (`played`)."""
@@ -119,7 +121,7 @@ def make_plan(evaluator: WinShare, line: Line, root: Mapping[str, float], *, ori
     marking = net.settle(root)
     seen = view(net, marking)
     plan = Plan(net, marking if origin is None else origin, line.label, line.value, points,
-                (seen, seen if observed is None else observed))
+                (seen, seen if observed is None else observed), sure=line.sure)
     with contextlib.suppress(ValueError):  # a step the net does not allow in this order: the plan stops before it
         _walk(evaluator, line, marking, points, cap)
     return plan

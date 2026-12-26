@@ -29,6 +29,7 @@ from deepdeck_agent import Agent, Decision, DecisionResponse, Game
 from deepdeck_agent.decisions import Action
 from deepdeck_agent.protocol import DecisionResolvedRequest
 
+from .block_rescue import block_rank, saving_block, size
 from .effect_graph.adversarial import block_parts
 from .effect_graph.petri import (
     PetriNet,
@@ -543,6 +544,7 @@ class NetPlannerAgent(Agent):
         if plan.get("fallback"):
             return await self._fall_back(decision, plan["fallback"], plan["result"])
         finish = decision.first("finishAttackers" if decision.kind == "attackers" else "finishBlockers")
+        rescue: Action | None = None
         taken: dict[str, int] = plan.setdefault("taken", {})  # the attackers blocked so far, by block
         for index, (attacker, blocker, block) in enumerate(plan["todo"]):
             action = self._declare(decision, attacker, blocker, plan["listed"], taken, block)
@@ -552,11 +554,26 @@ class NetPlannerAgent(Agent):
                     taken[action.attacker_id] = block
                 self._explain(decision, action.label or action.id, plan["net"], plan["result"])
                 return decision.choose(action)
+        if decision.kind == "blockers" and not self._sure(decision, plan):
+            rescue = saving_block(decision)
+        if rescue is not None:
+            self.counters["savingBlock"] += 1
+            plan["reason"] = "the attackers left unblocked are lethal, and this block keeps me alive."
+            self._explain(decision, rescue.label or rescue.id, plan["net"], plan["result"])
+            return decision.choose(rescue)
         if finish is None:
             self._unmapped(f"no finish ({decision.kind})")
             return await self._fall_back(decision, "unmapped", plan["result"])
         self._explain(decision, finish.label or finish.id, plan["net"], plan["result"])
         return decision.choose(finish)
+
+    @staticmethod
+    def _sure(decision: Decision, plan: Mapping[str, Any]) -> bool:
+        """Whether the combat's line wins whatever happens (`sure`), read on a net that names every attacker:
+        the sizes of the creatures it does not name are only an average."""
+        attackers = (decision.game.raw.get("combat") or {}).get("attackers") or []
+        names = [getattr(decision.game.permanent(str(a.get("attackerId"))), "name", None) for a in attackers]
+        return bool(plan.get("sure")) and all(_names(name) & plan["listed"] for name in names)
 
     async def _combat_plan(self, decision: Decision) -> dict[str, Any]:
         """The declarations of this combat from the plan's steps before its first pass:
@@ -625,14 +642,14 @@ class NetPlannerAgent(Agent):
             return chosen[0] if chosen else None
         begun = block in (taken or {}).values()
 
-        def power(action: Action) -> float:
+        def order(action: Action) -> tuple[float, tuple[int, float]]:
             card = decision.game.card(action.attacker_id) if action.attacker_id else None
-            return float(getattr(card, "power", 0) or 0)
+            return -size(decision.game, card)[0] if card is not None else 0.0, block_rank(decision, action)
 
-        # The net gives the creatures it cannot name one power, their average: any of them is the one it blocks,
-        # and what gets through is the least when that is the strongest.
-        choices = decision.actions_of("declareBlocker")
-        for action in sorted(choices, key=power, reverse=True) if attacker is None else choices:
+        # The net gives the creatures it cannot name one power, their average, and the copies of a card too: any of
+        # them is the one it blocks, and what gets through is the least when that is the strongest. The copy that
+        # blocks it is the one best at it.
+        for action in sorted(decision.actions_of("declareBlocker"), key=order):
             of = (taken or {}).get(action.attacker_id or "")
             if of != block if begun else of is not None:
                 continue
