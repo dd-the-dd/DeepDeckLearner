@@ -1,6 +1,6 @@
 import type {DeckSummary, ProgrammaticAgent} from './api';
 import {labelMatch} from './SelectionFilters';
-import {formatLabel} from './deck-search';
+import {formatLabel, type DeckFormat} from './deck-search';
 import type {PlaySeat} from './play-preparation';
 
 export type PlayPool = {
@@ -13,7 +13,7 @@ const illegal = (deck: DeckSummary) => deck.legality?.status === 'illegal';
 
 /** Preview only. The local controller remains authoritative and freezes the draw. A deck that
  * cannot be made legal in the format is never drawn at random, and choosing it is refused. */
-export function playPool(seat: PlaySeat, format: 'legacy' | 'commander', agents: ProgrammaticAgent[], localDecks: DeckSummary[]): PlayPool {
+export function playPool(seat: PlaySeat, format: DeckFormat, agents: ProgrammaticAgent[], localDecks: DeckSummary[]): PlayPool {
   const chosen = seat.deckId && seat.deckId !== 'random' ? localDecks.find(deck => deck.id === seat.deckId) : undefined;
   if (chosen && illegal(chosen)) {
     const reason = chosen.legality?.problems[0];

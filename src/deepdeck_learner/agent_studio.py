@@ -23,6 +23,7 @@ from deepdeck_examples.strategic_graph import (
 )
 
 from .entity_selection import labels
+from .formats import FORMAT_ERROR, FORMATS
 
 SCHEMA_VERSION = "deepdeck-programmatic-agent/v1"
 DEFAULT_WEIGHTS = {node.id: node.default for node in STRATEGY_NODES}
@@ -466,8 +467,8 @@ def _save(directory: Path, policy: dict[str, Any]) -> dict[str, Any]:
 def create_agent(root: Path, payload: dict[str, Any]) -> dict[str, Any]:
     name = _clean_text(payload.get("name"), field="Agent name", minimum=2, maximum=64)
     game_format = str(payload.get("format", "legacy")).casefold()
-    if game_format not in {"legacy", "commander"}:
-        raise ValueError("Format must be legacy or commander.")
+    if game_format not in FORMATS:
+        raise ValueError(FORMAT_ERROR)
     profile = str(payload.get("profile", "balanced")).casefold()
     if profile not in PROFILES:
         raise ValueError("Profile must be cautious, balanced, or aggressive.")
@@ -533,8 +534,8 @@ def _update_agent(root: Path, agent_id: str, payload: dict[str, Any]) -> dict[st
                 "This agent changed since you opened it. Reload its latest strategy before saving; your draft has not replaced it."
             )
     game_format = str(payload.get("format", current["format"])).casefold()
-    if game_format not in {"legacy", "commander"}:
-        raise ValueError("Format must be legacy or commander.")
+    if game_format not in FORMATS:
+        raise ValueError(FORMAT_ERROR)
     profile = str(payload.get("profile", current["profile"])).casefold()
     if profile not in PROFILES:
         raise ValueError("Profile must be cautious, balanced, or aggressive.")

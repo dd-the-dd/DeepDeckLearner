@@ -32,6 +32,7 @@ from deepdeck_learner import card_images, deck_legality
 from deepdeck_learner.competition_names import seat_title
 from deepdeck_learner.decision_audit import summarize_decisions
 from deepdeck_learner.experience import ReplayStorageError, write_replay
+from deepdeck_learner.formats import engine_mode
 from deepdeck_learner.local_seats import local_player_ids
 from deepdeck_learner.play_settings import TREE_VARIANTS, game_seed
 from deepdeck_learner.replay_summary import replay_match_summary
@@ -1035,7 +1036,7 @@ async def _one_game(
             "players": players,
         },
         "seed": game_seed(spec, game_index),
-        "gameMode": spec["format"],
+        "gameMode": engine_mode(spec["format"]),
         "maxTurns": int(spec.get("maxTurns", 200)),
         "humanPlayerIds": human_ids,
         "aiControllerByPlayerId": controllers,

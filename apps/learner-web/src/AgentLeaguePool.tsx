@@ -13,12 +13,14 @@ import {
 } from './api';
 import './league-agent-grid.css';
 import Notice from './Notice';
-import { DECK_FORMATS, formatLabel } from './deck-search';
+import { formatLabel } from './deck-search';
 
 export type AgentLeaguePoolProps={account:AccountStatus|null;connection?:LeagueConnection|null;agents:ProgrammaticAgent[];decks?:DeckSummary[];competitions:CompetitionSummary[];jobs:Job[];refresh:()=>void|Promise<void>;openSettings:()=>void;preferredAgentId?:string;capacity?:LeagueCapacity|null};
 /** A send that failed before anything reached the pool: the row stays as chosen and retryable. */
 class RetryableSendError extends Error {}
 const activeJob=(job:Job)=>job.kind==='matchmaking.agent'&&['queued','running'].includes(job.status);
+/** The League runs Legacy and Commander only; Open is a local format. */
+const LEAGUE_FORMATS=['legacy','commander'] as const;
 const sameFormat=(a:string,b:string)=>a.trim().toLowerCase()===b.trim().toLowerCase();
 export function poolAgentStatus(entry:LeagueQueueEntry,jobs:Job[],queue?:LeagueQueue|null):string {
   if(entry.state==='blocked'||entry.error)return 'Needs attention';
@@ -195,7 +197,7 @@ export default function AgentLeaguePool({account,connection,agents,decks=[],comp
       <div className="agent-pool-actions"><button type="button" disabled={busy} onClick={()=>void reloadPool()} aria-label="Refresh League" title="Refresh League">↻</button>{queue&&<button type="button" disabled={locked||queue.status==='pausing'||(queue.status==='paused'&&!queue.entries.some(entry=>entry.state==='queued'))} onClick={()=>void act(async()=>{setQueue(await controlLeagueQueue(queue.status==='paused'?'resume':'pause',queue.revision));})}>{queue.status==='pausing'?'Finishing competitions…':queue.status==='paused'?'Resume pool':'Pause pool'}</button>}</div>
     </header>
     <p className="agent-pool-help">{queue?.strategy==='respect_format'?'Separate round-robin rotations keep the configured places for each format.':queue?.strategy==='random'?'Random selects an available agent for each turn; repeats are possible.':'Round robin gives each available agent a turn in list order.'} Keep the app open. Pausing lets current competitions finish.</p>
-    {supportsFormats&&<details className="agent-format-places"><summary>Places by format{queue?.strategy==='respect_format'?' (active)':''}</summary>{DECK_FORMATS.map(format=><label key={`${format}-${queue?.revision}`}>{formatLabel(format)}<input aria-label={`${format} places`} type="number" min="0" step="1" max={reported?.status==='ready'?reported.limit??undefined:undefined} disabled={locked||!editable} defaultValue={queue!.formatSeats![format]} onKeyDown={event=>{if(event.key==='Enter')event.currentTarget.blur();}} onBlur={event=>{const value=event.currentTarget.value;if(value!==String(queue!.formatSeats![format]))changeFormatSeats(format,value);event.currentTarget.value=String(queue!.formatSeats![format]);}}/></label>)}</details>}
+    {supportsFormats&&<details className="agent-format-places"><summary>Places by format{queue?.strategy==='respect_format'?' (active)':''}</summary>{LEAGUE_FORMATS.map(format=><label key={`${format}-${queue?.revision}`}>{formatLabel(format)}<input aria-label={`${format} places`} type="number" min="0" step="1" max={reported?.status==='ready'?reported.limit??undefined:undefined} disabled={locked||!editable} defaultValue={queue!.formatSeats![format]} onKeyDown={event=>{if(event.key==='Enter')event.currentTarget.blur();}} onBlur={event=>{const value=event.currentTarget.value;if(value!==String(queue!.formatSeats![format]))changeFormatSeats(format,value);event.currentTarget.value=String(queue!.formatSeats![format]);}}/></label>)}</details>}
     {!account?.valid&&<Notice>{account?.reason??'Connect your League API key to add agents.'} <button type="button" onClick={openSettings}>Connect League</button></Notice>}
     {readError&&<Notice tone="error">{readError} Saved agents are not assumed removed.</Notice>}
     {error&&<Notice tone="error" label="League pool error" onDismiss={()=>setError('')}>{error}</Notice>}

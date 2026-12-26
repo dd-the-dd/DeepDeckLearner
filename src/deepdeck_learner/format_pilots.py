@@ -1,6 +1,6 @@
-"""Format pilots: one automatic "Legacy pilot" and one "Commander pilot".
+"""Format pilots: one automatic "Legacy pilot", "Commander pilot" and "Open pilot".
 
-Every Legacy or Commander deck the player imports (local deck, League download or sync, fork,
+Every deck the player imports (local deck, League download or sync, fork,
 variant, assistant import) is added to the mastered decks of its format's pilot, created on demand,
 so the Play, Competition and batch pickers offer "<format> pilot · Playbook" for it at once. A pilot
 is an ordinary programmatic agent found by its `format-pilot` tag (never by name, so renaming it
@@ -46,11 +46,12 @@ from .agent_studio import (
     update_agent,
 )
 from .card_kinds import playable_card_count
+from .formats import OPEN
 from .play_settings import PLAYBOOK_FORMATS
 
 logger = logging.getLogger(__name__)
 
-PILOT_NAMES = {"legacy": "Legacy pilot", "commander": "Commander pilot"}
+PILOT_NAMES = {"legacy": "Legacy pilot", "commander": "Commander pilot", "open": "Open pilot"}
 REGISTRY_FILE = "format-pilots.json"
 BACKGROUND = True
 # A background compile runs in its own process, under the per-match memory cap, and is
@@ -109,7 +110,7 @@ def _deck_format(root: Path, deck_id: str) -> str | None:
 
 
 def pilot_format(root: Path, deck_id: str) -> str | None:
-    """The pilot format of a downloaded deck version: Legacy or Commander, with playable cards."""
+    """The pilot format of a downloaded deck version (`PLAYBOOK_FORMATS`), with playable cards."""
     snapshot = _snapshot(root, deck_id)
     if snapshot is None:
         return None
@@ -138,6 +139,11 @@ def _offered(root: Path) -> set[str]:
     return {str(item) for item in offered} if isinstance(offered, list) else set()
 
 
+def _offer_key(deck_id: str, game_format: str) -> str:
+    """Open offers are kept apart: a deck changed from Legacy to Open still joins the Open pilot."""
+    return f"{OPEN}:{deck_id}" if game_format == OPEN else deck_id
+
+
 def _remember(root: Path, deck_ids: Iterable[str]) -> None:
     offered = sorted(_offered(root) | set(deck_ids))
     path = _registry_path(root)
@@ -161,13 +167,13 @@ def attach_decks(root: Path, deck_ids: Iterable[Any]) -> list[str]:
     """Add these decks to their format pilot (created if missing) and return the ones added.
 
     Skipped: decks already offered once (a removal sticks), decks the pilot already masters, and
-    empty or non-Legacy/Commander decks. A deck another agent masters is attached too."""
+    empty decks or decks of another format. A deck another agent masters is attached too."""
     with _lock:
         offered = _offered(root)
         candidates: dict[str, str] = {}
         for deck_id in dict.fromkeys(str(value) for value in deck_ids if value):
-            game_format = None if deck_id in offered else pilot_format(root, deck_id)
-            if game_format:
+            game_format = pilot_format(root, deck_id)
+            if game_format and _offer_key(deck_id, game_format) not in offered:
                 candidates[deck_id] = game_format
         if not candidates:
             return []
@@ -207,7 +213,7 @@ def attach_decks(root: Path, deck_ids: Iterable[Any]) -> list[str]:
                     },
                 )
             attached.extend(new)
-        _remember(root, attached)
+        _remember(root, [_offer_key(deck_id, candidates[deck_id]) for deck_id in attached])
         return attached
 
 
@@ -261,7 +267,7 @@ def compile_deck_playbook(
 
     game_format = pilot_format(manager.root, deck_id)
     if game_format is None:
-        raise ValueError("Only Legacy and Commander decks with cards have a playbook.")
+        raise ValueError("Only Legacy, Commander and Open decks with cards have a playbook.")
     if not is_loopback_url(engine_url):
         raise ValueError("Compiling a playbook requires a loopback Engine URL.")
     name, cards = manager._cached_playtest_deck(deck_id, game_format)

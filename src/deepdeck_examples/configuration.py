@@ -4,6 +4,8 @@ import os
 
 from deepdeck_agent import AgentConfig, DeckPolicy, PlaySpeed
 
+from deepdeck_learner.formats import engine_mode
+
 
 def _repository_commit() -> str:
     return os.getenv("DEEPDECK_AGENT_COMMIT", "local-worktree").strip() or "local-worktree"
@@ -64,7 +66,7 @@ def programmatic_config(policy: dict[str, object]) -> AgentConfig:
         version=f"0.1.{revision}",
         author="Local DeepDeckLearner user",
         description=str(policy.get("description", "Deterministic deck-specific agent.")),
-        formats=(game_format,),
+        formats=(engine_mode(game_format),),
         agent_type="rules_engine",
         decks=DeckPolicy.one_of(*deck_ids),
         speeds=(PlaySpeed.MS_100, PlaySpeed.SECOND_1, PlaySpeed.SECONDS_10),

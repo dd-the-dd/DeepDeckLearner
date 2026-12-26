@@ -24,10 +24,10 @@ from deepdeck_examples.playbook.inference import deck_counts, deck_families, lis
 
 from .catalogs import _snapshot_items
 from .deck_workshop import _write_json
+from .formats import FORMATS
 
 GROUP_SIMILARITY = 0.75
-FORMATS = ("legacy", "commander")
-_GROUP_ID = re.compile(r"(?:g-[a-f0-9]{12}|auto:(?:legacy|commander):[A-Za-z0-9_.:-]{1,160})")
+_GROUP_ID = re.compile(r"(?:g-[a-f0-9]{12}|auto:(?:legacy|commander|open):[A-Za-z0-9_.:-]{1,160})")
 _DECK_ID = re.compile(r"[A-Za-z0-9_.:-]{1,160}")
 
 

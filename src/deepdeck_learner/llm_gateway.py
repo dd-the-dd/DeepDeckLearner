@@ -53,6 +53,7 @@ from .deck_workshop import (
     update_deck as update_workshop_deck,
 )
 from .format_pilots import deck_imported
+from .formats import FORMATS
 from .league_mcp import league_research
 from .llm_providers import provider_catalog
 from .protected_credentials import read_credentials, write_credentials
@@ -435,7 +436,7 @@ def _tools(context: str = "agent") -> list[dict[str, Any]]:
             "list_decks",
             "List downloaded decks and their exact version ids.",
             {
-                "format": {"type": "string", "enum": ["legacy", "commander"]},
+                "format": {"type": "string", "enum": [*FORMATS]},
                 "search": {"type": "string"},
             },
             ["format"],
@@ -502,7 +503,7 @@ def _tools(context: str = "agent") -> list[dict[str, Any]]:
             "Create a deterministic programmatic agent for downloaded deck versions.",
             {
                 "name": {"type": "string"},
-                "format": {"type": "string", "enum": ["legacy", "commander"]},
+                "format": {"type": "string", "enum": [*FORMATS]},
                 "deck_version_ids": {"type": "array", "items": {"type": "string"}},
                 "profile": {"type": "string", "enum": ["cautious", "balanced", "aggressive"]},
                 "description": {"type": "string"},
@@ -618,7 +619,7 @@ def _tools(context: str = "agent") -> list[dict[str, Any]]:
             "Create an editable local deck, optionally with its complete structured card list in one atomic action. No server publication.",
             {
                 "name": {"type": "string"},
-                "format": {"type": "string", "enum": ["legacy", "commander"]},
+                "format": {"type": "string", "enum": [*FORMATS]},
                 "description": {"type": "string"},
                 "cards": {"type": "array", "items": card_schema, "maxItems": 500},
             },
@@ -629,7 +630,7 @@ def _tools(context: str = "agent") -> list[dict[str, Any]]:
             "Import a complete textual list into a NEW editable local deck. Use lines like '4 Lightning Bolt' and zone headings Commander, Deck, Sideboard, Considering or Companion. Supports 'SB: 1 Card', '4x Card', Arena printing suffixes and repeated basic lands. All names are resolved before saving; invalid lists fail without creating a partial deck. Never publishes or overwrites an existing deck.",
             {
                 "name": {"type": "string"},
-                "format": {"type": "string", "enum": ["legacy", "commander"]},
+                "format": {"type": "string", "enum": [*FORMATS]},
                 "description": {"type": "string"},
                 "deck_list": {"type": "string", "maxLength": 100000},
             },
@@ -649,7 +650,7 @@ def _tools(context: str = "agent") -> list[dict[str, Any]]:
             "Search the public League card catalog with exact advanced filters. A raw query supports o:, t:, id:, mv<=, AND/OR. Results are bounded to 20 cards. For more, repeat the SAME filters with page/page_offset from resultWindow.next; null means no next window. The server catalog may change between reads. Semantic text uses server embeddings only when available; do not claim it ran after an error.",
             {
                 "query": {"type": "string"},
-                "format": {"type": "string", "enum": ["legacy", "commander"]},
+                "format": {"type": "string", "enum": [*FORMATS]},
                 "oracle_contains": {"type": "string"},
                 "semantic_text": {"type": "string"},
                 "types": {"type": "array", "items": {"type": "string"}},
@@ -784,7 +785,7 @@ def _tools(context: str = "agent") -> list[dict[str, Any]]:
             "Search Deep Deck League decks by deck name, creator, or strategic phrase.",
             {
                 "query": {"type": "string"},
-                "format": {"type": "string", "enum": ["legacy", "commander"]},
+                "format": {"type": "string", "enum": [*FORMATS]},
                 "page": {"type": "integer", "minimum": 1, "maximum": 100},
                 "colors": {"type": "string", "description": "Comma-separated colors such as U,B."},
                 "semantic": {

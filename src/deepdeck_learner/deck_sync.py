@@ -14,6 +14,7 @@ from typing import Any
 
 from .deck_edits import check_deck_version
 from .deck_workshop import SCHEMA_VERSION, find_deck, list_decks, store_workspace
+from .formats import FORMATS
 from .league_account import (
     LeagueAccountError,
     LeagueAuthenticationError,
@@ -162,11 +163,12 @@ def _payload(deck: dict[str, Any]) -> dict[str, Any]:
 
 def _site_format(value: Any) -> str:
     """The site may store "Legacy" or nothing; the Learner keys formats in lower case, and the
-    Playbook and agents only recognize "legacy" and "commander"."""
+    Playbook and agents only recognize the formats played here."""
     result = str(value or "").strip().casefold() or "legacy"
-    if result not in {"legacy", "commander"}:
+    if result not in FORMATS:
         raise LeagueAccountError(
-            f"This site deck uses the {value} format; the Learner supports Legacy and Commander."
+            f"This site deck uses the {value} format; the Learner supports Legacy, Commander "
+            "and Open. Change the deck to Open on the site to play any list here."
         )
     return result
 

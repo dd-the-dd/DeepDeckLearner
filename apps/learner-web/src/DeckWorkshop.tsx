@@ -18,7 +18,7 @@ import DeckSyncAll from './DeckSyncAll';
 import {mergeStudyNotes} from './deck-studies';
 import { DeckArtwork, ManaColors } from './DeckVisuals';
 import Notice from './Notice';
-import { formatLabel } from './deck-search';
+import { DECK_FORMATS, formatLabel, isDeckFormat, type DeckFormat } from './deck-search';
 import EmptyState from './EmptyState';
 import FormatPicker from './FormatPicker';
 import {
@@ -45,7 +45,6 @@ import {
   type DeckLibrary as LeagueLibrary,
 } from './api';
 
-type Format = 'legacy' | 'commander';
 type Section = DeckWorkspaceCard['section'];
 
 const cardTags = (text: string) => [...new Set(text.split(',').map(t=>t.trim()).filter(Boolean))];
@@ -427,7 +426,7 @@ export default function DeckWorkshop({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [deckId]);
 
-  async function createNew(format: Format = 'legacy') {
+  async function createNew(format: DeckFormat = 'legacy') {
     setBusy('new'); setError('');
     try { const created = await createDeckWorkspace({ name: `Untitled ${formatLabel(format)} deck`, format }); setEditor(created); await refresh(); }
     catch (reason) { setError(reason instanceof Error ? reason.message : 'The deck could not be created.'); }
@@ -443,8 +442,8 @@ export default function DeckWorkshop({
 
   async function search(event?: FormEvent) {
     event?.preventDefault(); setLoading(true); setError('');
-    // Format is a folder, not a page mode: the League search covers both formats.
-    try { setResults((await Promise.all((['legacy', 'commander'] as const).map((format) => searchDeckPage(query, format)))).flatMap((page) => page.items)); }
+    // Format is a folder, not a page mode: the League search covers every format.
+    try { setResults((await Promise.all(DECK_FORMATS.map((format) => searchDeckPage(query, format)))).flatMap((page) => page.items)); }
     catch (reason) { setError(reason instanceof Error ? reason.message : 'League search failed.'); }
     finally { setLoading(false); }
   }
@@ -467,7 +466,7 @@ export default function DeckWorkshop({
 
   if (reading) return <DeckReader deck={reading} copying={busy === reading.id} error={error} onCopy={() => void openDeck(reading)} onBack={() => { setError(''); setReading(null); }} />;
 
-  const library = downloaded.filter((deck) => deck.format === 'legacy' || deck.format === 'commander');
+  const library = downloaded.filter((deck) => isDeckFormat(deck.format));
   return <div className="deck-workshop deck-workshop-v2">
     <section className="feature-card league-deck-search league-search-bar">
       <header className="feature-heading"><div><span className="section-kicker">Deep Deck League</span><h2>Find a starting point</h2><p>Search public lists, keep a local copy, or fork one into your workshop.</p></div><span className="sync-state"><i />{library.length} available locally</span></header>

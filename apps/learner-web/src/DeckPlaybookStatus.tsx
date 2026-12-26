@@ -2,14 +2,15 @@ import { useEffect, useState } from 'react';
 
 import { checkDeckPlaybook, loadDeckPlaybookStatus, type DeckPlaybookStatus as Status } from './api';
 import AsyncActionButton from './AsyncActionButton';
+import { isDeckFormat } from './deck-search';
 import { playbookStatusLabel } from './playbook-variant';
 import Notice from './Notice';
 
-/** Every Legacy or Commander deck, local, forked or imported from the League, has a shared playbook
+/** Every playable deck, local, forked or imported from the League, has a shared playbook
  * and is played by any of its pilots' "· Playbook" variant (Commander: generic playbook only). */
 export function DeckPlaybookPanel({ deckId, format }: { deckId: string; format?: string }) {
   const kind = (format ?? '').toLowerCase();
-  if (kind !== 'legacy' && kind !== 'commander') return null;
+  if (!isDeckFormat(kind)) return null;
   return <>
     <DeckPlaybookStatus deckId={deckId} format={kind} />
     <small className="muted">Play it with any pilot of this deck as “&lt;pilot&gt; · Playbook”.</small>

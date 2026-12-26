@@ -190,7 +190,7 @@ def create_app(root: Path | None = None) -> FastAPI:
 
     league_rotation = LeagueQueueService(resolved_root, manager)
     session_token = secrets.token_urlsafe(32)
-    # Every imported Legacy/Commander deck joins its format pilot; its playbook compiles here.
+    # Every imported deck joins its format pilot; its playbook compiles here.
     precompiler = PlaybookPrecompiler(manager, local_engine_url)
     register_precompiler(precompiler)
 

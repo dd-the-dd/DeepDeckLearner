@@ -30,6 +30,11 @@ test('a human in the fourth seat moves to an available seat when a Legacy specia
   const updated=agentPlayDraft(old,legacy)!;
   expect(updated.preparations.table.seats).toEqual([{kind:'human',agentId:'',deckId:''},{kind:'agent',agentId:'a',deckId:'random'}]);
 });
+test('an Open pilot sets a two-seat Open table',()=>{
+  const updated=agentPlayDraft(draft(),{id:'o',format:'open',deckVersionIds:['t']} as ProgrammaticAgent)!;
+  expect(updated.preparations.table.format).toBe('open');
+  expect(updated.preparations.table.seats).toHaveLength(2);
+});
 test('an unspecified shortcut only changes mode and a fresh specific shortcut creates the right field',()=>{
   const old=draft();expect(agentPlayDraft(old)?.preparations).toBe(old.preparations);
   expect(agentPlayDraft(null)).toBeNull();

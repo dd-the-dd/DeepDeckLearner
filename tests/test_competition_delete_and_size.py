@@ -381,3 +381,16 @@ def test_terminate_kills_the_whole_worker_tree(tmp_path: Path) -> None:
 
     assert all(gone(proc) for proc in children), "a worker child was orphaned"
     assert manager.get("job-1")["status"] == "stopped"  # type: ignore[index]
+
+
+def test_open_competitions_pair_two_players_for_one_game(tmp_path: Path) -> None:
+    store, _ = service(tmp_path)
+    plan = store.plan(
+        {
+            "type": "round_robin",
+            "format": "open",
+            "entrants": entrants(4),
+        }
+    )
+    assert plan["matches"] == {"min": 6, "max": 6}
+    assert plan["games"] == {"min": 6, "max": 6}

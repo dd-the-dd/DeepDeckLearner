@@ -2,6 +2,7 @@ import type { DeckSummary, ProgrammaticAgent } from './api';
 import AgentPicker, { type AgentChoice } from './AgentPicker';
 import DeckPicker from './DeckPicker';
 import { deckIssues } from './deck-readiness';
+import type { DeckFormat } from './deck-search';
 import type { PlaybookChoice } from './playbook-variant';
 
 export function ParticipantKindPicker({kind, onChange, humanDisabled = false}: {kind: 'human' | 'agent'; onChange: (kind: 'human' | 'agent') => void; humanDisabled?: boolean}) {
@@ -13,7 +14,7 @@ export function ParticipantKindPicker({kind, onChange, humanDisabled = false}: {
  * when the competition starts and kept for all its matches. "Every deck" asks the caller to
  * expand the entrant into one entrant per mastered deck. */
 export function ParticipantDeckPicker({kind, agentId, playbook = false, deckId, agents, decks, format, onAgent, onDeck, onImported, prefix = '', includeFlagged}: {
-  kind: 'human' | 'agent'; agentId: string; playbook?: PlaybookChoice; deckId: string; agents: ProgrammaticAgent[]; decks: DeckSummary[]; format: 'legacy' | 'commander';
+  kind: 'human' | 'agent'; agentId: string; playbook?: PlaybookChoice; deckId: string; agents: ProgrammaticAgent[]; decks: DeckSummary[]; format: DeckFormat;
   onAgent: (choice: AgentChoice) => void; onDeck: (id: string) => void; onImported: () => void | Promise<void>; prefix?: string;
   /** The field's "Include decks with warnings or errors" choice; omitted, the picker offers its own. */
   includeFlagged?: boolean;

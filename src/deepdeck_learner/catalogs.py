@@ -12,6 +12,7 @@ import httpx
 from . import card_images, deck_legality, scryfall
 from .card_kinds import playable_card_count
 from .deck_visuals import deck_cover
+from .formats import FORMAT_ERROR, FORMATS, engine_mode
 from .jobs import is_loopback_url
 from .league_connection import platform_url
 
@@ -58,8 +59,8 @@ def _data(response: httpx.Response) -> Any:
 
 
 def platform_decks(search: str, game_format: str, page: int = 1) -> dict[str, Any]:
-    if game_format not in {"legacy", "commander"}:
-        raise CatalogError("Format must be legacy or commander.")
+    if game_format not in FORMATS:
+        raise CatalogError(FORMAT_ERROR)
     try:
         with httpx.Client(timeout=10.0) as client:
             response = client.get(
@@ -126,8 +127,8 @@ def _with_legality(root: Path, summary: dict[str, Any], deck: dict[str, Any]) ->
 
 def cached_decks(root: Path, search: str, game_format: str, page: int = 1) -> dict[str, Any]:
     """List downloaded deck snapshots when the hosted catalog is unavailable."""
-    if game_format not in {"legacy", "commander"}:
-        raise CatalogError("Format must be legacy or commander.")
+    if game_format not in FORMATS:
+        raise CatalogError(FORMAT_ERROR)
     items = _snapshot_items(root, (game_format,), search)
     page_size = 12
     current_page = max(1, int(page))
@@ -145,9 +146,9 @@ def cached_decks(root: Path, search: str, game_format: str, page: int = 1) -> di
 
 
 def downloaded_decks(root: Path, game_format: str = "") -> list[dict[str, Any]]:
-    if game_format and game_format not in {"legacy", "commander"}:
-        raise CatalogError("Format must be legacy or commander.")
-    formats = (game_format,) if game_format else ("legacy", "commander")
+    if game_format and game_format not in FORMATS:
+        raise CatalogError(FORMAT_ERROR)
+    formats = (game_format,) if game_format else FORMATS
     return [
         {**_with_legality(root, *item), "playbook": _playbook_marker(root, item[0])}
         for item in _snapshot_items(root, formats)
@@ -155,10 +156,10 @@ def downloaded_decks(root: Path, game_format: str = "") -> list[dict[str, Any]]:
 
 
 def _playbook_marker(root: Path, summary: dict[str, Any]) -> dict[str, Any]:
-    """The deck list's Playbook indicator: every Legacy or Commander deck, local, forked or imported from the
+    """The deck list's Playbook indicator: every playable deck, local, forked or imported from the
     League, is offered the shared playbook; `compiled` only says whether its generic playbook
     file exists (the full status, with rules changes, is read on the deck panel)."""
-    if str(summary["format"]).lower() not in {"legacy", "commander"}:
+    if str(summary["format"]).lower() not in FORMATS:
         return {"offered": False}
     from deepdeck_examples.playbook.sources import playbook_path
 
@@ -561,12 +562,12 @@ def active_competitions() -> dict[str, Any]:
 def local_legal_decks(engine_url: str, game_format: str) -> list[dict[str, str]]:
     if not is_loopback_url(engine_url):
         raise CatalogError("Local deck discovery requires a loopback Engine URL.")
-    if game_format not in {"legacy", "commander"}:
-        raise CatalogError("Format must be legacy or commander.")
+    if game_format not in FORMATS:
+        raise CatalogError(FORMAT_ERROR)
     try:
         response = httpx.post(
             f"{engine_url.rstrip('/')}/game/decks/legal",
-            json={"gameMode": game_format, "openingHandSize": 7},
+            json={"gameMode": engine_mode(game_format), "openingHandSize": 7},
             timeout=20.0,
         )
         response.raise_for_status()
