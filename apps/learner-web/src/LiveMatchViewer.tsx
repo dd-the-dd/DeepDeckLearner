@@ -1,6 +1,6 @@
 import { Component, Suspense, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { lazyWithReload } from './stale-build';
-import { loadJob, loadSavedReplay, type DeckPresentation, type Job } from './api';
+import { loadJob, loadLocalCompetition, loadSavedReplay, type DeckPresentation, type Job, type LocalCompetition } from './api';
 import { latestEngineView, type EngineView } from './LocalPixiTable';
 import { replayFrameView } from './LocalPixiReplay';
 import { liveSeats, useMatchContext } from './matchContext';
@@ -31,7 +31,25 @@ function matchFinished(view: EngineView): boolean {
   return Boolean(state?.outcome?.winner) || ['complete', 'completed', 'gameOver'].includes(String(state?.status ?? ''));
 }
 
-export default function LiveMatchViewer({ initialJob, onClose }: { initialJob: Job; onClose: () => void }) {
+/** The job a tournament's viewer watches after `watched`: the next game of the same match, else
+ * another match being played. A match with a human player is never followed: it has hidden hands.
+ * `null` when none is live now; `sameMatch` false while the watched match still has games to play. */
+export function nextTournamentJob(competition: LocalCompetition, watched: { jobId: string; matchId?: string | null }): { jobId: string | null; sameMatch: boolean } {
+  const humans = new Set(competition.entrants.filter(entrant => entrant.kind === 'human').map(entrant => entrant.id));
+  const live = competition.matches.filter(match => match.status === 'playing' && match.jobId && match.jobId !== watched.jobId && !match.players.some(player => player && humans.has(player)));
+  const same = live.find(match => match.id === watched.matchId);
+  const over = !['ready', 'playing'].includes(competition.matches.find(match => match.id === watched.matchId)?.status ?? 'done');
+  return { jobId: (same ?? live[live.length - 1])?.jobId ?? null, sameMatch: Boolean(same) || over };
+}
+
+const NEXT_MATCH_DELAY_MS = 4000;
+/** How long the viewer waits for the next game of the same match before it shows another match. */
+const SAME_MATCH_PATIENCE_MS = 15_000;
+
+/** `onFollow`: the viewer moved on to the tournament's next match (this job). */
+export default function LiveMatchViewer({ initialJob, onClose, onFollow }: { initialJob: Job; onClose: () => void; onFollow?: (job: Job) => void }) {
+  const [jobId, setJobId] = useState(initialJob.id);
+  const [ended, setEnded] = useState(false);
   const [job, setJob] = useState(initialJob);
   const [view, setView] = useState<EngineView | null>(null);
   const [error, setError] = useState('');
@@ -132,7 +150,7 @@ export default function LiveMatchViewer({ initialJob, onClose }: { initialJob: J
     async function poll() {
       let finished = false;
       try {
-        const observed = await loadJob(initialJob.id);
+        const observed = await loadJob(jobId);
         if (!active) return;
         setJob(observed); finished = terminal(observed);
         const details = observed.details;
@@ -144,7 +162,7 @@ export default function LiveMatchViewer({ initialJob, onClose }: { initialJob: J
         const recoveredTail = await recoverCompleted(observed);
         if (!active) return;
         if (!recoveredTail) { finished = false; return; }
-        if (finished) { setNotice(observed.status === 'failed' ? 'The match stopped with an error. Check its diagnostic recording in Replays.' : observed.status === 'stopped' ? 'The session was stopped. Any saved recording is in Replays.' : 'Session finished. The recording is available in Replays.'); setError(''); return; }
+        if (finished) { setNotice(observed.status === 'failed' ? 'The match stopped with an error. Check its diagnostic recording in Replays.' : observed.status === 'stopped' ? 'The session was stopped. Any saved recording is in Replays.' : 'Session finished. The recording is available in Replays.'); setError(''); setEnded(true); return; }
         if (!details?.sessionId || details.sessionStatus === 'finished') { setNotice(newest.current ? 'Game finished · showing its saved replay. The next game appears here when it starts.' : 'Waiting for the next match…'); setError(''); return; }
         const base = new URL(details.engineUrl || 'http://127.0.0.1:8787');
         if (!['http:', 'https:'].includes(base.protocol) || !['127.0.0.1', 'localhost', '[::1]'].includes(base.hostname) || base.username) throw new Error('Only your local Engine can be watched here.');
@@ -181,7 +199,43 @@ export default function LiveMatchViewer({ initialJob, onClose }: { initialJob: J
     }
     void poll();
     return () => { active = false; clearTimeout(timer); abort.abort(); };
-  }, [initialJob.id]);
+  }, [jobId]);
+  // A tournament plays each game or match in its own job: once this one is over and its last
+  // actions were shown, watch the next one with the same view settings.
+  const competitionId = job.details?.competitionId;
+  const matchId = job.details?.competitionMatchId;
+  const pausedRef = useRef(paused);
+  pausedRef.current = paused;
+  const followRef = useRef(onFollow);
+  followRef.current = onFollow;
+  useEffect(() => {
+    if (!ended || !competitionId) return;
+    let active = true;
+    let timer: ReturnType<typeof setTimeout>;
+    let shownAt = 0;
+    async function follow() {
+      try {
+        if (queue.current.length || pausedRef.current) return;
+        shownAt ||= Date.now();
+        const competition = await loadLocalCompetition(competitionId!);
+        const next = nextTournamentJob(competition, { jobId, matchId });
+        if (!active) return;
+        if (next.jobId && (next.sameMatch || Date.now() - shownAt > SAME_MATCH_PATIENCE_MS)) {
+          const following = await loadJob(next.jobId);
+          if (!active) return;
+          for (const seen of [cursors, snapshotCursors, recoveryAttempts, recovered, streamedToEnd, sessions]) seen.current.clear();
+          setEnded(false); setBufferWarning(''); setJob(following); setJobId(following.id);
+          followRef.current?.(following);
+          return;
+        }
+        setNotice(competition.status === 'completed' ? 'The tournament is over. Every recording is in Replays.' : 'Match finished. The next one appears here when it starts.');
+        if (competition.status === 'completed') active = false;
+      } catch { /* The next pass asks again. */ }
+      finally { if (active) timer = setTimeout(() => void follow(), 1500); }
+    }
+    timer = setTimeout(() => void follow(), NEXT_MATCH_DELAY_MS);
+    return () => { active = false; clearTimeout(timer); };
+  }, [ended, competitionId, matchId, jobId]);
   const matchup = job.details?.matchup || job.details?.deckNames?.join(' vs ') || job.label;
   // Seats change only with the match: key them by the players and the job's seats, not by each frame.
   const playerIds = (view?.state?.players ?? []).map(player => player.id).join('|');
