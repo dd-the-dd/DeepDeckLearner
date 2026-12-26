@@ -191,7 +191,8 @@ test('a tournament viewer moves on to the next match when the watched one ends',
   render(<LiveMatchViewer initialJob={first} onClose={vi.fn()} onFollow={follow} />);
   await screen.findByText('Table game-session:1');
   first = { ...first, status: 'completed' } as Job;
-  await act(async () => { await vi.advanceTimersByTimeAsync(9000); });
+  // One step per stage: the match ends, the viewer follows, the new table loads.
+  for (const ms of [1500, 5000, 1500, 1500]) await act(async () => { await vi.advanceTimersByTimeAsync(ms); });
   await screen.findByText('Table game-session:9');
   expect(follow).toHaveBeenCalledExactlyOnceWith(second);
 });
