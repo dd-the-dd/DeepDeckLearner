@@ -211,6 +211,19 @@ class Manager:
         return {"id": str(len(self.requests)), "status": "running"}
 
 
+def test_a_series_rotates_the_opening_seat_without_the_seed_advantage(tmp_path: Path) -> None:
+    (tmp_path / ".deepdeck").mkdir()
+    manager = Manager()
+    store = CompetitionService(tmp_path, manager)
+    c = event("single", 2, playoff_wins=3)
+    store._save(c)
+    for _ in range(3):
+        store.tick(c)
+        result(c, c["matches"][0])
+        c.update(activeJobId=None, activeMatchId=None, activeJobs=[])
+    assert [request["starting_seat"] for request in manager.requests] == [1, 2, 1]
+
+
 def test_human_uses_interactive_job_and_real_human_result(tmp_path: Path) -> None:
     (tmp_path / ".deepdeck").mkdir()
     manager = Manager()
