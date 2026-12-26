@@ -188,6 +188,11 @@ def _options(effect: Mapping[str, Any], decisions: Mapping[str, Mapping[str, Any
         options = [b for o in effect.get("options") or [] if isinstance(o, Mapping)
                    for b in _branches(o.get("effects"), decisions)]
         return options or [()]
+    if kind == "simultaneous":
+        # Goblin Welder swaps: what is sacrificed was there before what enters, so it goes first.
+        inner = sorted((e for e in effect.get("effects") or [] if isinstance(e, Mapping)),
+                       key=lambda e: e.get("kind") != "sacrificePermanent")
+        return _branches(inner, decisions)
     if kind == "conditional":
         # A modal mode (Deceiver Exarch's "untap target permanent you control"): chosen or not.
         return [(), *_branches(effect.get("then"), decisions)]

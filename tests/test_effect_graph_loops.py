@@ -1,9 +1,6 @@
 """Infinite loops read from the Rule IR (`effect_graph.loops`) and their lines (`LineSearch.loop_lines`).
 
-Cards come from the Engine IR fixture (`tests/fixtures/card_ir.json`), except Goblin Welder: the Engine
-does not compile its oracle text yet, so `WELDER` is a hand-built stand-in in the shape of Goblin
-Engineer's activated ability (tap itself; sacrifice target artifact, return target artifact card from my
-graveyard). Replace it with the compiled card once the Engine handles it.
+Cards come from the Engine IR fixtures (`tests/fixtures/card_ir.json`, `combo_ir.json` for Goblin Welder).
 """
 
 from __future__ import annotations
@@ -19,30 +16,9 @@ from deepdeck_examples.effect_graph.lines import line_label, run_lines
 from deepdeck_examples.effect_graph.loops import BATTLEFIELD, GRAVEYARD, Piece, find_loops
 from deepdeck_examples.effect_graph.win import Push
 
-CARDS: dict[str, dict[str, Any]] = json.loads(
-    (Path(__file__).parent / "fixtures" / "card_ir.json").read_text(encoding="utf-8"))["cards"]
-
-_SELF = {"kind": "controllerOf", "object": {"kind": "self"}}
-WELDER: dict[str, Any] = {
-    "name": "Goblin Welder", "typeLine": "Creature — Goblin Artificer", "manaCost": "{R}", "power": "1",
-    "toughness": "1",
-    "rules": [{
-        "kind": "activatedAbility", "source": {"kind": "self"},
-        "costs": [{"kind": "tap", "object": {"kind": "self"}}],
-        "declaration": {"kind": "castingDeclaration", "decisions": [
-            {"id": "targetPermanent", "kind": "chooseTargets", "minimum": 1, "maximum": 1,
-             "candidates": {"kind": "permanents", "controller": _SELF,
-                            "where": {"kind": "cardTypeContains", "value": "Artifact"}}},
-            {"id": "targetCardOperand", "kind": "chooseTargets", "minimum": 1, "maximum": 1,
-             "candidates": {"kind": "cards", "where": {"kind": "cardTypeContains", "value": "Artifact"},
-                            "zone": {"kind": "graveyard", "player": _SELF}}}]},
-        "effects": [
-            {"kind": "sacrificePermanent", "permanent": {"id": "targetPermanent", "kind": "chosenTarget"}},
-            {"kind": "moveCards", "cards": {"id": "targetCardOperand", "kind": "chosenTargets"},
-             "to": {"kind": "battlefield", "player": _SELF, "tapped": False}}],
-    }],
-}
-"""Stand-in IR for Goblin Welder until the Engine compiles it (oracle_machine_failure today)."""
+FIXTURES = Path(__file__).parent / "fixtures"
+CARDS: dict[str, dict[str, Any]] = json.loads((FIXTURES / "card_ir.json").read_text(encoding="utf-8"))["cards"]
+WELDER: dict[str, Any] = json.loads((FIXTURES / "combo_ir.json").read_text(encoding="utf-8"))["cards"]["Goblin Welder"]
 
 
 def card(name: str) -> dict[str, Any]:
