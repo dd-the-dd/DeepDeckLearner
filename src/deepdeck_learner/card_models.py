@@ -15,6 +15,7 @@ from typing import Any
 import httpx
 
 from . import scryfall
+from .blank_cards import LOOKED_UP, complete_blank_cards, is_blank
 from .dependencies import current_revision, engine_binary
 from .league_connection import platform_url
 
@@ -195,6 +196,12 @@ def _recently_unavailable(cached: Any) -> bool:
 
 def enrich_card_characteristics(root: Path, cards: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Fill absent printed P/T from Scryfall without trusting stale deck snapshots."""
+    cards, unknown = complete_blank_cards(root, cards)
+    if unknown:
+        raise CardModelError(
+            f"The deck lists cards without their type, cost or text, and they could not be looked up: "
+            f"{', '.join(unknown[:5])}."
+        )
     cache_path = root / ".deepdeck" / "scryfall-card-characteristics.json"
     try:
         raw_cache = json.loads(cache_path.read_text(encoding="utf-8"))
@@ -506,6 +513,8 @@ def refresh_playtest_deck(
         current = dict(card)
         card_id = card_identifier(card)
         source = sources.get(card_id, {})
+        if is_blank(current):  # Its type, cost and text were looked up above.
+            current.update({name: source[name] for name in LOOKED_UP if name in source})
         if current.get("power") is None and source.get("power") is not None:
             current["power"] = source["power"]
         if current.get("toughness") is None and source.get("toughness") is not None:
