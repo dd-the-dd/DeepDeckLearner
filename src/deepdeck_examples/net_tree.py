@@ -570,9 +570,11 @@ class TurnTreeAgent(NetValueAgent):
                 own = key
             moves.setdefault(key, line)
             names.setdefault(key, name)
-        kept = list(moves)[:max(2, min(CANDIDATES, int(self._left() / self._cost / LEAST)))]
+        most = max(2, min(CANDIDATES, int(self._left() / self._cost / LEAST)))
+        kept = list(moves)[:most]
         if own is not None and own not in kept:
-            kept.append(own)
+            # (with little time, one move more would leave too few playouts for any)
+            kept = [*(kept if most == CANDIDATES else kept[:-1]), own]
         if len(kept) < 2:
             return again(self._left(), prefer) if choice.cut else choice
         if self._left() < LEAST * len(kept) * self._cost:

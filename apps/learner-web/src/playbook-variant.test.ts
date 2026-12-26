@@ -36,7 +36,7 @@ test('status and progress labels', () => {
 });
 
 test('a Playbook v5 option keeps what it knows and its time', () => {
-  for (const playbook of ['v5-known-0.4s', 'v5-discover-20s'] as const) {
+  for (const playbook of ['v5-known-0.4s', 'v5-known-2s', 'v5-discover-20s'] as const) {
     expect(parseAgentOption(agentOptionValue(pilot.id, playbook))).toEqual({ agentId: pilot.id, playbook });
   }
 });
