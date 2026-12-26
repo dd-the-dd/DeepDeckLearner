@@ -39,6 +39,7 @@ from ..deck_profile import (
 )
 from ..dependency import Path, Role, assembled, deck_paths
 from ..effect_graph.cast_profile import cast_profile, subtypes
+from ..effect_graph.cuts import _int
 from .disruption import disruption, object_of, text_of, tokens_of
 
 CROWD = 20
@@ -75,6 +76,14 @@ class Piece:
     """The plan uses its activated ability, not only its body."""
     fuel: int = 0
     """The mana it nets, for one-shot mana."""
+    need: int = 1
+    """How many of its copies the plan needs, for a card it finds by itself."""
+    itself: Mapping[str, Any] | None = None
+    """The card as a permanent, when the plan needs it to stay. `bodies` may be what it makes instead."""
+    makes: int = 0
+    """The tokens it makes, when the plan attacks with them."""
+    again: bool = False
+    """It keeps making them (Field of the Dead): one token gone stops nothing."""
 
 
 @dataclass(frozen=True)
@@ -85,6 +94,14 @@ class Plan:
     """The first turn its mana allows."""
     lasting: bool = False
     """It wins by attacking: a few turns after it is assembled."""
+    mana: int = 0
+    """What it costs in all: before that turn it also needs its fast mana (`fast` cards)."""
+    fast: int = 0
+    given: tuple[Piece, ...] = ()
+    """The cards the plan finds by itself (in the library it mills): nothing to draw, everything to lose."""
+    kept: float = 1.0
+    """What is left of `given`."""
+    order: tuple[str, ...] = ()
 
     @property
     def label(self) -> str:
@@ -92,7 +109,20 @@ class Plan:
 
     def p(self, turn: int | None = None) -> float:
         turn = self.path.turn if turn is None else turn
-        return self.path.p(turn) if turn >= self.first else 0.0
+        if turn < self.first:
+            return 0.0
+        short = self.mana - turn if turn < self.path.turn else 0
+        paid = 1.0 if short <= 0 else sum(assembled((self.fast,), (short,), 0, self.path.size, cards_seen(turn, on_play))
+                                          for on_play in (True, False)) / 2 if self.fast >= short else 0.0
+        return self.path.p(turn) * paid * self.kept
+
+    @property
+    def everything(self) -> tuple[tuple[Piece, ...], ...]:
+        """The pieces by role, the ones it finds by itself last."""
+        return (*self.pieces, self.given) if self.given else self.pieces
+
+    def role(self, i: int) -> str:
+        return self.path.roles[i].label if i < len(self.path.roles) else "the cards it finds by itself"
 
     def undone(self, turn: int, slack: int = 0) -> float:
         """The share of the plan still to come when an answer of this turn is ready (play and draw averaged)."""
@@ -111,13 +141,16 @@ class Plan:
 
     def without(self, dead: Mapping[str, float]) -> Plan:
         """These cards do nothing any more (a share of each, in whole copies)."""
+        kept = self.kept
+        for q in self.given:
+            kept *= 1 - dead.get(q.name, 0.0)
         if not any(dead.get(c) for r in self.path.roles for c, _ in r.cards):
-            return self
+            return replace(self, kept=kept)
         roles = tuple(replace(r, cards=tuple((c, round(n * (1 - dead.get(c, 0.0)))) for c, n in r.cards))
                       for r in self.path.roles)
         # A tutor finds nothing once every copy of a role is dead.
         tutors = self.path.tutors if all(any(n for _, n in r.cards) for r in roles) else 0
-        return replace(self, path=replace(self.path, roles=roles, tutors=tutors))
+        return replace(self, kept=kept, path=replace(self.path, roles=roles, tutors=tutors))
 
 
 @dataclass
@@ -319,7 +352,7 @@ def _hitter(card: Mapping[str, Any]) -> bool:
     if _hand_mana(card):
         return False
     if is_land(card):
-        return any((t["power"] or 0) < 10 for t in tokens_of(card))  # a huge token is its own plan
+        return any((t["power"] or 0) < 10 for t in _fighters(card))  # a huge token is its own plan
     if cheapest_cost(card) > CHEAT_ABOVE:
         return False
     if "Planeswalker" in _front(card.get("typeLine")):
@@ -331,18 +364,49 @@ def _hitter(card: Mapping[str, Any]) -> bool:
         grows = any(m.get("kind") in {"modifyPowerToughness", "setBasePowerToughness"}
                     and (m.get("objects") or {}).get("kind") == "self" for r in rules for m in r.get("modifiers") or [])
         return (object_of(card)["power"] or 0) >= 2 or max(faces, default=0) >= 2 or grows or '"transformPermanent"' in text_of(rules)
-    return not _keyword(card, "storm") and any("Creature" in t["types"] for t in tokens_of(card))
+    return not _keyword(card, "storm") and any("Creature" in t["types"] for t in _fighters(card))
+
+
+def _fighters(card: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """The tokens it makes that attack: some power, or an ability that gives it (not an Eldrazi Spawn)."""
+    return [t for t in tokens_of(card) if (t["power"] is None or t["power"] >= 1) or "staticAbility" in t["keywords"]]
+
+
+def _makes(card: Mapping[str, Any]) -> tuple[int, bool]:
+    """(how many tokens it makes, whether it goes on making them)."""
+    count, again = 0, False
+    for rule in card.get("rules") or []:
+        made = [n for n in _walk(rule) if n.get("kind") == "createTokens"]
+        if not made:
+            continue
+        text, event = text_of(rule), rule.get("event") or {}
+        count += sum(int(_int(n.get("quantity")) or 2) for n in made)
+        gone = any(n.get("kind") == "sacrificePermanent" and (n.get("permanent") or {}).get("kind") == "self" for n in _walk(rule))
+        if gone or rule.get("kind") not in {"activatedAbility", "triggeredAbility"}:
+            continue
+        if event.get("kind") == "sagaChapterReached":
+            count += '"grantAbility"' in text  # one now, one with the last chapter
+            continue
+        events = event.get("events") or [event]
+        again |= rule["kind"] == "activatedAbility" or any(
+            e.get("kind") not in {"enterBattlefield", "spellCast"} or (e.get("object") or {}).get("kind") not in {None, "self"}
+            for e in events)
+    return max(1, count), again
 
 
 def _piece(card: Mapping[str, Any], copies: int, **flags: Any) -> Piece:
     """The card as a piece the deck casts; `flags` say what differs."""
     land = is_land(card)
     permanent = land or not {"Instant", "Sorcery"} & set(_front(card.get("typeLine")).split())
-    tokens = tuple(tokens_of(card))
+    tokens = tuple(_fighters(card))
     body = object_of(card)
     # A creature is its own body; a land or a spell that makes tokens wins with them.
     bodies = (body,) if permanent and ("Creature" in body["types"] or not tokens) else tokens
+    makes, again = _makes(card) if bodies is tokens and tokens else (0, False)
+    if flags.get("bodies") == ():
+        makes = 0
     base: dict[str, Any] = {
+        "itself": body if permanent and flags.get("bodies") != () else None, "makes": makes, "again": again,
         "cast": not land, "hand": not land, "bodies": bodies, "yard_cast": _yard_cast(card), "returns": _returns(card),
         "ability": activates(card, mana=True) and "Creature" not in body["types"],
         "storm": _keyword(card, "storm"), "player": _hits_player(card) > 0 and not permanent,
@@ -378,15 +442,18 @@ class _Builder:
         return {n: c for n, c in self.by_name.items() if test(c)}
 
     def add(self, kind: str, label: str, roles: Sequence[tuple[str, Cards, int, Mapping[str, Any]]], turn: int,
-            tutors: int = 0, *, lasting: bool = False, first: int | None = None) -> None:
-        """`roles`: (label, cards, how many are needed, piece flags: values or functions of the card)."""
+            tutors: int = 0, *, lasting: bool = False, first: int | None = None, extra: int = 0) -> None:
+        """`roles`: (label, cards, how many are needed, piece flags: values or functions of the card).
+        `extra`: mana the plan pays outside its roles."""
         named = tuple(Role(label, tuple(sorted(((n, self.copies[n]) for n in group), key=lambda kv: (-kv[1], kv[0]))),
                            frozenset(), need) for label, group, need, _ in roles)
         pieces = tuple(tuple(_piece(c, self.copies[n], **{k: v(c) if callable(v) else v for k, v in flags.items()})
                              for n, c in group.items()) for _, group, _, flags in roles)
         cast = [list(group.values()) for _, group, _, flags in roles if flags.get("cast") is not False]
+        spends = extra + sum(min((cheapest_cost(c) for c in role), default=0) for role in cast)
         self.plans.append(Plan(Path(kind, label, named, tutors, len(self.cards), turn), pieces,
-                               _start(cast, self.fast) if first is None else first, lasting))
+                               _start(cast, self.fast) if first is None else first, lasting,
+                               spends if kind in {"reanimation", "combo", "giantThreat", "altWin"} else 0, self.fast))
 
     def from_paths(self) -> None:
         for path in deck_paths(self.cards):
@@ -400,7 +467,7 @@ class _Builder:
                         ("reanimation spells", spells, 1, {}),
                         ("creatures to reanimate", groups[1], 1, {"cast": False, "hand": False, "yard": True, "cheated": True,
                                                                   "returns": True, "yard_cast": False})],
-                        path.turn, path.tutors, lasting=True)
+                        path.turn, path.tutors, lasting=True, first=1, extra=1)  # one mana puts the creature there
                 continue
             if path.kind == "altWin" and any(
                     _yard_cast(c) and '"Creature"' in text_of(c.get("rules")) and '"movedOntoBattlefield"' in text_of(c.get("rules"))
@@ -453,10 +520,13 @@ class _Builder:
     def graveyard(self) -> None:
         recur = self.pick(lambda c: _returns(c) or _yard_cast(c) or _keyword(c, "dredge"))
         fills = self.pick(_fills_yard)
+        # The cards that come back win; the ones that only refill the graveyard feed them.
+        wins = {n: c for n, c in recur.items() if _returns(c) or _yard_cast(c) and n not in fills}
+        works = wins if self.count(wins) >= 6 else recur
         if self.count(recur) >= 10 and self.count(fills) >= 4:
             self.add("graveyard", "graveyard engine", [
                 ("cards that fill the graveyard", fills, 1, {"bodies": ()}),
-                ("cards that work from the graveyard", recur, 2,
+                ("cards that work from the graveyard", works, 2,
                  {"cast": False, "hand": False, "yard": True, "cheated": _returns})], 3, lasting=True, first=1)
 
     def big_mana(self) -> None:
@@ -533,12 +603,66 @@ class _Builder:
         return kept
 
 
-def read_deck(cards: Sequence[Mapping[str, Any]]) -> DeckRead:
-    """The deck's plans and resources (the main deck of `cards`). Up to seconds for a deck with loops."""
+def outside_plan(plan: Mapping[str, Any], deck: DeckRead) -> Plan | None:
+    """A plan found elsewhere (a combo search), as this module reads one. None when the deck lacks a piece.
+
+    `{"label": "combo", "turn": 4, "tutors": 0, "order": [str], "pieces": [{"cards": [names], "need": 1,
+    "zones": ["hand", "battlefield"]}]}`: the cards of one piece replace each other, and `zones` are the
+    zones the piece goes through, in order. A piece starting in the library is found by the combo itself:
+    it is not drawn, but graveyard hate or a lock on entering play still stops it (`need` copies of each card). A card that comes back
+    lists "graveyard" before "battlefield", or before "stack" when it is cast from there."""
+    roles, pieces, given, spends = [], [], [], 0
+    for i, piece in enumerate(plan.get("pieces") or []):
+        names = sorted({n for n in piece.get("cards") or [] if n in deck.by_name}, key=lambda n: (-deck.copies[n], n))
+        need = int(piece.get("need", 1))
+        if sum(deck.copies[n] for n in names) < need:
+            return None
+        zones = [str(z) for z in piece.get("zones") or ["hand", "battlefield"]]
+        after = zones[zones.index("graveyard") + 1:] if "graveyard" in zones else []
+        drawn = "hand" in zones
+        flags = {"hand": drawn, "yard": "graveyard" in zones, "returns": "battlefield" in after, "yard_cast": "stack" in after}
+        read = []
+        for name in names:
+            card = deck.by_name[name]
+            cast = drawn and not is_land(card) and bool({"battlefield", "stack"} & set(zones[zones.index("hand") + 1:]))
+            stays = "battlefield" in zones and not _enters(card)
+            read.append(_piece(card, deck.copies[name], **flags, need=need, cast=cast, cheated="battlefield" in zones and not cast,
+                               trigger=any(r.get("kind") == "triggeredAbility" for r in card.get("rules") or []),
+                               **({} if stays else {"bodies": ()})))
+        if zones[0] == "library":
+            given += read
+            continue
+        roles.append(Role(str(piece.get("label") or f"piece {i + 1}"), tuple((n, deck.copies[n]) for n in names), frozenset(), need))
+        pieces.append(tuple(read))
+        spends += min((cheapest_cost(deck.by_name[q.name]) for q in read if q.cast), default=0)
+    if not roles:
+        return None
+    fast = sum(k for n, k in deck.copies.items() if mana_role(deck.by_name[n]) in {"oneShot", "ritual"} or _hand_mana(deck.by_name[n]))
+    path = Path("outside", str(plan.get("label") or "combo"), tuple(roles), int(plan.get("tutors", 0)), len(deck.cards),
+                int(plan.get("turn", 5)))
+    return Plan(path, tuple(pieces), 1, False, spends, fast, tuple(given), order=tuple(str(s) for s in plan.get("order") or ()))
+
+
+def with_plans(deck: DeckRead, plans: Iterable[Mapping[str, Any]]) -> DeckRead:
+    """The deck with the plans found elsewhere (`outside_plan`) besides its own. Its bodies are then no second
+    route unless there are many, and a plan of ours on the same cards is dropped."""
+    found = [p for plan in plans if (p := outside_plan(plan, deck)) and p.p() > 0]
+    if not found:
+        return deck
+    used = {q.name for p in found for group in p.everything for q in group}
+    own = [p for p in deck.plans if p.path.kind != "spells"
+           and not (p.path.kind in {"threats", "explosive"} and sum(q.copies for g in p.pieces for q in g) < MANY_THREATS)
+           and not (p.path.kind in {"combo", "altWin"} and used & {q.name for g in p.pieces for q in g})]
+    return DeckRead(deck.cards, [*found, *own], deck.copies, deck.by_name, deck.ms)
+
+
+def read_deck(cards: Sequence[Mapping[str, Any]], plans: Iterable[Mapping[str, Any]] = ()) -> DeckRead:
+    """The deck's plans and resources (the main deck of `cards`). Up to seconds for a deck with loops.
+    `plans`: plans found elsewhere, see `outside_plan`."""
     began = time.perf_counter()
     main = [c for c in main_deck(cards) if not c.get("isToken")]
     copies = Counter(str(c.get("name")) for c in main)
     by_name = {str(c.get("name")): c for c in main}
-    deck = DeckRead(main, _Builder(main, copies, by_name).build(), copies, by_name)
+    deck = with_plans(DeckRead(main, _Builder(main, copies, by_name).build(), copies, by_name), plans)
     deck.ms = round(1000 * (time.perf_counter() - began), 1)
     return deck

@@ -14,17 +14,19 @@ graph has no arc for most locks (a graveyard replacement, a ban on activations),
   role it can legally hit (its filter, damage against toughness, hexproof...).
 - A permanent that stays turns the matching pieces off. Attacks on mana are the drop of P(the deck's key
   mana), attacks on many spells the drop of P(three live spells by turn 3).
-- **Harm** is the share of the deck's whole win chance that is lost: a plan the card does not touch lowers it.
+- **Harm** is the share of the deck's odds to have a plan ready that is lost: a plan the card does not touch lowers it.
 - **Time.** Used from turn c, a card counts only for the part of the plan not done by then (play and draw
   averaged). A removal still answers a body for `CLOCK` more turns.
 - **The deck answers back**: P(it holds a counterspell, a discard or a removal that stops the card in time)
-  is taken off, exact odds, as if the answer were free to use.
+  is taken off, exact odds. One that costs mana counts half, and half again when it must come the same turn.
+- **What is hit.** The permanent itself, or what it makes: one token gone stops neither a source that makes
+  more nor the other tokens, a sweep sets such a source back by half.
 
 Harm and how often a card is met (`meta_pool`) stay two numbers. The decks a caller passes as `meta_decks`
 are a sample: the counts say how many of these lists play a card, never a share of a metagame.
 
 Simplifications: harm is for the card in hand (`evidence.chanceToHold` is apart); mana counts only for the
-first turn a plan can start; a card's own drawback is not read; the numbers rank, they are not win rates.
+turns before a plan's whole cost is paid; a card's own drawback is not read; the numbers rank, they are not win rates.
 """
 
 from __future__ import annotations
@@ -53,9 +55,9 @@ from ..deck_profile import (
 from ..dependency import LATE_TURN, assembled
 from ..effect_graph.cast_profile import parse_cost
 from .disruption import ONCE, disruption, hits, interacts, object_of, text_of
-from .plans import DeckRead, Piece, Plan, activates, read_deck, union
+from .plans import DeckRead, Piece, Plan, activates, read_deck, union, with_plans
 
-MODEL = 1
+MODEL = 2
 """Raise it when `harm` changes: every stored cell is then stale."""
 CLOCK = 2
 """Turns a body on the table takes to win: a removal used that much later still answers it."""
@@ -66,7 +68,7 @@ CARD_PRICE = 0.9
 COLOUR_ODDS = 0.75
 """A colour is ours when its lands show up this often by turn 3."""
 NARROW_LOSS, NARROW_GAIN = 0.2, 2.0
-"""Sideboard hate takes at least this share of the win chance, and this many times the median deck's."""
+"""Sideboard hate scores at least this, and this many times the median deck's."""
 WEAK = 0.05
 """Below this harm a card is close to dead, and a kind of answer is no weak point."""
 GOOD = 0.2
@@ -87,18 +89,26 @@ FAMILY = {
     "enterTriggers": "locks on enter triggers", "cantAttack": "locks on attacks",
     "hexproofPlayer": "player hexproof", "abilityCounter": "ability counters",
 }
-VERBS = {
-    "graveyard": "exiles cards from the graveyard", "yardLock": "keeps cards out of the graveyard",
-    "yardEnter": "stops creatures from coming back from the graveyard", "yardCast": "stops spells cast from the graveyard",
-    "nameCard": "takes every copy of a card", "uncast": "exiles creatures put into play without being cast",
-    "counter": "counters a spell", "discard": "takes a card from the hand", "removal": "removes a permanent",
-    "landDestruction": "destroys a land", "landType": "turns nonbasic lands into one basic type",
-    "noUntap": "keeps permanents tapped", "untapLimit": "stops lands from untapping",
-    "activation": "stops activated abilities", "spellLimit": "limits each player to one spell a turn",
-    "castBan": "forbids some spells", "tax": "makes spells cost more", "minimumCost": "makes cheap spells cost three",
-    "manaValueLock": "counters every spell of one mana value", "enterTriggers": "stops enter triggers",
-    "cantAttack": "stops attacks", "hexproofPlayer": "stops spells that target the player",
-    "abilityCounter": "counters an ability",
+DOES = {
+    "graveyard": "exiles {n} from the graveyard", "yardLock": "keeps {n} out of the graveyard",
+    "yardEnter": "keeps {n} from entering the battlefield from the graveyard",
+    "yardCast": "stops {n} from being cast from the graveyard", "nameCard": "takes every copy of {n}",
+    "uncast": "exiles {n} when put into play without being cast", "counter": "counters {n}",
+    "discard": "takes {n} from the hand", "landDestruction": "destroys {n}", "landType": "turns {n} into another land type",
+    "noUntap": "keeps {n} tapped", "untapLimit": "stops {n} from untapping together",
+    "activation": "stops the abilities of {n}", "spellLimit": "stops {n} from being cast in the same turn",
+    "castBan": "forbids casting {n}", "tax": "makes {n} cost more", "minimumCost": "makes {n} cost at least three",
+    "manaValueLock": "counters {n}", "enterTriggers": "stops the triggers of {n}", "cantAttack": "stops {n} from attacking",
+    "hexproofPlayer": "stops {n} from targeting the player", "abilityCounter": "counters the ability of {n}",
+}
+"""What a card does, `{n}` being the main cards it hits. Removal says how instead (`REMOVES`)."""
+REMOVES = {"destroy": "destroys {n}", "exile": "exiles {n}", "bounce": "returns {n} to the hand", "damage": "kills {n}",
+           "shrink": "kills {n}", "edict": "forces the sacrifice of {n}"}
+AIMS = {
+    "reanimation": "reanimation", "combo": "combo", "outside": "combo", "giantThreat": "plan to put a huge creature into play",
+    "army": "token army", "altWin": "combo finish", "storm": "storm turn", "graveyard": "graveyard engine",
+    "bigMana": "big mana turns", "landToken": "huge land token", "burn": "burn plan", "explosive": "explosive start",
+    "threats": "attack", "spells": "game plan",
 }
 
 
@@ -128,8 +138,11 @@ def _reach(effect: Mapping[str, Any], piece: Piece, plan: Plan) -> float:
     if kind == "discard":
         return (1.0 if effect.get("chosen") else 0.5) if piece.hand and hits(effect.get("where"), piece.spell) else 0.0
     if kind == "removal":
-        if not any(_kills(effect, body) for body in piece.bodies):
-            return 0.0
+        if not (piece.itself and _kills(effect, piece.itself)):
+            if not any(_kills(effect, body) for body in piece.bodies):
+                return 0.0
+            if piece.makes:
+                return (0.5 if piece.again else 1.0) if effect.get("each") else 0.0 if piece.again else 1 / piece.makes
         spread = plan.path.kind == "threats" and effect["how"] == "edict"  # they keep their best one
         tempo = effect["how"] == "bounce" and piece.cast and not piece.cheated  # it is cast again
         return 0.5 if spread or tempo else 1.0
@@ -140,7 +153,8 @@ def _reach(effect: Mapping[str, Any], piece: Piece, plan: Plan) -> float:
     if kind == "landDestruction":
         return float("Land" in piece.spell["types"] and bool(hits(effect.get("where"), piece.spell)))
     if kind == "abilityCounter":
-        return float(piece.trigger and bool(effect.get("triggered")))
+        # One trigger countered does not stop a source that triggers again.
+        return float(piece.trigger and not piece.again and bool(effect.get("triggered")))
     return 0.0
 
 
@@ -150,7 +164,7 @@ def _dead(effect: Mapping[str, Any], deck: DeckRead, plan: Plan) -> dict[str, fl
     if effect.get("named") or kind == "nameCard":
         return _named(effect, deck, plan)
     out: dict[str, float] = {}
-    for piece in (p for group in plan.pieces for p in group):
+    for piece in (p for group in plan.everything for p in group):
         accepts, off = bool(hits(where, piece.spell)), False
         if kind == "yardLock":
             off = piece.yard
@@ -165,7 +179,7 @@ def _dead(effect: Mapping[str, Any], deck: DeckRead, plan: Plan) -> dict[str, fl
         elif kind == "castBan":
             off = piece.cast and accepts
         elif kind == "enterTriggers":
-            off = accepts and plan.path.kind in {"combo", "altWin", "graveyard", "explosive"} and (
+            off = accepts and plan.path.kind in {"combo", "altWin", "graveyard", "explosive", "outside"} and (
                 '"enterBattlefield"' in text_of(deck.by_name[piece.name].get("rules")))
         elif kind == "cantAttack":
             off = bool(piece.bodies) and all(hits(where, b) for b in piece.bodies)
@@ -190,7 +204,7 @@ def _dead(effect: Mapping[str, Any], deck: DeckRead, plan: Plan) -> dict[str, fl
 def _named(effect: Mapping[str, Any], deck: DeckRead, plan: Plan) -> dict[str, float]:
     """One name is chosen: the card whose loss hurts the plan most, among those the effect can stop."""
     kind, options = effect["kind"], []
-    for piece in (p for group in plan.pieces for p in group):
+    for piece in (p for group in plan.everything for p in group):
         if not hits(effect.get("where"), piece.spell):
             ok = False
         elif kind == "nameCard":
@@ -312,13 +326,14 @@ def _colour_screw(card: Mapping[str, Any], effect: Mapping[str, Any], deck: Deck
 class Harm:
     kind: str
     loss: float
-    """The share of the deck's win chance it takes, its turn counted, before the deck answers back."""
+    """The share of the plans' odds it takes, its turn counted, before the deck answers back."""
     turn: int
     cards: int = 0
     opening: bool = False
     from_hand: bool = False
     each: bool = False
     colors: tuple[str, ...] = ()
+    how: str = ""
     plan: str = ""
     plan_kind: str = ""
     role: str = ""
@@ -333,6 +348,8 @@ class Harm:
     """The same loss if it were always in time."""
     response: float = 0.0
     """P(the deck holds something that stops it)."""
+    whole: tuple[str, ...] = ()
+    """The pieces a removal hits themselves, not only a token they make."""
 
     @property
     def value(self) -> float:
@@ -388,19 +405,49 @@ class _Joined:
 
     @staticmethod
     def yard(plan: Plan) -> dict[str, float]:
-        return {q.name: 1.0 for group in plan.pieces for q in group if q.yard}
+        return {q.name: 1.0 for group in plan.everything for q in group if q.yard}
 
     def fire(self, i: int, plan: Plan, left: float) -> list[tuple[float, Plan]]:
         """The plan after the effect, `left` of it still to come: (probability, plan) pairs."""
         role, share, _, dead = self.hits[i]
         if self.empties(plan):
             return [(left * YARD_RESTART, plan.without(self.yard(plan))), (1 - left * YARD_RESTART, plan)]
+        if role == len(plan.pieces) and not dead:  # what the plan finds by itself is gone
+            return [(left * share, replace(plan, kept=0.0)), (1 - left * share, plan)]
         if dead:
             return [(left, plan.without(dead)), (1 - left, plan)]
         if role < 0:
             return [(1.0, plan)]
         more = 2 if self.effect.get("each") and plan.path.kind == "threats" else 1
         return [(left * share, plan.need_more(role, more)), (1 - left * share, plan)]
+
+
+def _paid_cards(effect: Mapping[str, Any], deck: DeckRead) -> tuple[str, ...]:
+    """The cards an attack on the mana hits: lands, or the spells that cost more."""
+    kind, where, names = effect["kind"], effect.get("where"), []
+    for name, card in deck.by_name.items():
+        land = is_land(card)
+        if kind in {"landDestruction", "noUntap", "untapLimit"}:
+            hit = land and hits(where, deck.objects[name])
+        elif kind == "abilityCounter":
+            hit = land and _fetch_targets(card)
+        else:
+            hit = not land and hits(where, deck.objects[name]) and (kind != "minimumCost" or cheapest_cost(card) < effect["amount"])
+        if hit:
+            names.append(name)
+    return tuple(sorted(names, key=lambda n: (-deck.copies[n], n)))
+
+
+def _together(parts: Sequence[_Joined]) -> _Joined:
+    """The lasting effects of one card, all at once (Grafdigger's Cage: no entering and no casting from there)."""
+    found = []
+    for of_plan in zip(*(j.hits for j in parts), strict=True):
+        dead: dict[str, float] = {}
+        for _, _, _, d in of_plan:
+            dead.update({n: max(share, dead.get(n, 0.0)) for n, share in d.items()})
+        role, _, names, _ = max(of_plan, key=lambda x: len(x[3]))
+        found.append((role, 1.0, tuple(n for n in names if n in dead), dead))
+    return _Joined(parts[0].effect, tuple(found), min(j.mana for j in parts), min(j.spells for j in parts), ())
 
 
 def _join(effect: Mapping[str, Any], deck: DeckRead) -> _Joined:
@@ -411,12 +458,18 @@ def _join(effect: Mapping[str, Any], deck: DeckRead) -> _Joined:
         if once:
             best, where, share, names = plan.p(), -1, 0.0, ()
             restart = kind == "graveyard" and effect.get("count") is None and plan.path.kind == "graveyard"
-            for i, group in enumerate(plan.pieces):
+            for i, group in enumerate(plan.everything):
                 reach = {q.name: _reach(effect, q, plan) for q in group}
                 part = sum(q.copies * reach[q.name] for q in group) / max(1, sum(q.copies for q in group))
                 if part <= 0:
                     continue
-                after = plan.p() - part * (plan.p() - plan.need_more(i).p()) - restart * part * YARD_RESTART
+                if i == len(plan.pieces):  # a card with a spare copy survives an answer that hits one
+                    many = effect.get("each") or kind == "graveyard" and effect.get("count") is None
+                    reach = {q.name: reach[q.name] if many or q.copies <= q.need else 0.0 for q in group}
+                    part = max(reach.values())
+                    after = plan.p() * (1 - part)
+                else:
+                    after = plan.p() - part * (plan.p() - plan.need_more(i).p()) - restart * part * YARD_RESTART
                 if after < best:
                     best, where, share = after, i, part
                     names = tuple(q.name for q in sorted(group, key=lambda q: (-q.copies, q.name)) if reach[q.name])
@@ -426,7 +479,9 @@ def _join(effect: Mapping[str, Any], deck: DeckRead) -> _Joined:
             cast = {q.name for group in plan.pieces for q in group if q.cast}
             dead = {**{n: s for n, s in dead_spells.items() if n in cast}, **dead}
             role = next((i for i, r in enumerate(plan.path.roles) if any(dead.get(c) for c, _ in r.cards)), -1)
-            in_role = {c for c, _ in plan.path.roles[role].cards} if role >= 0 else set()
+            if role < 0 and any(dead.get(q.name) for q in plan.given):
+                role = len(plan.pieces)
+            in_role = {q.name for q in plan.everything[role]} if role >= 0 else set()
             names = tuple(sorted((n for n in dead if n in in_role), key=lambda n: (-dead[n] * deck.copies[n], n)))
             found.append((role, 1.0, names, dead))
     stopped = tuple(sorted(dead_spells, key=lambda n: (-dead_spells[n] * deck.copies[n], n)))
@@ -434,7 +489,7 @@ def _join(effect: Mapping[str, Any], deck: DeckRead) -> _Joined:
 
 
 def _lost(uses: Sequence[tuple[_Joined, int]], deck: DeckRead, *, always: bool = False) -> float:
-    """The share of the win chance these effects take together, each from its turn."""
+    """The share of the plans' odds these effects take together, each from its turn."""
     lead = max(deck.plans, key=lambda q: q.p())
     after, mana, spells = [], 1.0, 1.0
     for i, plan in enumerate(deck.plans):
@@ -479,10 +534,13 @@ def _effect_harm(effect: Mapping[str, Any], deck: DeckRead) -> tuple[Harm, _Join
         turn = int(way["turn"])
         found = Harm(
             effect["kind"], _lost([(joined, turn)], deck), turn, int(way["cards"]), bool(way.get("openingHand")),
-            bool(effect.get("fromHand")), bool(effect.get("each")), tuple(effect["colors"]), plan.label, plan.path.kind, plan.path.roles[role].label if on_plan else resource,
-            names if on_plan else joined.stopped, resource, plan.deadline(room), plan.undone(turn, room), raw)
+            bool(effect.get("fromHand")), bool(effect.get("each")), tuple(effect["colors"]), str(effect.get("how", "")),
+            plan.label, plan.path.kind, plan.role(role) if on_plan else resource,
+            names if on_plan else joined.stopped or _paid_cards(effect, deck), resource, plan.deadline(room), plan.undone(turn, room), raw)
         if best is None or found.value > best.value:
             best = found
+    if best and effect["kind"] == "removal":
+        best = replace(best, whole=tuple(q.name for group in plan.pieces for q in group if q.itself and _kills(effect, q.itself)))
     return (best, joined) if best and best.loss >= 0.005 else None
 
 
@@ -494,9 +552,13 @@ def _answers_back(card: Mapping[str, Any], harm: Harm, deck: DeckRead) -> float:
     stays = not {"Instant", "Sorcery"} & set(target["types"]) and harm.kind not in ONCE
     for name, rows in deck.rows.items():
         found = _stops([r for r in rows if r["kind"] == "removal"] if harm.opening else rows, target, stays=stays)
-        if found and found[1] <= max(1, harm.turn) + stays:
-            # An answer that costs mana slows the deck down as well: half.
-            count += deck.copies[name] * found[2] * (0.5 if found[1] else CARD_PRICE)
+        if not found or found[1] > max(1, harm.turn) + (stays and found[0] == "removes"):
+            continue
+        # An answer that costs mana slows the deck down as well: half. A discard, or a counterspell to pay for,
+        # is in time on the same turn only when the deck plays first.
+        ready = max(1, found[1]) if found[0] == "takes" else found[1]
+        first = 0.5 if found[0] != "removes" and ready >= max(1, harm.turn) and stays else 1.0
+        count += deck.copies[name] * found[2] * (0.5 if found[1] else CARD_PRICE) * first
     return holding(max(1, harm.turn), round(count), len(deck.cards)) if round(count) else 0.0
 
 
@@ -514,6 +576,11 @@ def harm(card: Mapping[str, Any], rows: Sequence[Mapping[str, Any]], deck: DeckR
             best = memo[key][0]
     if best is None:
         return None
+    locks = [text_of(r) for r in rows if r["kind"] not in {*ONCE, "manaValueLock"}]
+    parts = [memo[k] for k in locks if memo[k]]
+    if len(parts) > 1 and best.kind not in ONCE:
+        joined = _together([j for _, j in parts])
+        best = replace(best, loss=_lost([(joined, best.turn)], deck), raw=_lost([(joined, 0)], deck, always=True))
     return replace(best, response=round(_answers_back(card, best, deck), 4))
 
 
@@ -692,50 +759,88 @@ def _start(h: Harm) -> str:
     return "from the opening hand" if h.opening else "for free" if h.turn == 0 else f"from turn {h.turn}"
 
 
-def _target_words(h: Harm) -> str:
-    if " / " in h.role:
-        return "its " + _names(h.role.split(" / "), 2)
-    return "its mana" if h.resource == "mana" else "its spells" if h.resource else "its threats" if h.role == "threats" else f"its {h.role}"
+def _list(names: Sequence[str], word: str = "and") -> str:
+    return names[0] if len(names) == 1 else ", ".join(names[:-1]) + f" {word} " + names[-1]
+
+
+def _objects(h: Harm, deck: DeckRead, most: int = 3) -> list[str]:
+    """The main cards hit, or what they make when only that is hit."""
+    plan = next(p for p in deck.plans if p.label == h.plan)
+    pieces = {q.name: q for group in plan.everything for q in group} if h.kind == "removal" else {}
+    out = []
+    for name in h.pieces[:most]:
+        piece = pieces.get(name)
+        alone = piece is not None and piece.makes and not (piece.itself and name in h.whole)
+        out.append(f"the {'tokens' if h.each else 'token'} of {_short(name)}" if alone else _short(name))
+    return out
+
+
+def _says(name: str, h: Harm, deck: DeckRead, who: str) -> str:
+    """The card, the piece it hits, the consequence and the turn it must be there by."""
+    # An answer that acts once hits one of them. "Karn, the Great Creator" is Karn here: the evidence has whole names.
+    hit = [n.split(",")[0] for n in _objects(h, deck)] or [f"{who} cards"]
+    does = (REMOVES[h.how] if h.kind == "removal" else DOES[h.kind]).format(
+        n=_list(hit, "or" if h.kind in ONCE and not h.each else "and"))
+    if h.each:
+        does += " at once"
+    effect = "stops" if h.raw >= 0.6 else "weakens" if h.raw >= 0.3 else "slows down"
+    aim = "mana" if h.resource == "mana" else "spells" if h.resource else AIMS[h.plan_kind]
+    when = "it is used" if h.kind in ONCE else "it is in play"
+    return f"{_short(name)} {does}: it {effect} {who} {aim} if {when} by turn {max(1, h.deadline)}."
 
 
 def _evidence(h: Harm, deck: DeckRead) -> dict[str, Any]:
     return {
         "answer": h.kind, "family": _family(h), "plan": h.plan_kind, "role": h.role, "pieces": list(h.pieces),
-        "harm": round(h.value, 4), "winChance": round(deck.whole, 4), "winChanceAfter": round(deck.whole * (1 - h.loss), 4),
+        "hits": _objects(h, deck, 8), "harm": round(h.value, 4), "scoreMeaning": "a ranking score from the net, not a win rate",
+        "planOdds": round(deck.whole, 4), "planOddsAfter": round(deck.whole * (1 - h.loss), 4),
         "lossIfInTime": round(h.raw, 4), "inTime": round(h.in_time, 4), "turn": h.turn, "deadline": h.deadline,
         "extraCards": h.cards, "openingHand": h.opening, "deckAnswers": h.response,
     }
 
 
-def _why(name: str, h: Harm, deck: DeckRead) -> list[str]:
-    hit = f": {_names(h.pieces)}" if h.pieces else ""
-    why = [f"{_short(name)} {VERBS[h.kind]} and hits {_target_words(h)}{hit}."]
+def _why(h: Harm, deck: DeckRead, who: str) -> list[str]:
     plan = next(p for p in deck.plans if p.label == h.plan)
+    why = []
     if not h.resource:
-        why.append(f"The deck has {plan.label} ready by turn {plan.path.turn} in {_pct(plan.p())} of games.")
+        why.append(f"{who.capitalize()} {AIMS[plan.path.kind]} needs {_needs(plan)}, together by turn {plan.path.turn} "
+                   f"in {_pct(plan.p())} of draws.")
+        if plan.order:
+            why.append("In order: " + ", then ".join(plan.order) + ".")
         others = [p for p in deck.plans if p is not plan]
         second = max(others, key=lambda p: p.p(), default=None)
-        why.append(f"It has another way to win: {second.label}, {_pct(second.p())} by turn {second.path.turn}." if second
-                   else "It has no second way to win that we can read.")
+        why.append(f"There is another way to win, not hit the same way: {_needs(second)}." if second
+                   else "There is no second way to win that we can read.")
     elif h.resource == "mana":
-        why.append("It counts the spells the deck can no longer pay for in time.")
-    why.append(f"It works {_start(h)}; after turn {h.deadline} it stops less than half of the games.")
+        why.append("It counts the spells that can no longer be paid for in time.")
+    late = f" That is often too late: half of the plan is done by turn {max(1, h.deadline)}." if h.turn > max(1, h.deadline) else ""
+    why.append(f"It works {_start(h)}.{late}")
     if h.response >= 0.05:
-        why.append(f"The deck holds something that stops it in {_pct(h.response)} of games.")
+        why.append(f"{who.capitalize()} own answers to it are in hand in {_pct(h.response)} of draws.")
     return why
+
+
+def _needs(plan: Plan) -> str:
+    """The cards of each role of a plan."""
+    parts = []
+    for role in plan.path.roles:
+        names = [_short(n).split(",")[0] for n, k in role.cards if k]
+        shown = " or ".join(names[:3]) + (" or another" if len(names) > 3 else "")
+        parts.append(f"{role.need} of {shown}" if role.need > 1 else shown)
+    return ", plus ".join(parts)
 
 
 def threats(cards: Sequence[Card], pool: Iterable[Card], sideboard_pool: Iterable[Card] = (), *,
             met: Mapping[str, Mapping[str, Any]] | None = None, everyone: Mapping[str, float] | None = None,
-            deck: DeckRead | None = None, limit: int = 20) -> dict[str, Any]:
+            deck: DeckRead | None = None, plans: Iterable[Mapping[str, Any]] = (), limit: int = 20) -> dict[str, Any]:
     """`cards`: the compiled deck, one entry per physical card. `pool`: any compiled cards (those of
     `meta_pool` for a metagame sample, passed again as `met` for the counts). `everyone`: `baseline` over
     reference decks, to tell sideboard hate from cards good against everyone. `deck`: `read_deck(cards)`
-    when it is stored. Items: "hate", "general" ("threat" without `everyone`), "pair", "noWeakPoint" (a
+    when it is stored. `plans`: plans found elsewhere, such as combos (`plans.outside_plan`). Items: "hate", "general" ("threat" without `everyone`), "pair", "noWeakPoint" (a
     kind of answer that does little), "ownAnswer", "sideboard"."""
     began = time.perf_counter()
     pool_cards = distinct(pool)
-    deck = deck or read_deck(cards)
+    deck = with_plans(deck, plans) if deck else read_deck(cards, plans)
     rows = read_pool(pool_cards.values())
     found = column(pool_cards, rows, deck)
     # Cards that do about the same: those met more often first.
@@ -754,16 +859,18 @@ def threats(cards: Sequence[Card], pool: Iterable[Card], sideboard_pool: Iterabl
             continue
         usual = None if everyone is None else everyone.get(name, 0.0)
         kind = "threat" if usual is None else "hate" if h.value >= max(NARROW_LOSS, NARROW_GAIN * usual) else "general"
-        why = _why(name, h, deck)
+        why = _why(h, deck, "your")
         if usual is not None:
-            why.append(f"It takes {_pct(h.value)} here and {_pct(usual)} from the median deck of the sample.")
+            why.append("It does far more here than against the median deck of the sample." if kind == "hate"
+                       else "It does not stand out here: it is about as good against the median deck of the sample."
+                       if h.value < NARROW_GAIN * usual else "Few decks fear it, and it only does a little here.")
         seen = None
         if met is not None:
             row = met.get(name, {})
             seen = {k: row.get(k, 0) for k in ("lists", "groups", "copies", "main", "side", "sampleLists", "sampleGroups")}
             why.append(f"{seen['lists']} of the {seen['sampleLists']} lists of the local sample play it (a sample, not metagame shares).")
         items.append({"type": kind, "cards": [name], "missing": [], "score": round(min(1.0, h.value), 4),
-                      "title": f"{_short(name)} hits {_target_words(h)} and takes {_pct(h.value)} of this deck's win chance.",
+                      "title": _says(name, h, deck, "your"),
                       "why": why, "evidence": {**_evidence(h, deck), "everyone": usual, "met": seen,
                                                "chanceToHold": round(holding(0 if h.opening else max(h.turn, h.deadline)), 4),
                                                "similar": [n for n in same[PER_KIND:15] if found[n].value >= WEAK]}})
@@ -776,7 +883,7 @@ def threats(cards: Sequence[Card], pool: Iterable[Card], sideboard_pool: Iterabl
         if most < WEAK:
             items.append({"type": "noWeakPoint", "cards": [], "missing": [], "score": round(most, 4),
                           "title": f"No weak point: {family}.",
-                          "why": [f"The best card of this kind takes {_pct(most)} of the deck's win chance."],
+                          "why": ["No card of this kind in the pool does more than slow this deck down."],
                           "evidence": {"family": family, "bestHarm": round(most, 4)}})
     own = distinct(c.get("definition", c) for c in cards)
     items += _own_answers(own, deck, top, pool_cards, "ownAnswer")
@@ -807,9 +914,8 @@ def _pairs(found: Mapping[str, Harm], rows: Mapping[str, Sequence[Mapping[str, A
                 out.append((both, gain, a, b, ha, hb))
     out.sort(key=lambda x: (-x[0], -x[1], x[2], x[3]))
     return [{"type": "pair", "cards": [a, b], "missing": [], "score": round(both, 4),
-             "title": f"{_short(a)} and {_short(b)} together take {_pct(both)} of this deck's win chance.",
-             "why": [f"{_short(a)} alone takes {_pct(ha.loss)}, {_short(b)} {_pct(hb.loss)}, before the deck answers back.",
-                     f"One hits {_target_words(ha)}, the other {_target_words(hb)}."],
+             "title": f"{_short(a)} and {_short(b)} together do much more than either alone.",
+             "why": [_says(a, ha, deck, "your"), _says(b, hb, deck, "your")],
              "evidence": {"together": round(both, 4), "alone": [round(ha.loss, 4), round(hb.loss, 4)], "gain": round(gain, 4)}}
             for both, gain, a, b, ha, hb in out[:most]]
 
@@ -835,7 +941,8 @@ def disrupts(cards: Sequence[Card], meta_decks: Sequence[Mapping[str, Any]], *, 
              ours: DeckRead | None = None, limit: int = 60) -> dict[str, Any]:
     """Which of our disruption cards are good against which decks: the cells of `threats`, by row.
 
-    `cards`: our compiled deck, `isSideboard` marking the sideboard. `meta_decks`: `{"name", "cards"}` lists;
+    `cards`: our compiled deck, `isSideboard` marking the sideboard. `meta_decks`: `{"name", "cards"}` lists,
+    with `"plans"` for those found elsewhere (`plans.outside_plan`);
     near-identical ones count once (`group_decks`). `reads`: stored `read_deck`s by index in `meta_decks`.
     Items: "summary" (per deck: our best cards, or that we have no good answer, and what to bring in and take
     out), "answer" (one card against one deck) and "breadth" (one card against the sample). The swaps are a
@@ -853,7 +960,8 @@ def disrupts(cards: Sequence[Card], meta_decks: Sequence[Mapping[str, Any]], *, 
     summaries, answers, seen = [], [], []
     for members in group_decks(meta_decks):
         first = members[0]
-        deck = reads.get(first) or read_deck(meta_decks[first]["cards"])
+        more = meta_decks[first].get("plans") or ()
+        deck = with_plans(reads[first], more) if first in reads else read_deck(meta_decks[first]["cards"], more)
         title = str(meta_decks[first].get("name") or f"deck {first + 1}")
         cells = column(all_cards, rows, deck)
         worth = {n: h.value * cast_odds(all_cards[n], h, ours) for n, h in cells.items()}
@@ -865,7 +973,7 @@ def disrupts(cards: Sequence[Card], meta_decks: Sequence[Mapping[str, Any]], *, 
         dead = [n for n in reversed(order) if copies["main"][n] and n not in ours_wins and worth.get(n, 0.0) < WEAK]
         out_slots = sum(copies["main"][n] for n in dead)
         bring = [n for n in best if copies["side"][n]]
-        why = [f"{_short(n)} hits {_target_words(cells[n])}, {_start(cells[n])}, best by turn {cells[n].deadline}." for n in best[:5]]
+        why = [_says(n, cells[n], deck, "their") for n in best[:5]]
         if bring:
             why.append(f"Suggestion: bring in {_names(bring, 5)}.")
         if dead:
@@ -874,7 +982,7 @@ def disrupts(cards: Sequence[Card], meta_decks: Sequence[Mapping[str, Any]], *, 
         summaries.append({
             "type": "summary", "cards": best[:5], "missing": [], "score": round(worth.get(order[0], 0.0), 4) if order else 0.0,
             "title": f"Against {title}: {good}." if best else f"Against {title}: no good answer.",
-            "why": why or ["None of our cards takes a real part of its win chance."],
+            "why": why or ["None of our cards does more than slow this deck down."],
             "evidence": {
                 "deck": title, "lists": len(members), "similarLists": [str(meta_decks[i].get("name")) for i in members[1:]],
                 "noGoodAnswer": not best, "plans": [{"label": p.label, "turn": p.path.turn, "odds": round(p.p(), 4)} for p in deck.plans],
@@ -886,9 +994,9 @@ def disrupts(cards: Sequence[Card], meta_decks: Sequence[Mapping[str, Any]], *, 
             h = cells[n]
             answers.append({
                 "type": "answer", "cards": [n], "missing": [], "score": round(worth[n], 4),
-                "title": f"{_short(n)} is {'strong' if worth[n] >= 0.4 else 'good' if worth[n] >= GOOD else 'fair'} against {title}: "
-                         f"it hits {_target_words(h)}.",
-                "why": _why(n, h, deck),
+                "title": f"{_short(n)} is {'strong' if worth[n] >= 0.4 else 'good' if worth[n] >= GOOD else 'fair'} against {title}. "
+                         f"{_says(n, h, deck, 'their')}",
+                "why": _why(h, deck, "their"),
                 "evidence": {**_evidence(h, deck), "deck": title, "castInTime": round(worth[n] / h.value, 4), "chanceToHold": have[n],
                              "copies": {s: copies[s][n] for s in ("main", "side")}, "rules": rules_version(all_cards[n])}})
     breadth = []
@@ -899,7 +1007,7 @@ def disrupts(cards: Sequence[Card], meta_decks: Sequence[Mapping[str, Any]], *, 
         breadth.append({
             "type": "breadth", "cards": [n], "missing": [], "score": round(len(strong) / max(1, len(seen)), 4),
             "title": f"{_short(n)} really hurts {len(strong)} of the {len(seen)} decks of the sample and is close to dead against {len(weak)}.",
-            "why": [f"Good against {_names(strong, 5)}." if strong else "It takes less than a fifth of the win chance of every deck.",
+            "why": [f"Good against {_names(strong, 5)}." if strong else "It is no real answer to any deck of the sample.",
                     f"Close to dead against {_names(weak, 5)}." if weak else "It is never close to dead."],
             "evidence": {"hurts": strong, "dead": weak, "decks": len(seen), "median": round(median(w.get(n, 0.0) for _, w in seen), 4)
                          if seen else 0.0, "where": side, "copies": {s: copies[s][n] for s in ("main", "side")}}})

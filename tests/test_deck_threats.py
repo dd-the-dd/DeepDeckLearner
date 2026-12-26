@@ -5,8 +5,9 @@ from __future__ import annotations
 import json
 
 from deepdeck_examples.deck_insights.disruption import disruption
-from deepdeck_examples.deck_insights.plans import read_deck
+from deepdeck_examples.deck_insights.plans import _piece, read_deck
 from deepdeck_examples.deck_insights.threats import (
+    _reach,
     baseline,
     castable,
     column,
@@ -128,3 +129,84 @@ def test_versions_change_with_rules_and_baseline_is_a_median():
     rows, cards = read_pool(POOL), distinct(POOL)
     columns = [column(cards, rows, read_deck(d)) for d in (REANIMATOR, BEARS, BEARS)]
     assert baseline(columns, rows)["Void"] == 0.0
+
+
+def lock(name, *modifiers):
+    return card(name, "{1}", "Artifact", [{"kind": "staticAbility", "source": {"kind": "self"}, "modifiers": [m]} for m in modifiers])
+
+
+NO_ENTER = {"kind": "prohibitEnterBattlefieldFromZones", "where": CREATURE, "zones": ["graveyard", "library"]}
+NO_CAST = {"kind": "prohibitCastFromZones", "where": None, "zones": ["graveyard", "library"]}
+
+
+def test_a_lock_on_entering_from_the_graveyard_closes_reanimation():
+    cage = lock("Cage", NO_ENTER, NO_CAST)
+    found = column(distinct([cage, VOID]), read_pool([cage, VOID]), read_deck(REANIMATOR))
+    assert found["Cage"].raw == found["Void"].raw == 1.0
+    assert found["Cage"].value == found["Void"].value
+
+
+def test_the_locks_of_one_card_count_together():
+    # Half of the cards that come back enter by themselves, half are cast from there.
+    crawler = card("Crawler", "{B}", "Creature — Zombie", [{
+        "kind": "triggeredAbility", "source": {"kind": "self"}, "event": {"kind": "upkeep", "zone": {"kind": "graveyard"}},
+        "effects": [{"kind": "moveCards", "cards": {"kind": "self"}, "to": {"kind": "battlefield"}}]}], "2", "2")
+    ghost = card("Ghost", "{B}", "Creature — Spirit", [
+        {"kind": "keywordAbility", "source": {"kind": "self"}, "ability": {"kind": "escape"}}], "2", "2")
+    fill = card("Fill", "{B}", "Sorcery", [{"kind": "spellAbility", "source": {"kind": "self"},
+                                           "effects": [{"kind": "mill", "player": ME, "count": {"kind": "integer", "value": 4}}]}])
+    pool = [lock("Enter", NO_ENTER), lock("Cast", NO_CAST), lock("Both", NO_ENTER, NO_CAST)]
+    cells = column(distinct(pool), read_pool(pool), read_deck([SWAMP] * 24 + [crawler] * 8 + [ghost] * 8 + [fill] * 20))
+    assert cells["Both"].raw == 1.0 > max(cells[n].raw for n in ("Enter", "Cast") if n in cells)
+
+
+def token_land(name, event):
+    return card(name, line="Land", rules=[{"kind": "triggeredAbility", "source": {"kind": "self"}, "event": event, "effects": [
+        {"kind": "createTokens", "quantity": {"kind": "integer", "value": 1}, "controller": ME, "token": {
+            "types": ["Creature"], "subtypes": ["Zombie"], "colors": ["Black"], "power": {"kind": "integer", "value": 2},
+            "toughness": {"kind": "integer", "value": 2}}}]}])
+
+
+def test_one_token_gone_does_not_stop_its_source():
+    plan = read_deck(BEARS).plans[0]
+    field = _piece(token_land("Field", {"kind": "permanentEntered", "where": {"kind": "cardTypeContains", "value": "Land"}}), 4)
+    once = _piece(token_land("Tomb", {"kind": "enterBattlefield", "object": {"kind": "self"}}), 4)
+    one, sweep = disruption(KILL)[0], {**disruption(KILL)[0], "each": True}
+    ruin = {"kind": "removal", "how": "destroy", "where": {"kind": "cardTypeContains", "value": "Land"}}
+    assert field.again and not once.again
+    assert [_reach(one, p, plan) for p in (field, once)] == [0.0, 1.0]
+    assert _reach(sweep, field, plan) == 0.5
+    assert _reach(ruin, field, plan) == 1.0  # the land itself
+
+
+def test_a_plan_from_outside_shows_its_weak_point():
+    combo = {"label": "bear loop", "turn": 4, "order": ["cast Bear", "return Giant"], "pieces": [
+        {"cards": ["Bear"], "need": 1, "zones": ["hand", "battlefield"]},
+        {"cards": ["Giant"], "zones": ["library", "graveyard", "battlefield"]}]}
+    deck = [SWAMP] * 40 + [BEAR] * 19 + [GIANT]
+    assert "Void" not in {n for i in threats(deck, POOL)["items"] for n in i["cards"]}
+    found = threats(deck, POOL, plans=[combo])
+    top = next(i for i in found["items"] if i["cards"] == ["Void"])
+    assert top["evidence"]["hits"] == ["Giant"] and top["evidence"]["plan"] == "outside"
+    assert "In order: cast Bear, then return Giant." in top["why"]
+    assert threats(deck, POOL, deck=read_deck(deck), plans=[combo])["items"] == found["items"]
+    assert len(read_deck(deck, [{"pieces": [{"cards": ["Absent"]}]}]).plans) == len(read_deck(deck).plans)
+
+
+def test_titles_name_the_piece_and_the_turn_and_no_win_rate():
+    found = threats(REANIMATOR, POOL)
+    top = next(i for i in found["items"] if i["cards"] == ["Void"])
+    assert top["title"].startswith("Void keeps Giant out of the graveyard: it stops your reanimation if it is in play by turn ")
+    words = json.dumps([[i["title"], i["why"]] for i in found["items"]])
+    assert "win chance" not in words and "win rate" not in words
+    assert all("%" not in i["title"] for i in found["items"])
+
+
+def test_a_spare_copy_survives_one_answer():
+    def hurt(need):
+        combo = {"label": "loop", "turn": 4, "pieces": [{"cards": ["Giant"], "zones": ["hand", "stack"]},
+                                                        {"cards": ["Bear"], "need": need, "zones": ["library", "battlefield"]}]}
+        deck = read_deck([SWAMP] * 40 + [GIANT] * 18 + [BEAR] * 2, [combo])
+        return column(distinct([KILL]), read_pool([KILL]), deck).get("Kill")
+
+    assert hurt(1) is None and hurt(2).raw == 1.0
