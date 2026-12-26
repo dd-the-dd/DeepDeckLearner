@@ -153,6 +153,22 @@ def _aura_granted_abilities(definition: Mapping[str, Any]) -> list[Mapping[str, 
     return out
 
 
+def _printed_tests(where: Any) -> bool:
+    """A filter made only of tests a card's printed characteristics settle, with a number in it (its
+    power, its toughness, its mana value compared with a constant)."""
+    if not isinstance(where, Mapping):
+        return False
+    kind = where.get("kind")
+    if kind in {"and", "or", "not"}:
+        operands = [where.get("operand")] if kind == "not" else list(where.get("operands") or [])
+        settled = [o for o in operands if isinstance(o, Mapping) and
+                   (o.get("kind") in {"cardTypeContains", "subtypeContains"} or _printed_tests(o))]
+        return len(settled) == len(operands) and any(_printed_tests(o) for o in operands)
+    return kind == "compare" and (where.get("left") or {}).get("kind") in {"powerOf", "toughnessOf", "manaValueOf"} and \
+        ((where.get("left") or {}).get("object") or {"kind": "candidate"}).get("kind") == "candidate" and \
+        (where.get("right") or {}).get("kind") == "integer"
+
+
 def _types_accept(types: frozenset[str], where: Any) -> bool | None:
     """Whether a permanent of card types `types` passes a filter's type tests: True or False
     when they settle it, None when other tests (a colour, a power, a name) decide."""
@@ -225,6 +241,15 @@ def _paid_x(definition: Mapping[str, Any]) -> bool:
     """A card with an activated ability that announces X and pays it in its costs."""
     return any(isinstance(rule, Mapping) and rule.get("kind") == "activatedAbility" and _x_in_costs(rule)
                for rule in definition.get("rules") or [])
+
+
+TOKEN_TIMES = "tokenTimes:"
+
+
+def _token_extra(weight: Expr) -> bool:
+    """The part of an arc that is there only with a token multiplier (`BuilderCore.times_tokens`)."""
+    return isinstance(weight, Least) and isinstance(weight.b, Lin) and \
+        any(place.startswith(TOKEN_TIMES) for _, place, _ in weight.b.terms)
 
 
 class BuilderCore:
@@ -461,6 +486,9 @@ class BuilderCore:
         """(guard, side, card, present): a guard on a card being on the battlefield, its terms
         read once every kind of the card is registered (`until_returns`)."""
         self._count_guards: list[tuple[Guard, str, str, float]] = []
+        self._tally_guards: list[tuple[Guard, str, str | None, Any, float]] = []
+        """(guard, side, card left out, filter, count) of each guard on how many permanents of a side
+        a filter accepts (`tally_guard`), read again once every kind is known."""
         """(guard, side, kind, n): a guard on how many creatures of a kind are in play (at most 1,
         or at least `n`), its terms read once combat has made the pair places (`_pump_variants`)."""
         self._departed_arcs: dict[str, list[tuple[str, Any, list[tuple[str, Expr]]]]] = defaultdict(list)
@@ -490,6 +518,11 @@ class BuilderCore:
         """Trigger place -> the place its event fills with its value (`_event_amount`)."""
         """Trigger places split per creature kind that enters (`trig:...@kind`): an Equipment's
         "whenever a creature enters, you may attach this to it" knows which creature."""
+        self.not_built: set[tuple[str, str, str, str]] = set()
+        """(trigger place, side, card, zone) `card_trigger` could not build: each counted once."""
+        self.token_times: dict[str, tuple[int, int]] = {}
+        """Per player, a replacement that multiplies the tokens made for them: (the factor, the most
+        copies of it the player may have in play), `times_tokens`; `tokenTimes:<player>` counts them."""
         self.watchers: list[dict[str, Any]] = []
         self.attached_deaths: list[tuple[str, str, str]] = []
         self.attached_zones: dict[str, set[str]] = {}
@@ -509,6 +542,9 @@ class BuilderCore:
         self.delayed_returns: set[tuple[str, str, str]] = set()
         """(side, card, step): a card that died returns to its owner's hand at the beginning of the
         next such step (`delayed_return_moves`)."""
+        self.delayed_flickers: dict[str, tuple[str, str, str, str | None, float]] = {}
+        """Owed place -> (owner, card, step, the source a reward goes to or None, its +1/+1
+        counters): a card exiled that returns at the beginning of the next such step."""
         self.graveyard_type_counts: set[str] = set()
         """The players whose graveyard's card types a static counts (`graveyard_types`)."""
         self._entering: tuple[str, str] | None = None
@@ -829,6 +865,37 @@ class BuilderCore:
         terms = tuple((-1.0, p, False) for p in dict.fromkeys(places) if p != anchor and p in self.net.places)
         return Lin(1.0 if present else 0.0, terms, floor=-BIG_GUARD)
 
+    def permanent_terms(self, side: str, where: Any, without: str | None = None) -> list[tuple[float, str, bool]]:
+        """The permanents `side` controls that a filter accepts, as terms to add up: every place a
+        creature of an accepted kind is in while in play (its card's tests, its kind's keywords),
+        and an accepted noncreature card ready or tapped. A permanent no list names (an unlisted
+        token) is not counted. `without`: a card left out ("another")."""
+        places: list[str] = []
+        for (q, kind), info in sorted(self.net.kinds.items()):
+            card = str(info.get("card") or kind)
+            definition = self.definitions.get(side, {}).get(card) or \
+                (self.definitions.get(_other(side), {}).get(card) if kind.startswith("stolen:") else None)
+            if q == side and definition is not None and card != without and (
+                    where is None or self.kind_accepts(definition, info, where)):
+                places += in_play_places(self.net, side, kind)
+        for card, definition in sorted(self.definitions.get(side, {}).items()):
+            if card != without and not _is_type(definition, "Creature") and self._matches(definition, where):
+                places += [f"{zone}:{side}:{card}" for zone in ("bf", "tapped") if f"{zone}:{side}:{card}" in self.net.places]
+        return [(1.0, place, False) for place in dict.fromkeys(places)]
+
+    def tally_guard(self, side: str, where: Any, op: str, least: float, without: str | None = None) -> Guard:
+        """A guard on how many permanents of `side` a filter accepts (`permanent_terms`), its terms
+        read again once every kind is registered."""
+        terms = self.permanent_terms(side, where, without)
+        anchor = terms[0][1] if terms else self.net.place(f"none:{side}", "rule", side, conserved=False)
+        guard = Guard(anchor, op, self._tally_rhs(anchor, side, without, where, least))
+        self._tally_guards.append((guard, side, without, where, least))
+        return guard
+
+    def _tally_rhs(self, anchor: str, side: str, without: str | None, where: Any, least: float) -> Lin:
+        return Lin(least, tuple((-c, place, h) for c, place, h in self.permanent_terms(side, where, without)
+                                if place != anchor), floor=-BIG_GUARD)
+
     def stolen_kind(self, side: str, owner: str, kind: str) -> str:
         """The kind on `side` of a creature of `owner`'s `kind` that `side` gains control of: an
         equal stolen kind already made (the same card, keywords and body), else `stolen:{kind}`."""
@@ -899,6 +966,22 @@ class BuilderCore:
                 out.append((place, Least(amount, Lin(weight.const * 1e6, tuple((c * 1e6, p, h) for c, p, h in weight.terms)))))
         return out
 
+    def times_tokens(self, side: str, arcs: list[tuple[str, Expr]]) -> list[tuple[str, Expr]]:
+        """The arcs of tokens an effect makes under `side`'s control (their places, counts and
+        enter triggers), as many times as its token multipliers say ("twice that many of those
+        tokens are created instead", CR 614.1a, `_token_multiplier`): with k copies in play, the
+        amount times factor**k. The amount as printed, then for the j-th copy the
+        (factor - 1) * factor**(j - 1) more it brings, each arc only while that copy is there."""
+        if side not in self.token_times:
+            return arcs
+        factor, most = self.token_times[side]
+        place = f"{TOKEN_TIMES}{side}"
+        out = list(arcs)
+        for copy in range(most):
+            there = Lin(-BIG_GUARD * copy, ((BIG_GUARD, place, False),))  # 0 without this copy
+            out += [(p, Least(w, there)) for p, w in arcs] * ((factor - 1) * factor ** copy)
+        return out
+
     def signal(self, event: str, entering: str | None = None) -> list[tuple[str, Expr]]:
         """The trigger places an event feeds, one token per source on the battlefield (in the
         graveyard for a trigger that works from there, `from_graveyard`); a trigger split per kind
@@ -919,6 +1002,14 @@ class BuilderCore:
         for place, s, card, where in self.enter_listeners.get(side, []):
             if _types_accept(kinds, where) is False or (arc := self._fed(place, s, card, entering)) is None:
                 continue
+            if entering is not None and _printed_tests(where):
+                # a filter the card itself settles ("a creature with power 2 or less"), its printed
+                # body read as it enters
+                info = self.net.kinds.get((side, entering)) or {}
+                body = self.definitions.get(side, {}).get(str(info.get("card") or entering)) or \
+                    self.definitions.get(side, {}).get(entering)
+                if body is not None and not self._matches(body, where):
+                    continue
             if entering is not None:
                 quiet, always = self._quiet_places(side, entering, s, land="Land" in kinds and "Creature" not in kinds)
                 if always:
@@ -940,10 +1031,24 @@ class BuilderCore:
 
     def cast_signal(self, side: str, definition: Mapping[str, Any]) -> list[tuple[str, Expr]]:
         """The spell-cast triggers a cast of `definition` by `side` feeds: those whose spell filter
-        ("an instant or sorcery spell", `cast_filters`) accepts it."""
-        return [(place, weight) for place, weight in self.signal(f"spellCast:{side}")
-                if place.split("@", 1)[0] not in self.cast_filters
-                or self._matches(definition, self.cast_filters[place.split("@", 1)[0]])]
+        ("an instant or sorcery spell", `cast_filters`) accepts it, and those an effect created
+        this turn ("whenever you cast a creature spell this turn", `installed`), once per time it
+        was created."""
+        created = [(spec["pending"], tokens(listener)) for listener, spec in self.installed.items()
+                   if spec["event"].get("kind") == "spellCast" and side in self.event_sides(spec["event"], spec["side"])
+                   and self._matches(definition, spec["event"].get("where"))]
+        return [*((place, weight) for place, weight in self.signal(f"spellCast:{side}")
+                  if place.split("@", 1)[0] not in self.cast_filters
+                  or self._matches(definition, self.cast_filters[place.split("@", 1)[0]])), *created]
+
+    @staticmethod
+    def event_sides(event: Mapping[str, Any], side: str) -> list[str]:
+        """The players an event of `side`'s trigger names: its controller, their opponent, or both."""
+        from .graph import other
+
+        player = (event.get("player") or {}).get("kind")
+        return [other(side)] if player in {"opponent", "opponentsOf"} else \
+            [side] if player in {"controllerOf", "you"} else [side, other(side)]
 
     def _quiet_places(self, side: str, entering: str, listener: str, *, land: bool = False) -> tuple[list[str], bool]:
         """The places of the statics that keep `entering` (a card, kind or token of `side`'s)
@@ -1027,7 +1132,7 @@ class BuilderCore:
         for side in self.net.players:
             perms = f"perms:{side}"
             taken = sum([w.constant() or 1.0 for p, w in t.inputs if p == perms])
-            given = sum([w.constant() or 1.0 for p, w in t.outputs if p == perms])
+            given = sum([w.constant() or 1.0 for p, w in t.outputs if p == perms and not _token_extra(w)])
             if taken <= given:
                 # another permanent entering as one leaves (a creature whose cast returns one of
                 # mine to hand): the one taken from the battlefield to a named zone has left

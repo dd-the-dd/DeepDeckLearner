@@ -67,6 +67,16 @@ def _enchant_filter(definition: Mapping[str, Any]) -> Any:
     return None
 
 
+def _enchants_own(definition: Mapping[str, Any]) -> bool:
+    """An Aura that may enchant only a permanent of its controller's ("enchant creature you
+    control"): the enchant keyword names a controller beside its filter, or in it."""
+    if "controller" in str(_enchant_filter(definition)):
+        return True
+    return any(isinstance(rule, Mapping) and (rule.get("ability") or {}).get("kind") == "enchant" and
+               ((rule.get("ability") or {}).get("controller") or {}).get("kind") in {"controllerOf", "you"}
+               for rule in definition.get("rules") or [])
+
+
 def _per_attachment(definition: Mapping[str, Any]) -> tuple[float, float]:
     """The power and toughness a creature gains per permanent attached to it, from a static on
     itself whose amount counts the permanents attached to it (`k * count` or `count`)."""
@@ -122,7 +132,7 @@ class AttachmentsBuilder(ZonesBuilder):
         # go on the other side's creature (a bonus on a creature that cannot block anyway)
         owners = [other(side) if malus else side]
         definition_of_aura = self.definitions.get(side, {}).get(name, {})
-        if "controller" not in str(_enchant_filter(definition_of_aura)):
+        if not _enchants_own(definition_of_aura):
             owners.append(side if malus else other(side))
         # "whenever enchanted creature deals damage, you gain that much life": its controller gains
         # what the creature deals on whichever side it is (`_foreign_lifegain`), a line of its own
@@ -197,7 +207,7 @@ class AttachmentsBuilder(ZonesBuilder):
         where = _enchant_filter(definition)
         if not any((s, n) == (side, name) for _, s, n in self.attached_deaths) or "Creature" not in str(where):
             return [base]
-        owners = [side, *([other(side)] if "controller" not in str(where) else [])]
+        owners = [side, *([] if _enchants_own(definition) else [other(side)])]
         out = []
         for (q, kind), info in sorted(self.net.kinds.items(), key=lambda item: (owners.index(item[0][0])
                                                                                if item[0][0] in owners else 9, item[0][1])):

@@ -13,6 +13,7 @@ from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import replace
 from typing import Any
 
+from .petri_build_core import _token_extra
 from .petri_build_targets import TargetsBuilder
 from .petri_ir import (
     _is_type,
@@ -1034,6 +1035,40 @@ class ZonesBuilder(TargetsBuilder):
                 guards=[now, Guard(owed, ">=", const(1)), Guard(grave, "<=", const(0))],
                 inputs=[(owed, tokens(owed))]))
 
+    def delayed_flicker_moves(self) -> None:
+        """A permanent exiled by an effect that returns it at the beginning of the next end step
+        (`_owed_from_exile`, CR 603.7): once that step of either player comes, the card enters as a
+        new object under its owner's control (CR 400.7), just arrived, its enter triggers fired
+        (`_picked_enter`). "If it entered under your control, put a +1/+1 counter on this": the
+        source's kind grows while the source is there (its own kind; one an Aura or a keyword
+        moved to another kind gets none, an under-approximation).
+        Approximations: one exiled during that very step returns in it, not at the next one; and a
+        position read while a card is owed does not say so (the card stays in exile there)."""
+        from .graph import other
+
+        for owed, (owner, name, step, source, counters) in sorted(self.delayed_flickers.items()):
+            definition = self.definitions.get(owner, {}).get(name) or {}
+            now = Guard(phase_place(owner, step), ">=",
+                        Lin(1.0, ((-1.0, phase_place(other(owner), step), False),), floor=-BIG_GUARD))
+            outputs = self.enter_arcs(owner, name, definition)
+            if source is not None and (owner, source) in self.net.kinds:
+                grows = self.net.place(f"trig:{owner}:{source}:returned", "event", owner, "it returned under your control")
+                there = Lin(0.0, tuple((1e6, p, h) for _, p, h in self.on_battlefield(owner, source).terms))
+                outputs.append((grows, Least(const(1), there)))
+                reward = {"effects": [{"kind": "putCounters", "counter": "+1/+1", "permanent": {"kind": "self"},
+                                       "count": {"kind": "integer", "value": counters}}]}
+                if f"trigger:{owner}:{source}:returned" not in self.net.transitions:
+                    grow = Transition(f"trigger:{owner}:{source}:returned", "trigger", owner, source,
+                                      f"{source} gets its counter", urgent=True, inputs=[(grows, const(1))],
+                                      provenance={"card": source, "path": "returned"})
+                    self.self_pumps(grow, owner, source, reward)
+                    self.net.add(grow)
+            t = self.net.add(Transition(
+                f"{owed}:return", "return", owner, name, f"{name} returns ({step})", urgent=True, guards=[now],
+                inputs=[(owed, const(1)), (f"exile:{owner}", Least(const(1), tokens(f"exile:{owner}")))],
+                outputs=outputs, provenance={"card": name, "returns": name, "picks": name, "delayed": step}))
+            self._picked_enter(t)
+
     def artifacts_leave(self) -> None:
         """An artifact creature that leaves the battlefield (it dies in combat, it is destroyed,
         sacrificed, exiled or bounced) leaves its controller's artifact count too, as it entered
@@ -1061,7 +1096,7 @@ class ZonesBuilder(TargetsBuilder):
                     t.outputs.append((f"creaturesDied:{side}", const(1)))
             for side in {side for side, _, _ in self._leaving(t)}:
                 taken = [w for p, w in t.inputs if p == f"perms:{side}"]
-                given = sum(w.constant() or 1.0 for p, w in t.outputs if p == f"perms:{side}")
+                given = sum(w.constant() or 1.0 for p, w in t.outputs if p == f"perms:{side}" and not _token_extra(w))
                 # one input of the count and none back: as many as it takes (a sweep's included)
                 gone = taken[0] if len(taken) == 1 and not given else \
                     const(max(1.0, sum(w.constant() or 1.0 for w in taken) - given))

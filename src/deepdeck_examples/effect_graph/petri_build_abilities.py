@@ -100,7 +100,8 @@ def _on_event_controller(effects: Any) -> bool:
                (node.get("object") or {}).get("kind") in TRIGGERING_OBJECTS for node in _walk(effects))
 
 
-PLAYER_EVENTS = {"cardDrawn": "a card drawn", "lifeGained": "life gained", "playerDiscardedCard": "a card discarded"}
+PLAYER_EVENTS = {"cardDrawn": "a card drawn", "lifeGained": "life gained", "playerDiscardedCard": "a card discarded",
+                 "cardsDiscarded": "one or more cards discarded"}
 """Player events the net signals (`player_signals`), with their trigger label."""
 
 
@@ -698,6 +699,18 @@ class AbilitiesBuilder(CastsBuilder):
             # until that step comes (`delayed_return_moves`)
             self.delayed_returns.add((side, name, returns))
             t.outputs.append((self.net.place(f"returns:{side}:{name}:{returns}", "rule", side), const(1)))
+        if (rule.get("triggerLimit") or {}).get("kind") == "onceEachTurn":
+            # "this ability triggers only once each turn": its first resolution of the turn (one
+            # per copy in play) does it, the others nothing. A position read in the middle of a
+            # turn does not say it already did: it may do it once more there
+            fired = self.net.place(f"fired:{side}:{name}:{index}", "rule", side, conserved=False)
+            copies = tuple((1.0, p, False) for _, p, _ in self.on_battlefield(side, name).terms)
+            t.guards.append(Guard(fired, "<=", Lin(-1.0, copies, floor=0.0)))
+            t.outputs.append((fired, const(1)))
+            self.net.add(Transition(
+                f"{t.id}:limited", "trigger", side, name, f"{name} trigger (once each turn, already done)",
+                urgent=True, inputs=[(place, const(1))], guards=[Guard(fired, ">=", Lin(0.0, copies, floor=1.0))],
+                provenance={"card": name, "ability": index, "path": f"rules[{index}].triggerLimit", "declined": True}))
         counted = _creature_count_guards(rule.get("condition"), side)
         if counted is not None:
             # "if <a player> controls no creatures" (an intervening if, CR 603.4): the trigger
@@ -814,7 +827,10 @@ class AbilitiesBuilder(CastsBuilder):
     def player_signals(self) -> None:
         """A player's life gain (each event, CR 119.9) and discard (each card discarded, CR
         701.9a) fire the triggers that listen to that player: one token per copy of the
-        listening card on the battlefield, per card discarded. Draws: `draw_signals`."""
+        listening card on the battlefield, per card discarded; "one or more cards" once per move
+        that discards (the cards an effect asks a player for are discarded one move each,
+        `discard_requests`: such a trigger fires for each of them, more than the rules give it when
+        one effect takes several). Draws: `draw_signals`."""
         for t in self.net.transitions.values():
             for side in self.net.players:
                 gained = [w for p, w in t.outputs if p == f"lifeGained:{side}" and w.constant() != 0]
@@ -833,6 +849,8 @@ class AbilitiesBuilder(CastsBuilder):
                         t.outputs += [(place, Lin(0.0, tuple((c * (cards or 1.0), q, h) for c, q, h in weight.terms)))
                                       if isinstance(weight, Lin) else (place, weight)
                                       for place, weight in self.signal(f"playerDiscardedCard:{side}")]
+                        t.outputs += [(place, weight if w.constant() is not None else Least(weight, w))
+                                      for place, weight in self.signal(f"cardsDiscarded:{side}")]
 
     def combat_signals(self) -> None:
         """A creature's own combat triggers (CR 508.1m: when it attacks; CR 510.3a: when it deals
@@ -1114,7 +1132,9 @@ class AbilitiesBuilder(CastsBuilder):
         copy = bool(plan["copied"])
         if q != side or definition is None or zone not in {"gy", "exile"} or \
                 (copy and not _is_type(definition, "Creature")):
-            self.net.unclassified["trigger:eventCard:notBuilt"] += 1
+            if (place, q, card, zone) not in self.not_built:  # once, not per move that reaches it
+                self.not_built.add((place, q, card, zone))
+                self.net.unclassified["trigger:eventCard:notBuilt"] += 1
             return None
         at = f"{place}@{card}" + ("" if zone == "gy" else f":{zone}")
         if at in self.net.places:
@@ -1138,13 +1158,13 @@ class AbilitiesBuilder(CastsBuilder):
             token = self.copy_kind(q, card, plan["copy"])
             info = self.net.kinds[(q, token)]
             ready = "haste" in info["keywords"]
-            outputs += [(f"creatures:{q}", const(1)), (f"perms:{q}", const(1)),
-                        (f"{'bf' if ready else 'new'}:{q}:{token}", const(1)),
-                        *([(f"artifacts:{q}", const(1))] if _is_type(definition, "Artifact") else []),
-                        *self._tokens_enter(q, token, const(1), {"Creature", *_permanent_types(definition)})]
             ins, outs = self._enter_triggers(q, card)
             inputs += ins
-            outputs += outs
+            outputs += self.times_tokens(q, [
+                (f"creatures:{q}", const(1)), (f"perms:{q}", const(1)),
+                (f"{'bf' if ready else 'new'}:{q}:{token}", const(1)),
+                *([(f"artifacts:{q}", const(1))] if _is_type(definition, "Artifact") else []),
+                *self._tokens_enter(q, token, const(1), {"Creature", *_permanent_types(definition)}), *outs])
         suffix = f"@{card}" + ("" if zone == "gy" else f":{zone}")
         provenance = {"card": name, "ability": index, "path": f"rules[{index}].effects", "eventCard": card}
         t = self.net.add(Transition(
@@ -1190,8 +1210,6 @@ class AbilitiesBuilder(CastsBuilder):
         or with no toughness left, `zero_toughness_dies`) fires each created trigger whose event
         it matches, once per listener set (`_installs`). Run once every move that takes a
         permanent away is built."""
-        from .graph import other
-
         for t in list(self.net.transitions.values()):
             for q, kind, zone in self._leaving(t):
                 info = self.net.kinds.get((q, kind))
@@ -1199,11 +1217,11 @@ class AbilitiesBuilder(CastsBuilder):
                 creature = info is not None or _is_type(self.definitions.get(q, {}).get(card, {}), "Creature")
                 for listener, spec in self.installed.items():
                     event, side = spec["event"], spec["side"]
+                    if event.get("kind") == "spellCast":
+                        continue  # fired by the casts (`cast_signal`)
                     if event.get("kind") == "permanentDied" and not (zone == "gy" and creature):
                         continue
-                    player = (event.get("player") or {}).get("kind")
-                    sides = [other(side)] if player in {"opponent", "opponentsOf"} else \
-                        [side] if player in {"controllerOf", "you"} else [side, other(side)]
+                    sides = self.event_sides(event, side)
                     where, _ = _counter_filter(event.get("where"))
                     if q not in sides or not self._watched(q, card, creature, where) or \
                             (event.get("excludeSource") and q == side and card == spec["card"]):

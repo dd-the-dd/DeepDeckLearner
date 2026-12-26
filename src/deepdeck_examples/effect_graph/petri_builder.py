@@ -133,6 +133,7 @@ class NetBuilder(StackBuilder):
                     # the combat keywords it gives move with it (haste only lifts summoning sickness)
                     "keywords": tuple(sorted(k for k in attached["keywords"] if k in COMBAT_KEYWORDS and k != "haste"))}
         self.watch_enters()
+        self.watch_created_triggers()
         for side in ("me", "opponent"):
             for name, definition in self.definitions[side].items():
                 rules = [r for r in definition.get("rules") or [] if isinstance(r, Mapping)]
@@ -226,6 +227,7 @@ class NetBuilder(StackBuilder):
         self.persist_returns()
         self.damage_signals()
         self.delayed_return_moves()
+        self.delayed_flicker_moves()
         self.leaving_kinds()
         self.zone_change_signals()
         self.attached_death_signals()
@@ -260,6 +262,8 @@ class NetBuilder(StackBuilder):
             # its creatures in play, blocked attackers in their pair places included
             others = [p for p in in_play_places(self.net, side, kind) if p != guard.place]
             guard.rhs = Lin(n, tuple((-1.0, p, False) for p in others), floor=-BIG_GUARD)
+        for guard, tally_side, tally_card, where, least in self._tally_guards:
+            guard.rhs = self._tally_rhs(guard.place, tally_side, tally_card, where, least)
         self.draw_signals()
         self.stack_waits()
         self.draws_atomic()

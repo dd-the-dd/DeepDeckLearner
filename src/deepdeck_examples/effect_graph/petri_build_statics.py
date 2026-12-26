@@ -15,7 +15,7 @@ from dataclasses import replace
 from itertools import product
 from typing import Any
 
-from .petri_build_core import BuilderCore
+from .petri_build_core import TOKEN_TIMES, BuilderCore
 from .petri_ir import (
     _blocks_only_flyers,
     _creature_count_guards,
@@ -67,6 +67,11 @@ def _object_sources(modifier: Mapping[str, Any]) -> str | None:
     abilities = modifier.get("abilities")
     sources = abilities.get("sources") if isinstance(abilities, Mapping) else None
     return str(sources.get("kind")) if isinstance(sources, Mapping) and sources.get("kind") else None
+
+
+TOKEN_COPIES = 2
+"""How many token multipliers count together for a player (`_token_multiplier`): a third one's
+tokens are left out (fewer tokens than there are, never more)."""
 
 
 CONTINUOUS = {"modifyPowerToughness"}
@@ -608,6 +613,8 @@ class StaticsBuilder(BuilderCore):
                     self.net.families["replaceDamage:prevent"] += 1
                 elif kind == "replaceEventQuantity" and self._counter_plus(side, modifier, presence):
                     self.net.families["replace:counterPlacement"] += 1
+                elif kind == "replaceEventQuantity" and self._token_multiplier(side, name, modifier, presence):
+                    self.net.families["replace:tokenCreation"] += 1
                 elif kind == "replaceGraveyardDestination" and (modifier.get("to") or {}).get("kind") == "exile":
                     # a card that would go to these graveyards goes to exile instead, while the
                     # source stays (CR 614.1a): an urgent move from the graveyard to exile
@@ -636,6 +643,11 @@ class StaticsBuilder(BuilderCore):
                             filtered = self._filtered_anthem(side, name, modifier)
                             presence += filtered if filtered is not None else \
                                 [(f"anthem:{side}", const(float(power.get("value") or 0)))]
+                elif kind == "setPower" and (modifier.get("objects") or {}).get("kind") == "self" and \
+                        self._count_bonus(side, name, {"power": modifier.get("power")}, "self"):
+                    # a power counted from the board (a characteristic-defining ability, CR 604.3):
+                    # its printed "*" is 0, and the count is its bonus
+                    self.net.families["count:setPower"] += 1
                 elif kind == "replaceLifeGain" and self._life_gain_plus(side, name, modifier):
                     self.net.families["replace:lifeGain"] += 1
                 else:
@@ -677,8 +689,9 @@ class StaticsBuilder(BuilderCore):
         as the guards that hold while it does and while it does not: a player's life
         (`_life_gate`), the life a player lost this turn ("as long as you've lost life this
         turn": `lifeLost` less `lostAtTurn`), the card types among the cards in a player's
-        graveyard (delirium: `gyTypes`, `graveyard_types`). None otherwise (the static then
-        always applies)."""
+        graveyard (delirium: `gyTypes`, `graveyard_types`), how many permanents its controller has
+        that a filter accepts ("as long as you control a Mountain", `tally_guard`). None otherwise
+        (the static then always applies)."""
         from .graph import other
 
         life = self._life_gate(side, condition)
@@ -702,6 +715,8 @@ class StaticsBuilder(BuilderCore):
             self.graveyard_type_counts.add(q)
             count = self.net.place(f"gyTypes:{q}", "rule", q, conserved=False)
             return Guard(count, ">=", const(n)), Guard(count, "<=", const(n - 1))
+        if left.get("kind") == "countPermanents" and q == side and not left.get("excludeSource"):
+            return self.tally_guard(q, left.get("where"), ">=", n), self.tally_guard(q, left.get("where"), "<=", n - 1)
         return None
 
     def _gated_static(self, side: str, name: str, at: int, gate: tuple[Guard, Guard],
@@ -784,6 +799,31 @@ class StaticsBuilder(BuilderCore):
         self.counter_plus[q] = extra
         return True
 
+    def _token_multiplier(self, side: str, name: str, modifier: Mapping[str, Any], presence: list[Any]) -> bool:
+        """"If an effect would create one or more tokens under your control, it creates twice that
+        many instead" (`replaceEventQuantity` of a `tokenCreation`, the quantity a whole number of
+        times the event's): while its source is there, `tokenTimes:<player>` counts it, and
+        every token the net makes for that player comes that many times (`times_tokens`). At most
+        `TOKEN_COPIES` copies count together. False when unread."""
+        from .graph import other
+
+        event, quantity = modifier.get("event") or {}, modifier.get("quantity") or {}
+        player = (event.get("player") or {}).get("kind")
+        sides = [quantity.get("left") or {}, quantity.get("right") or {}]
+        factor = next((int(_number(s.get("value"))) for s in sides if s.get("kind") == "integer"), 0)
+        if event.get("kind") != "tokenCreation" or event.get("where") or quantity.get("kind") != "multiply" or \
+                not any(s.get("kind") == "eventQuantity" for s in sides) or factor not in {2, 3} or \
+                player not in {"controllerOf", "opponentsOf"}:
+            return False
+        q = side if player == "controllerOf" else other(side)
+        copies = min(TOKEN_COPIES, max(1, self.counts[side][name]))
+        known = self.token_times.get(q)
+        if known is not None and known[0] != factor:
+            return False  # two different factors at once
+        self.token_times[q] = (factor, min(TOKEN_COPIES, copies + (known[1] if known else 0)))
+        presence.append((self.net.place(f"{TOKEN_TIMES}{q}", "rule", q, conserved=False), const(1)))
+        return True
+
     def _plus_cases(self, sides: Sequence[str]) -> list[tuple[str, dict[str, float], list[Guard]]]:
         """The counter bonuses a placement on these sides' permanents may get (`counter_plus`):
         one case per number of replacement copies in play (0 to 2) on each side that has one, as
@@ -807,6 +847,10 @@ class StaticsBuilder(BuilderCore):
         not told apart: it counts only when it matches the filter itself."""
         read = _signed_count if target == "self" else _scaled_count
         parsed = [read(modifier.get(key)) for key in ("power", "toughness")]
+        for i in (0, 1):
+            if parsed[i] is None and parsed[1 - i] is not None and target == "self" and \
+                    _is_zero(modifier.get(("power", "toughness")[i]) or {"kind": "integer", "value": 0}):
+                parsed[i] = (0.0, parsed[1 - i][1])  # type: ignore[index]  # "+X/+0": the same count, none of it here
         counts = [count for _, count in (p for p in parsed if p is not None)]
         if any(p is None for p in parsed) or any(c != counts[0] for c in counts):
             return False
@@ -843,6 +887,8 @@ class StaticsBuilder(BuilderCore):
         the amount changes, up or down. False, and nothing kept, when one of them is not read, has a
         constant beside the amounts, or mixes amounts added and taken off (the net keeps the amount
         followed as tokens, never below 0)."""
+        if (stepped := self._stepped(side, name, modifier)) is not None:
+            return stepped
         found: list[tuple[float, list[tuple[float, str]]]] = []
         for key in ("power", "toughness"):
             form = self._linear(modifier.get(key) or {"kind": "integer", "value": 0}, side)
@@ -864,6 +910,42 @@ class StaticsBuilder(BuilderCore):
             self.count_bonuses_of.append((place, "self", side, name, per_power, per_toughness))
             if per_toughness < 0:
                 self.own_shrinks.add((side, name))
+        return True
+
+    def _stepped(self, side: str, name: str, modifier: Mapping[str, Any]) -> bool | None:
+        """+X/+0 (or +0/+X) where X is k for each N of an amount ("+2/+0 for every seven cards in
+        your graveyard": `k * (amount / N)`, rounded down): kept for `count_bonuses`, whose count
+        is the whole groups of N. None for a bonus of another form."""
+        parsed: list[tuple[float, list[tuple[float, str]], float] | None] = []
+        for key in ("power", "toughness"):
+            quantity = modifier.get(key) or {"kind": "integer", "value": 0}
+            factor = 1.0
+            if quantity.get("kind") == "multiply":
+                sides = [quantity.get("left") or {}, quantity.get("right") or {}]
+                number = next((s for s in sides if s.get("kind") == "integer"), None)
+                if number is not None:
+                    factor = _number(number.get("value"))
+                    quantity = sides[1] if number is sides[0] else sides[0]
+            if quantity.get("kind") == "divide" and quantity.get("round") == "down" and \
+                    (quantity.get("right") or {}).get("kind") == "integer":
+                per = _number((quantity.get("right") or {}).get("value"))
+                form = self._linear(quantity.get("left"), side)
+                if per >= 1 and form is not None and not form[0] and all(c > 0 for c in form[1].values()):
+                    parsed.append((factor, [(c * unit, place) for amount, c in sorted(form[1].items())
+                                            for unit, place in self._amount_terms(amount)], per))
+                    continue
+            parsed.append(None)
+            if not _is_zero(quantity):
+                return None
+        read = next((p for p in parsed if p is not None), None)
+        if read is None or any(p is not None and p[1:] != read[1:] for p in parsed):
+            return None
+        where = {"amount": read[1], "per": read[2]}
+        place = next((p for p, (_, f) in self.count_filters.items() if f == where), None) or \
+            self.net.place(f"counted:{len(self.count_filters)}", "rule", None, conserved=False)
+        self.count_filters[place] = ((), where)
+        power, toughness = (p[0] if p is not None else 0.0 for p in parsed)
+        self.count_bonuses_of.append((place, "self", side, name, power, toughness))
         return True
 
     def _linear(self, quantity: Any, side: str) -> Linear | None:
@@ -918,16 +1000,15 @@ class StaticsBuilder(BuilderCore):
             terms: list[tuple[float, str, bool]] = []
             if isinstance(where, Mapping) and set(where) == {"poison"}:
                 terms.append((1.0, f"poison:{where['poison']}", False))
-            if isinstance(where, Mapping) and set(where) == {"amount"}:
+            per = 1.0
+            if isinstance(where, Mapping) and "amount" in where:
                 terms += [(unit, amount, False) for unit, amount in where["amount"]]  # (`_linear_bonus`)
+                per = float(where.get("per") or 1.0)  # the whole groups of `per` (`_stepped`)
             for q in sides:
-                for card, definition in sorted(self.definitions.get(q, {}).items()):
-                    if not self._matches(definition, where):
-                        continue
-                    kinds = [k for (s, k), info in self.net.kinds.items() if s == q and str(info.get("card") or k) == card]
-                    zones = [f"{z}:{q}:{k}" for k in kinds for z in BATTLEFIELD_ZONES] if kinds else [f"bf:{q}:{card}"]
-                    terms += [(1.0, z, False) for z in zones if z in self.net.places]
+                terms += self.permanent_terms(q, where)
             self.net.counted[place] = Lin(0.0, tuple(terms))
+            if per > 1.0:
+                self.net.counted_per[place] = per
             unit: list[tuple[str, Lin]] = []
             for counted, target, side, name, power, toughness in self.count_bonuses_of:
                 if counted != place:
@@ -948,11 +1029,16 @@ class StaticsBuilder(BuilderCore):
             down: list[tuple[str, Expr]] = [(p, Lin(-w.const, tuple((-c, x, h) for c, x, h in w.terms), floor=-1e9))
                                             for p, w in unit]
             card = next(n for c, _, _, n, _, _ in self.count_bonuses_of if c == place)
+            if per > 1.0:
+                # c is the whole groups when c * per <= amount < (c + 1) * per; the amounts are whole
+                terms = [(unit / per, amount, h) for unit, amount, h in terms]
+            up = Guard(place, "<=", Lin(-1.0 + (1e-6 if per > 1.0 else 0.0), tuple(terms), floor=-1e9))
+            down_from = Lin(1.0 if per == 1.0 else 1.0 / per - 1e-6, tuple(terms))
             self.net.add(Transition(f"{place}:up", "count", None, card, f"{card}'s count goes up", urgent=True,
-                                    guards=[Guard(place, "<=", Lin(-1.0, tuple(terms), floor=-1e9))],
+                                    guards=[up],
                                     outputs=[(place, const(1)), *[(p, w) for p, w in unit]]))
             self.net.add(Transition(f"{place}:down", "count", None, card, f"{card}'s count goes down", urgent=True,
-                                    guards=[Guard(place, ">=", Lin(1.0, tuple(terms)))],
+                                    guards=[Guard(place, ">=", down_from)],
                                     inputs=[(place, const(1))], outputs=down))
 
     def _filtered_anthem(self, side: str, name: str, modifier: Mapping[str, Any]) -> list[tuple[str, Expr]] | None:
@@ -1232,14 +1318,15 @@ class StaticsBuilder(BuilderCore):
         """A permanent whose static gives other creatures a lasting +X/+Y (`presence` on their
         kinds' `boost` and `tough`) takes it back as it leaves the battlefield (CR 611.3a); the
         +X/+Y its other copies got from it, only when one of them stays (read before it leaves).
-        A counter replacement's "plus N" (`ctrPlus`) goes with its source the same way."""
+        A counter replacement's "plus N" (`ctrPlus`) and a token multiplier (`tokenTimes`) go with
+        their source the same way."""
         others = {(side, card): (power, toughness, zones) for side, card, power, toughness, zones in self.anthem_others}
         for t in list(self.net.transitions.values()):
             for side, kind, _ in self._leaving(t):
                 card = str((self.net.kinds.get((side, kind)) or {}).get("card") or kind)
                 own = others.get((side, card))
                 for place, weight in self.net.cards.get(f"{side}:{card}", {}).get("presence", []):
-                    if place.startswith("ctrPlus:") and weight.constant():
+                    if place.startswith(("ctrPlus:", TOKEN_TIMES)) and weight.constant():
                         t.inputs.append((place, Least(weight, tokens(place))))
                         continue
                     if place.split(":", 1)[0] not in ("boost", "tough") or \

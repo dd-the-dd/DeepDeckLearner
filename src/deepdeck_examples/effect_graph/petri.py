@@ -95,7 +95,6 @@ from .petri_build_effects import X_GATE as X_GATE
 from .petri_build_effects import _delayed_exile_step as _delayed_exile_step
 from .petri_build_effects import _departed_condition as _departed_condition
 from .petri_build_effects import _in_delayed_trigger as _in_delayed_trigger
-from .petri_build_effects import _kind_nodes as _kind_nodes
 from .petri_build_effects import _targets_a_player as _targets_a_player
 from .petri_build_effects import _unless_discard as _unless_discard
 from .petri_build_effects import _x_gate as _x_gate
@@ -129,7 +128,6 @@ from .petri_build_targets import PAIRED_EFFECTS as PAIRED_EFFECTS
 from .petri_build_targets import _becomes as _becomes
 from .petri_build_targets import _combat_zones as _combat_zones
 from .petri_build_targets import _conditional_at as _conditional_at
-from .petri_build_targets import _exile_returns as _exile_returns
 from .petri_build_targets import _without_combat as _without_combat
 from .petri_build_zones import _granted_returns as _granted_returns
 from .petri_build_zones import _library_effects as _library_effects
@@ -177,7 +175,9 @@ from .petri_ir import _creatures_may_match as _creatures_may_match
 from .petri_ir import _damage_lifegain as _damage_lifegain
 from .petri_ir import _definition as _definition
 from .petri_ir import _destroys_damaged as _destroys_damaged
+from .petri_ir import _effect_paths as _effect_paths
 from .petri_ir import _events_this_turn as _events_this_turn
+from .petri_ir import _flicker as _flicker
 from .petri_ir import _is_type as _is_type
 from .petri_ir import _keyword_abilities as _keyword_abilities
 from .petri_ir import _keywords as _keywords
@@ -331,4 +331,4 @@ _main = _main_deck
 _counted = _scaled_count
 _granted = _mark_granted_abilities
 _delayed = _in_delayed_trigger
-_paths = _kind_nodes
+_paths = _effect_paths

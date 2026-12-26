@@ -251,6 +251,7 @@ def marking_from_decision(net: PetriNet, decision: Mapping[str, Any], *,
                     marking[place] += weight.value(marking)
         boosts: dict[str, list[float]] = defaultdict(list)
         toughs: dict[str, list[float]] = defaultdict(list)
+        gated: list[Any] = []  # what the statics with a condition add while it holds
         live_kinds: set[str] = set()  # kinds read from the Engine's live stats, the anthem included
         damaged: dict[str, list[float]] = defaultdict(list)  # the damage marked on each creature of a kind
         for card in player.get("battlefield") or []:
@@ -361,11 +362,13 @@ def marking_from_decision(net: PetriNet, decision: Mapping[str, Any], *,
                 if target.startswith("landDrops:"):
                     continue  # the land drops left are read from the observation
                 marking[target] += weight.value(marking)
-            for on, holds, arcs in net.cards.get(f"{side}:{name}", {}).get("gated", []):
-                if holds.holds(marking):  # a static whose condition holds now adds its arcs
-                    marking[on] += 1
-                    for target, weight in arcs:
-                        marking[target] += weight.value(marking)
+            gated += net.cards.get(f"{side}:{name}", {}).get("gated", [])
+        for on, holds, arcs in gated:
+            # a static whose condition holds adds its arcs, read once the side's permanents are all there
+            if holds.holds(marking):
+                marking[on] += 1
+                for target, weight in arcs:
+                    marking[target] += weight.value(marking)
         for kind, values in boosts.items():
             # one kind, one power: the creatures' live power differs from the kind's by its average;
             # the side's anthem, which the net adds itself, is out of a live power
@@ -478,6 +481,8 @@ def marking_from_decision(net: PetriNet, decision: Mapping[str, Any], *,
     for counted_place, counted_expr in net.counted.items():
         # the count bonuses are in the bonuses the Engine shows; a kind with none out keeps its own
         marking[counted_place] = counted_expr.value(marking)
+        if counted_place in net.counted_per:
+            marking[counted_place] = float(marking[counted_place] // net.counted_per[counted_place])
     for counted_place, holder, bonus_place, unit in net.count_unborn:
         if not any(marking.get(f"{zone}:{holder}") for zone in BATTLEFIELD_ZONES):
             added = unit * marking[counted_place]

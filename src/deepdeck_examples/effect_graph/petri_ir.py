@@ -11,7 +11,7 @@ import json
 import re
 from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
-from typing import Any
+from typing import Any, NamedTuple
 
 from .petri_kinds import (
     BLOCKS_ONLY_FLYERS,
@@ -404,13 +404,100 @@ def _target_controllers(definition: Mapping[str, Any], path: str) -> set[str]:
         return {"foe"}
     controller = (decision.get("candidates") or {}).get("controller")
     if not isinstance(controller, Mapping):
-        return {"foe", "own"}
+        # "target creature you own": read as one its owner controls (one of mine another player
+        # took control of is not a target of it here)
+        return {"own"} if (decision.get("candidates") or {}).get("ownership") == "owned" else {"foe", "own"}
     if controller.get("kind") in {"opponentsOf", "opponent"}:
         return {"foe"}
     if controller.get("kind") in {"you", "controllerOf"} and \
             (controller.get("object") or {"kind": "self"}).get("kind") == "self":
         return {"own"}
     return {"foe", "own"}
+
+
+class Flicker(NamedTuple):
+    """What becomes of a target exiled by an effect that also returns it (`_flicker`)."""
+
+    step: str | None
+    """The Engine's name of the step it returns at ("at the beginning of the next end step"); None:
+    it returns as the same effect goes on."""
+    owner: bool
+    """Whether it returns under its owner's control (else under the control of the effect's)."""
+    counters: float
+    """The +1/+1 counters it returns with."""
+    source_counters: float
+    """The +1/+1 counters the source gets if it returned under the source's controller's control."""
+    read: tuple[int, ...]
+    """The effects read here (`id` of each), for the graph's edges of them not to be read again."""
+
+
+def _flicker(definition: Mapping[str, Any], path: str) -> Flicker | None:
+    """The `exilePermanent` at `path` whose bound object a later effect beside it puts back onto
+    the battlefield (a flicker): at once, or in a delayed trigger of the next step it names
+    (`installDelayedStepTrigger`, CR 603.7), at any depth of the effects after it (an optional
+    part, "if a permanent was exiled this way"). None for an exile nothing here returns."""
+    from .cast_profile import _walk
+
+    rules = definition.get("rules")
+    exile = _node_at(rules, path)
+    siblings = _node_at(rules, path.rsplit("[", 1)[0]) if "[" in path else None
+    if not isinstance(exile, Mapping) or exile.get("kind") != "exilePermanent" or not exile.get("bind") or \
+            not isinstance(siblings, list):
+        return None
+
+    def back(node: Any, step: str | None, beside: Any) -> Flicker | None:
+        if not isinstance(node, Mapping):
+            return None
+        to, cards = node.get("to") or {}, node.get("cards") or {}
+        if node.get("kind") == "moveCards" and to.get("kind") == "battlefield" and \
+                cards.get("kind") == "boundObjects" and cards.get("binding") == exile.get("bind"):
+            plus = sum(_number((c.get("count") or {}).get("value")) for c in to.get("enterWithCounters") or []
+                       if isinstance(c, Mapping) and c.get("counter") == "+1/+1")
+            read, mine = [id(node)], 0.0
+            for later in beside if step is not None else []:
+                # "if it entered under your control, put a +1/+1 counter on this"
+                condition = later.get("condition") or {} if isinstance(later, Mapping) else {}
+                sides = [condition.get("left") or {}, condition.get("right") or {}]
+                if condition.get("kind") != "playersEqual" or not any(_controller_of_self(s) for s in sides) or \
+                        not any((s.get("object") or {}).get("binding") == node.get("bind") for s in sides):
+                    continue
+                for put in _walk(later.get("then")):
+                    if put.get("kind") == "putCounters" and put.get("counter") == "+1/+1" and \
+                            (put.get("permanent") or {}).get("kind") == "self":
+                        mine += _number((put.get("count") or {}).get("value"))
+                        read.append(id(put))
+            return Flicker(step, not _controller_of_self(to.get("player")), plus, mine, tuple(read))
+        inner = str(node.get("step")) if node.get("kind") == "installDelayedStepTrigger" else step
+        for key in ("then", "effects"):
+            children = node.get(key)
+            for child in children if isinstance(children, list) else []:
+                if (found := back(child, inner, children)) is not None:
+                    return found
+        return None
+
+    after = next(i for i, node in enumerate(siblings) if node is exile) + 1
+    return next((found for node in siblings[after:] if (found := back(node, None, siblings)) is not None), None)
+
+
+def _read_in_flicker(definition: Mapping[str, Any], path: str) -> bool:
+    """Whether the effect at `path` is part of a flicker read on the exile it follows (`_flicker`)."""
+    node = _node_at(definition.get("rules"), path)
+    head = path.split(".", 1)[0]
+    return isinstance(node, Mapping) and any(
+        effect.get("kind") == "exilePermanent" and (found := _flicker(definition, at)) is not None and id(node) in found.read
+        for at, effect in _effect_paths(_node_at(definition.get("rules"), head), head))
+
+
+def _effect_paths(node: Any, path: str) -> Iterator[tuple[str, Mapping[str, Any]]]:
+    """Every mapping with a `kind` in an IR node, with its provenance path (`rules[0].effects[1]`)."""
+    if isinstance(node, Mapping):
+        if node.get("kind"):
+            yield path, node
+        for key, value in node.items():
+            yield from _effect_paths(value, f"{path}.{key}")
+    elif isinstance(node, list):
+        for i, value in enumerate(node):
+            yield from _effect_paths(value, f"{path}[{i}]")
 
 
 def _controller_of_self(player: Any) -> bool:

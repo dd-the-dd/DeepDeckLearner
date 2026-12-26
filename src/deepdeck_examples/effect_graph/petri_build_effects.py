@@ -17,6 +17,7 @@ from .petri_ir import (
     OWN_REMOVALS,
     X_DECISION,
     _animation,
+    _effect_paths,
     _kicker,
     _kicker_branch,
     _modal_effects,
@@ -24,6 +25,7 @@ from .petri_ir import (
     _number,
     _own_counter,
     _permanent_types,
+    _read_in_flicker,
     _selection_mode,
     _shrink,
     _target_controllers,
@@ -169,16 +171,22 @@ def _in_delayed_trigger(definition: Mapping[str, Any], path: str) -> bool:
     return False
 
 
-def _kind_nodes(node: Any, path: str) -> Iterator[tuple[str, Mapping[str, Any]]]:
-    """Every mapping with a `kind` in an IR node, with its provenance path (`rules[0].effects[1]`)."""
-    if isinstance(node, Mapping):
-        if node.get("kind"):
-            yield path, node
-        for key, value in node.items():
-            yield from _kind_nodes(value, f"{path}.{key}")
-    elif isinstance(node, list):
-        for i, value in enumerate(node):
-            yield from _kind_nodes(value, f"{path}[{i}]")
+def _created_trigger_read(node: Any) -> bool:
+    """A trigger an effect creates that the net plays (`_installs`): until end of turn, each time a
+    permanent leaves the battlefield or a spell is cast."""
+    event = (node.get("event") or {}) if isinstance(node, Mapping) else {}
+    return isinstance(node, Mapping) and node.get("kind") == "installCreatedTrigger" and not node.get("oneShot") and \
+        (node.get("duration") or {}).get("kind") == "untilEndOfCurrentTurn" and \
+        event.get("kind") in {*LEAVE_EVENTS, "spellCast"} and not (event.get("object") or {}).get("kind") and \
+        not event.get("targets")
+
+
+def _in_created_trigger(definition: Mapping[str, Any], path: str) -> bool:
+    """The effect at `path` is one of a created trigger the net plays, with moves of its own
+    (`installed_triggers`)."""
+    parts = path.split(".")
+    return any(_created_trigger_read(_node_at(definition.get("rules"), ".".join(parts[:depth])))
+               for depth in range(1, len(parts)))
 
 
 class EffectsBuilder(StaticsBuilder):
@@ -308,6 +316,10 @@ class EffectsBuilder(StaticsBuilder):
                 if not str(edge.get("provenance", {}).get("path", "")).startswith(self._only_path):
                     continue  # another effect of the ability than the created trigger's
             elif _in_delayed_trigger(ability_card, str(edge.get("provenance", {}).get("path", ""))):
+                if _read_in_flicker(ability_card, str(edge.get("provenance", {}).get("path", ""))):
+                    continue  # the exiled target's return at that step (`delayed_flickers`)
+                if _in_created_trigger(ability_card, str(edge.get("provenance", {}).get("path", ""))):
+                    continue  # done each time the created trigger fires (`installed_triggers`)
                 # a delayed trigger's effect ("at the beginning of the next end step, sacrifice
                 # it"): not done as the ability resolves, so the next main phase and combat do not see it
                 self.net.unclassified[f"delayed:{edge.get('effect')}"] += 1
@@ -363,20 +375,21 @@ class EffectsBuilder(StaticsBuilder):
                             register_kind(self.net, owner, token, power=value, toughness=max(1.0, value), card=name)
                         # a token with haste may attack at once: it enters ready
                         ready = "haste" in self.net.kinds[(owner, token)]["keywords"]
-                        outputs += [(f"creatures:{owner}", amount), (f"perms:{owner}", amount),
-                                    (f"{'bf' if ready else 'new'}:{owner}:{token}", amount)]
+                        entered = [(f"creatures:{owner}", amount), (f"perms:{owner}", amount),
+                                   (f"{'bf' if ready else 'new'}:{owner}:{token}", amount)]
                         spec = (made or {}).get("token") if isinstance(made, Mapping) else None
                         types = {"Creature", *_permanent_types(self.definitions.get(owner, {}).get(token) or {}),
                                  *((spec.get("types") or []) if isinstance(spec, Mapping) else [])}
                         if "Artifact" in types:
-                            outputs.append((f"artifacts:{owner}", amount))  # an artifact creature token
-                        outputs += self._tokens_enter(owner, token, amount, types)
+                            entered.append((f"artifacts:{owner}", amount))  # an artifact creature token
+                        entered += self._tokens_enter(owner, token, amount, types)
                         step = _delayed_exile_step(ability_card, str(edge.get("provenance", {}).get("path", "")))
                         if step is not None:
                             # "exile them at the beginning of the next end step": the tokens owed (`delayed_exiles`)
                             place = self.net.place(f"delayed:{owner}:{token}:{step}", "rule", owner)
                             self.delayed_exiles.add((owner, token, step))
-                            outputs.append((place, amount))
+                            entered.append((place, amount))
+                        outputs += self.times_tokens(owner, entered)
                 elif resource == "counters" and (own := _own_counter(
                         _node_at(ability_card.get("rules"), str(edge.get("provenance", {}).get("path", ""))))):
                     # counters put on the ability's own permanent: its counters, not its controller's
@@ -394,10 +407,10 @@ class EffectsBuilder(StaticsBuilder):
                     short = {"artifacts": "artifacts", "permanents": "perms", "lands": "lands"}[resource]
                     piece = str(edge.get("tokenName") or "")
                     count = amount if piece in self.pieces[owner] else const(1)
-                    outputs += [(f"{short}:{owner}", count), (f"perms:{owner}", count)] \
+                    entered = [(f"{short}:{owner}", count), (f"perms:{owner}", count)] \
                         if short != "perms" else [(f"perms:{owner}", count)]
                     if piece in self.pieces[owner]:
-                        outputs.append((f"bf:{owner}:{piece}", amount))  # its abilities can be used
+                        entered.append((f"bf:{owner}:{piece}", amount))  # its abilities can be used
                     # it enters (a Treasure fires "whenever an artifact enters"): its types, the
                     # predefined token's or the inline one's, else the resource's
                     made = _node_at(self.definitions.get(side, {}).get(name, {}).get("rules"),
@@ -406,7 +419,8 @@ class EffectsBuilder(StaticsBuilder):
                     types = set(_permanent_types(self.definitions[owner].get(piece) or {})) if piece in self.pieces[owner] \
                         else {str(t) for t in spec.get("types") or []} if isinstance(spec, Mapping) and spec.get("types") \
                         else {"Artifact"} if short == "artifacts" else {"Land"} if short == "lands" else set()
-                    outputs += self._tokens_enter(owner, piece or f"token:{name}:{index}", count, types)
+                    entered += self._tokens_enter(owner, piece or f"token:{name}:{index}", count, types)
+                    outputs += self.times_tokens(owner, entered) if isinstance(spec, Mapping) else entered
                 elif resource == "mana":
                     continue  # mana abilities are read with their colours; reducers are statics
                 elif resource == "stack" and (copied := self._copied_spells(ability_card, edge)) is not None:
@@ -508,6 +522,8 @@ class EffectsBuilder(StaticsBuilder):
             elif kind == "moves" and edge.get("via") == ability:
                 _, owner, source = str(edge["from"]).split(":", 2)
                 _, owner_to, target = str(edge["to"]).split(":", 2)
+                if source == "exile" and _read_in_flicker(ability_card, str(edge.get("provenance", {}).get("path", ""))):
+                    continue  # the exiled target comes back: read on each of its variants (`expand_targets`)
                 amount = self.quantity(q, owner) if q is not None else const(1)
                 if edge.get("chooser") not in {None, side} and owner == owner_to == edge.get("chooser") and \
                         source == "graveyard" and target in {"creatures", "permanents"}:
@@ -788,28 +804,39 @@ class EffectsBuilder(StaticsBuilder):
         mode = str(condition.get("value")) if condition.get("kind") == "selectionContains" else None
         return sides, target.get("where"), mode
 
-    def _installs(self, side: str, name: str, index: int) -> list[tuple[str, Expr]]:
+    def watch_created_triggers(self) -> None:
+        """Every created trigger the net reads is known (`installed`) before any cast is built: a
+        "whenever you cast a creature spell this turn" fires on the casts built before the one that
+        creates it (`cast_signal`)."""
+        for side in self.net.players:
+            for name, definition in self.definitions[side].items():
+                for index in range(len(definition.get("rules") or [])):
+                    self._installs(side, name, index, report=False)
+
+    def _installs(self, side: str, name: str, index: int, *, report: bool = True) -> list[tuple[str, Expr]]:
         """The triggers an ability creates until end of turn ("whenever a creature dies this turn,
         ...", `installCreatedTrigger`, CR 603.7): each one it resolves sets a listener place
         `installed:` (cleared at cleanup, `add_control_net`), whose events fire the created
-        trigger once per listener (`installed_signals`, `installed_triggers`). Another lifetime or
-        a trigger that fires once is not built."""
+        trigger once per listener (`installed_signals`, a spell cast: `cast_signal`;
+        `installed_triggers`). Another lifetime or a trigger that fires once is not built (and is
+        `report`ed as unclassified)."""
         rules = (self.definitions.get(side, {}).get(name) or {}).get("rules") or []
         if not 0 <= index < len(rules):
             return []
         out: list[tuple[str, Expr]] = []
-        for n, (path, node) in enumerate(p for p in _kind_nodes(rules[index], f"rules[{index}]")
+        for n, (path, node) in enumerate(p for p in _effect_paths(rules[index], f"rules[{index}]")
                                          if p[1].get("kind") == "installCreatedTrigger"):
             event = node.get("event") or {}
-            if (node.get("duration") or {}).get("kind") != "untilEndOfCurrentTurn" or node.get("oneShot") or \
-                    event.get("kind") not in LEAVE_EVENTS or (event.get("object") or {}).get("kind"):
-                self.net.unclassified[f"installCreatedTrigger:{event.get('kind')}"] += 1
+            if not _created_trigger_read(node):
+                if report:
+                    self.net.unclassified[f"installCreatedTrigger:{event.get('kind')}"] += 1
                 continue
             listener = f"installed:{side}:{name}:{index}:{n}"
             if listener not in self.installed:
                 self.net.place(listener, "rule", side, "a created trigger until end of turn", conserved=False)
                 pending = self.net.place(f"trig:{side}:{name}:{index}:installed{n}", "event", side,
-                                         "dies" if event.get("kind") == "permanentDied" else "leaves the battlefield")
+                                         {"permanentDied": "dies", "spellCast": "casts a spell"}.get(
+                                             str(event.get("kind")), "leaves the battlefield"))
                 self.installed[listener] = {"side": side, "card": name, "index": index, "path": path,
                                             "pending": pending, "event": event, "effects": node}
             out.append((listener, const(1)))
