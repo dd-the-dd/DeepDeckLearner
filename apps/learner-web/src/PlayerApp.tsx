@@ -746,6 +746,8 @@ export default function PlayerApp() {
   }, [openSettings]);
   const [activeJob, setActiveJob] = useState<Job | null>(null);
   const [watchJob, setWatchJob] = useState<Job | null>(null);
+  // The job the open viewer follows on its own: same viewer, no remount.
+  const followedJob = useRef<{ id: string; key: string } | null>(null);
   const [loadError, setLoadError] = useState("");
 
   const jobsRead = useRef(0);
@@ -922,6 +924,9 @@ export default function PlayerApp() {
       setDeckRevisionKey(key => key + 1);
     }} onConnectLeague={openSettings} onClose={() => setAssistantOpen(false)} onChanged={async (deckId) => { if (deckId || assistant === "deck") setDeckRevisionKey((key) => key + 1); await refreshLocalLibrary(); }} onStarted={openJob} />
     <SettingsDrawer open={settingsOpen} onClose={closeSettings} account={account} connection={connection} refresh={refresh} />
-    {watchJob && <LiveMatchViewer key={watchJob.id} initialJob={watchJob} onClose={() => { setWatchJob(null); returnToLab(); void refresh(); }} />}
+    {watchJob && <LiveMatchViewer key={followedJob.current?.id === watchJob.id ? followedJob.current.key : watchJob.id} initialJob={watchJob} onFollow={(job) => {
+      followedJob.current = { id: job.id, key: followedJob.current?.id === watchJob.id ? followedJob.current.key : watchJob.id };
+      setWatchJob(job); go({ page: 'live', jobId: job.id }, { replace: true });
+    }} onClose={() => { setWatchJob(null); returnToLab(); void refresh(); }} />}
   </>;
 }

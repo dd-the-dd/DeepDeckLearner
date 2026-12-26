@@ -1,11 +1,11 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
-import LiveMatchViewer from './LiveMatchViewer';
+import LiveMatchViewer, { nextTournamentJob } from './LiveMatchViewer';
 import * as api from './api';
-import type { Job } from './api';
+import type { Job, LocalCompetition } from './api';
 const rendererState = vi.hoisted(() => ({fail: false}));
 
-vi.mock('./api', async (original) => ({ ...await original<typeof import('./api')>(), loadJob: vi.fn(), stopJob: vi.fn() }));
+vi.mock('./api', async (original) => ({ ...await original<typeof import('./api')>(), loadJob: vi.fn(), loadLocalCompetition: vi.fn(), stopJob: vi.fn() }));
 vi.mock('./LocalPixiRenderer', () => ({ default: ({ view, mode, onAction, playbackControls }: { view: { sessionId: string; revision:number; decision: unknown }; mode: string; onAction: (id: string) => void; playbackControls?: import('react').ReactNode }) => {
   if (rendererState.fail) throw new Error('Fixture projection failure');
   return <div>{playbackControls}<span>Table {view.sessionId}</span><span>Frame {view.revision}</span><span>Decision {view.decision === null ? 'removed' : 'actionable'}</span><span>Mode {mode}</span><button type="button" onClick={() => onAction('not-allowed')}>Simulated action</button></div>;
@@ -167,4 +167,31 @@ test('joining a game that already finished shows its saved replay, not an empty 
   expect(calls).toContain('/api/v1/models/programmatic-izzet/replays/batch-e5dbfa67fcca484c-0001');
   expect(await screen.findByText(/showing its saved replay/)).toBeVisible();
   expect(calls.some(url => url.includes('/game/sessions/'))).toBe(false);
+});
+
+const match = (id: string, status: string, jobId?: string, players = ['p1', 'p2']) => ({ id, status, jobId, players });
+const tournament = (matches: unknown[], entrants = [{ id: 'p1', kind: 'agent' }, { id: 'p2', kind: 'agent' }, { id: 'me', kind: 'human' }]) => ({ id: 'cup', status: 'running', entrants, matches }) as unknown as LocalCompetition;
+
+test('the next tournament job is the same match first, then another one, never a human match', () => {
+  const watched = { jobId: 'game-1', matchId: 'm1' };
+  expect(nextTournamentJob(tournament([match('m1', 'playing', 'game-2'), match('m2', 'playing', 'other')]), watched)).toEqual({ jobId: 'game-2', sameMatch: true });
+  expect(nextTournamentJob(tournament([match('m1', 'done', 'game-1'), match('m2', 'playing', 'other')]), watched)).toEqual({ jobId: 'other', sameMatch: true });
+  expect(nextTournamentJob(tournament([match('m1', 'ready'), match('m2', 'playing', 'other')]), watched)).toEqual({ jobId: 'other', sameMatch: false });
+  expect(nextTournamentJob(tournament([match('m1', 'done'), match('m2', 'playing', 'mine', ['me', 'p2'])]), watched).jobId).toBeNull();
+});
+
+test('a tournament viewer moves on to the next match when the watched one ends', async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  const details = { ...job.details, competitionId: 'cup', competitionMatchId: 'm1', completed: 0, total: 1 };
+  const second = { ...job, id: 'second', details: { ...details, competitionMatchId: 'm2', sessionId: 'game-session:9' } } as Job;
+  let first = { ...job, details } as Job;
+  vi.mocked(api.loadJob).mockImplementation(async (id) => id === 'second' ? second : first);
+  vi.mocked(api.loadLocalCompetition).mockResolvedValue(tournament([match('m1', 'done', job.id), match('m2', 'playing', 'second')]));
+  const follow = vi.fn();
+  render(<LiveMatchViewer initialJob={first} onClose={vi.fn()} onFollow={follow} />);
+  await screen.findByText('Table game-session:1');
+  first = { ...first, status: 'completed' } as Job;
+  await act(async () => { await vi.advanceTimersByTimeAsync(9000); });
+  await screen.findByText('Table game-session:9');
+  expect(follow).toHaveBeenCalledExactlyOnceWith(second);
 });
