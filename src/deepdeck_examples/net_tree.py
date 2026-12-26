@@ -706,7 +706,10 @@ class TurnTreeAgent(NetValueAgent):
                 self._plan = None
                 return answer
         passing = decision.first("passPriority")
-        if stack and self._plan is None and passing is not None:
+        mine = all(str(o.get("controller")) == decision.player_id for o in stack or [])
+        if stack and passing is not None and not (self._plan is not None and mine):
+            if self._plan is not None:
+                self._lost("stack")
             self.value_counters["stack.resolves"] += 1
             self._explanation = {"kind": decision.kind, "choice": passing.label,
                                  "reason": f"{passing.label}: nothing is worth more before the stack resolves.",

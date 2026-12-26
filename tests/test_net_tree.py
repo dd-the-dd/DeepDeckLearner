@@ -243,6 +243,9 @@ def test_a_stack_the_net_does_not_read_resolves() -> None:
     asked = facing_the_wurm(resolved=False)
     asked.game.raw["stack"] = [{"id": "s1", "controller": THEM, "abilityKind": "triggeredAbility"}]
     assert asyncio.run(agent.make_decision(asked)).action_id == "pass" and stub.calls == 0
+    # the same with a plan under way
+    assert asyncio.run(agent.make_decision(facing_the_wurm(resolved=False))).action_id == "cast" and agent._plan is not None
+    assert asyncio.run(agent.make_decision(asked)).action_id == "pass" and stub.calls == 0 and agent._plan is None
 
 
 def test_a_card_no_line_plays_is_scored_by_what_it_adds_in_play(monkeypatch: pytest.MonkeyPatch) -> None:
