@@ -1767,7 +1767,7 @@ class CompetitionService:
         index = c["matches"].index(match)
         seed = (settings["firstSeed"] + index * 1009 + len(match["attempts"])) % (2**31)
         opening = (
-            (index % len(seats)) + 1
+            ((index + len(match.get("seriesGames", []))) % len(seats)) + 1
             if settings["startingSeat"] == "rotate"
             else settings["startingSeat"]
         )
