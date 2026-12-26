@@ -36,6 +36,8 @@ from .petri_turn import life_payable
 from .petri_zones import IDLE_ZONES, instant_window, sorcery_window
 
 EXILING = "~exiling:"
+WITH_MANA = "@mana"
+"""The suffix of a cast that pays its Phyrexian symbols with mana; the plain one pays life."""
 """In a cast's name: the card of my hand its alternative cost exiles."""
 
 MAX_CHOSEN = 10
@@ -119,6 +121,17 @@ def _sacrificed_creature(definition: Mapping[str, Any]) -> tuple[Any, bool] | No
                     and (effect.get("count") or {}).get("value", 1) == 1:
                 return effect.get("where"), False
     return None
+
+
+def _phyrexian_payments(suffix: str, reads: list[tuple[str, Expr]], extra: list[tuple[str, Expr]],
+                        mana_cost: Any) -> list[tuple[str, list[tuple[str, Expr]], list[tuple[str, Expr]], Any]]:
+    """The ways to pay a cost with Phyrexian symbols (CR 107.4f): 2 life for each, or its mana. (Some paid
+    each way is left out.)"""
+    symbols = str(mana_cost or "").count("/P}")
+    if not symbols:
+        return [(suffix, reads, extra, mana_cost)]
+    return [(suffix, reads, [*extra, ("life", const(2 * symbols))], mana_cost),
+            (f"{suffix}{WITH_MANA}", reads, extra, str(mana_cost).replace("/P}", "}"))]
 
 
 def _with_copies(weight: Expr, side: str) -> Expr:
@@ -207,6 +220,7 @@ class CastsBuilder(AttachmentsBuilder):
                               and self._matches(d, alt["exileFromHand"])] if side == "me" and alt.get("exileFromHand") else [None]
                     variants += [(f"@alt{alt_index}" + (f"{EXILING}{c}" if c else ""), [(window, const(1))],
                                   [*extra, *([(f"hand:{side}:{c}", const(1))] if c else [])], cost or "{0}") for c in paying]
+                variants = [paid for variant in variants for paid in _phyrexian_payments(*variant)]
                 kicker = _kicker(definition)
                 for suffix, reads, extra, mana_cost in variants:
                     self.cast(side, name, definition, suffix, reads, extra, mana_cost)
@@ -451,6 +465,8 @@ class CastsBuilder(AttachmentsBuilder):
                         **({"modePlayers": players} if players else {}),
                         **({"kicked": True} if self._kicked else {}),
                         **({"pitches": suffix.split(EXILING, 1)[1]} if EXILING in suffix else {}),
+                        **({"phyrexian": "life" if "/P}" in str(mana_cost) else "mana"}
+                           if "/P}" in str(definition.get("manaCost") or "") else {}),
                         **({"convoke": True} if convoke else {}),
                         **({"fused": definition["fusedFrom"]} if definition.get("fusedFrom") else {})},
             resets=self.convoke_resets(side) if convoke else [],
