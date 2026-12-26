@@ -430,7 +430,7 @@ def _paid_cards(effect: Mapping[str, Any], deck: DeckRead) -> tuple[str, ...]:
         if kind in {"landDestruction", "noUntap", "untapLimit"}:
             hit = land and hits(where, deck.objects[name])
         elif kind == "abilityCounter":
-            hit = land and _fetch_targets(card)
+            hit = land and bool(_fetch_targets(card))
         else:
             hit = not land and hits(where, deck.objects[name]) and (kind != "minimumCost" or cheapest_cost(card) < effect["amount"])
         if hit:
@@ -451,12 +451,14 @@ def _together(parts: Sequence[_Joined]) -> _Joined:
 
 
 def _join(effect: Mapping[str, Any], deck: DeckRead) -> _Joined:
-    kind, found = effect["kind"], []
+    kind = effect["kind"]
+    found: list[tuple[int, float, tuple[str, ...], dict[str, float]]] = []
     once = kind in ONCE and kind != "nameCard"
     dead_spells = {} if once else _dead_spells(effect, deck)
     for plan in deck.plans:
         if once:
-            best, where, share, names = plan.p(), -1, 0.0, ()
+            names: tuple[str, ...] = ()
+            best, where, share = plan.p(), -1, 0.0
             restart = kind == "graveyard" and effect.get("count") is None and plan.path.kind == "graveyard"
             for i, group in enumerate(plan.everything):
                 reach = {q.name: _reach(effect, q, plan) for q in group}
@@ -713,7 +715,7 @@ def _own_answers(cards: Mapping[str, Card], deck: DeckRead, top: Sequence[tuple[
                  most: int = 8) -> list[dict[str, Any]]:
     """The cards that stop the most of the top threats, each threat counted for what it takes."""
     whole = sum(weight for _, weight, _ in top)
-    out = []
+    out: list[dict[str, Any]] = []
     for name, card in cards.items():
         rows = [r for r in disruption(card) if castable(r, deck)]
         answered = {t: (*found, weight) for t, weight, stays in top
@@ -957,7 +959,9 @@ def disrupts(cards: Sequence[Card], meta_decks: Sequence[Mapping[str, Any]], *, 
     ours_wins = {q.name for p in ours.plans if p.path.kind != "spells" for group in p.pieces for q in group}
     ours_wins |= {n for n, c in all_cards.items() if is_land(c)}
     reads = reads or {}
-    summaries, answers, seen = [], [], []
+    summaries: list[dict[str, Any]] = []
+    answers: list[dict[str, Any]] = []
+    seen: list[tuple[str, Mapping[str, float]]] = []
     for members in group_decks(meta_decks):
         first = members[0]
         more = meta_decks[first].get("plans") or ()
@@ -999,7 +1003,7 @@ def disrupts(cards: Sequence[Card], meta_decks: Sequence[Mapping[str, Any]], *, 
                 "why": _why(h, deck, "their"),
                 "evidence": {**_evidence(h, deck), "deck": title, "castInTime": round(worth[n] / h.value, 4), "chanceToHold": have[n],
                              "copies": {s: copies[s][n] for s in ("main", "side")}, "rules": rules_version(all_cards[n])}})
-    breadth = []
+    breadth: list[dict[str, Any]] = []
     for n in rows:
         strong = sorted((t for t, w in seen if w.get(n, 0.0) >= GOOD))
         weak = sorted((t for t, w in seen if w.get(n, 0.0) < WEAK))

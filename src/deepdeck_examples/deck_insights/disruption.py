@@ -245,7 +245,7 @@ def _target_filter(ref: Any, decisions: Mapping[str, Any], guards: Iterable[tupl
     if not isinstance(ref, Mapping) or ref.get("kind") not in {"chosenTarget", "chosenTargets"}:
         return False, None
     candidates = decisions.get(str(ref.get("id")))
-    if (candidates or {}).get("kind") == "union":  # a player or a planeswalker: the permanent part
+    if candidates is not None and candidates.get("kind") == "union":  # a player or a planeswalker: the permanent part
         candidates = next((c for c in candidates.get("sets") or [] if c.get("kind") == "permanents"), None)
     if candidates is None or _mine(candidates.get("controller")):
         return False, None
@@ -331,7 +331,7 @@ def _once(card: Mapping[str, Any], rule: Mapping[str, Any], shared: Mapping[str,
             if "isActivatedAbility" in text or "isTriggeredAbility" in text:
                 out.append({"kind": "abilityCounter", "activated": "isActivatedAbility" in text,
                             "triggered": "isTriggeredAbility" in text or "isActivatedAbility" not in text})
-            candidates = decisions.get(str(ref.get("id"))) or {}
+            candidates = decisions.get(str((ref or {}).get("id"))) or {}
             if candidates.get("kind") == "spells" or "isSpell" in text:
                 soft = (cast_profile(card).get("counterTax") if '"tryPayCost"' in text_of(rule) else None)
                 # `many`: it answers a whole storm, not one of its copies.
@@ -444,7 +444,7 @@ def _modes(rule: Mapping[str, Any]) -> list[tuple[int, Mapping[str, Any]]]:
 
     paid = {mode(c): sum(int(parse_cost(p.get("manaCost"))["total"]) for p in c.get("then") or [] if p.get("kind") == "payMana")
             for c in (rule.get("declaration") or {}).get("additionalCosts") or [] if c.get("kind") == "conditional" and mode(c)}
-    found = [(paid[mode(e)], {**rule, "effects": e.get("then") or []}) for e in rule.get("effects") or []
+    found: list[tuple[int, Mapping[str, Any]]] = [(paid[mode(e)], {**rule, "effects": e.get("then") or []}) for e in rule.get("effects") or []
              if isinstance(e, Mapping) and paid.get(mode(e))]
     return found or [(0, rule)]
 

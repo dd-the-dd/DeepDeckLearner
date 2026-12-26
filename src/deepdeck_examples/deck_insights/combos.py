@@ -53,6 +53,9 @@ def readable(card: Mapping[str, Any]) -> bool:
     if not text:
         return True
     lines = [line for line in _REMINDER.sub("", text).split("\n") if line.strip() and not line.lstrip().startswith("•")]
+    front, _, back = str(card.get("name") or "").partition(" // ")
+    if front == back:  # one card printed on both sides: its text is there twice
+        lines = lines[:(len(lines) + 1) // 2]
     return len(lines) <= len(rules)
 
 
