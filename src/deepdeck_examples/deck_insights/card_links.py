@@ -22,6 +22,8 @@ A row (every value is JSON-able; the primary key is `card`, `n`):
 - `transition`: the rule, or its option, the arc belongs to: arcs of one transition fire together;
 - `limit`: once per turn and the like; `zone`: where the card is when the rule works, if not in play;
 - `condition`: the IR condition the rule or the branch is under;
+  The hub `me:targeted` is an event too: a target chosen among my permanents. Its producers have no
+  `amount` when the choice costs nothing and can be made again and again (equip {0});
 - `ability`, `rule`, `path`: the provenance in `rules` (rule -1: the card itself).
 
 `incidence` turns rows into signed entries, one transition a column.
@@ -170,6 +172,10 @@ def _at(card: Mapping[str, Any], path: str) -> tuple[Mapping[str, Any], Any]:
 
 def _side(node_id: str) -> str:
     return node_id.split(":")[1]
+
+
+def _free(costs: Any) -> bool:
+    return bool(costs) and all(c.get("kind") == "payMana" and parse_cost(c.get("manaCost"))["total"] == 0 for c in costs)
 
 
 class _Links:
@@ -440,6 +446,29 @@ class _Links:
                 elif kind == "grantKeyword":
                     self.add("me:battlefield", "reads", "boost", i, path, filter=objects.get("where"))
 
+    # what it targets, and what waits to be a target
+
+    def targeted(self) -> None:
+        for i, rule in enumerate(self.rules):
+            event = rule.get("event") or {}
+            by = (event.get("targetingStackObject") or {}).get("controller") or {}
+            if event.get("kind") == "becameTarget" and by.get("kind") != "opponentsOf":
+                own = (event.get("object") or {}).get("kind") == "self"
+                self.add("me:targeted", "triggers on", "targeted", i, f"rules[{i}].event", object=card_object(self.card) if own else None)
+            if any(row["rule"] == i and row["direction"] == "answers" for row in self.rows):
+                continue  # it would hurt mine
+            keyword = rule.get("ability") or {}
+            if keyword.get("kind") == "equip":
+                self.add("me:targeted", "produces", "equip", i, f"rules[{i}]", filter={"kind": "cardTypeContains", "value": "Creature"},
+                         amount=None if _free(keyword.get("costs")) else 1)
+            for decision in (rule.get("declaration") or {}).get("decisions") or []:
+                among = decision.get("candidates") or {}
+                if decision.get("kind") != "chooseTargets" or among.get("kind") != "permanents" \
+                        or (among.get("controller") or {}).get("kind") in {"opponentsOf", "playersExcept"}:
+                    continue
+                again = rule.get("kind") == "activatedAbility" and _free(rule.get("costs")) and not rule.get("activationLimit")
+                self.add("me:targeted", "produces", "targets", i, f"rules[{i}]", filter=among.get("where"), amount=None if again else 1)
+
     # how it goes to the graveyard by itself
 
     def binned(self) -> None:
@@ -462,6 +491,7 @@ def card_links(card: Mapping[str, Any]) -> list[Row]:
     links.costs()
     links.counted()
     links.static()
+    links.targeted()
     links.binned()
     return links.rows
 
@@ -523,6 +553,11 @@ def supplies(need: Mapping[str, Any], rows: Sequence[Mapping[str, Any]], objects
     if need["hub"] == "me:untapped":
         return next((r for r in rows if r["hub"] == "me:untapped" and r["direction"] == "produces" and (
             r["card"] == need["card"] if r.get("object") else object_matches(need["object"], r.get("filter")) is not False)), None)
+    if place == "targeted":
+        thing = need.get("object")
+        found = [r for r in rows if r["hub"] == need["hub"] and r["direction"] == "produces" and r["card"] != need["card"]
+                 and (thing is None or object_matches(thing, r.get("filter")) is not False)]
+        return min(found, key=lambda r: r["amount"] is not None, default=None)  # again and again first
     held = side == "me" and (place in HELD and need["direction"] == "consumes"
                              or place == "library" and need["direction"] == "reads")  # (what the top card is)
     for row in rows:

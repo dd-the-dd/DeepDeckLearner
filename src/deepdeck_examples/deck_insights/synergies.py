@@ -12,6 +12,13 @@
 
 Both are in the same unit: a share of what the deck's best card is worth to the plan.
 
+Two families of ways to win are not in the lines and are read from the rows here (`engines`): a trigger on
+being targeted fed by a target that costs nothing (it repeats as often as wanted), and a storm spell
+fed by cards that give more mana than they cost. Such mana is also linked to the costly cards of the plan
+(`fuel_items`); the mana of lands and creatures never is.
+
+`plan` says whether the plan was understood. When it was not (`thin`), no card is said to carry it.
+
 A link is not a synergy by itself. A need that many cards of the game meet (any card in hand, any
 creature: `common_needs.json`, a count over the card table) is left out, and one that every card of
 the deck meets loses little when one of them goes. Needs of mana and life are never links.
@@ -27,18 +34,19 @@ import json
 import time
 from collections import Counter, defaultdict
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from functools import lru_cache
 from itertools import combinations
 from math import comb
 from pathlib import Path
 from typing import Any
 
-from ..effect_graph.deck_lines import DeckLine, DeckLines, Need, Seen
+from ..effect_graph.deck_lines import DeckLine, DeckLines, Need, Seen, Way
 from ..effect_graph.factors import filter_label
 from .card_links import (
     Row,
     card_links,
+    card_object,
     is_need,
     need_key,
     object_matches,
@@ -68,6 +76,18 @@ UNFED = 0.5
 SHOWN = 8
 MIN_SCORE = 0.05
 SIDE_SECTIONS = {"sideboard", "considering", "maybeboard"}
+REPEATED = 1.0
+"""What a trigger repeated at will is worth, in wins, when another card uses what it makes; half if none does."""
+STORM = 0.75
+FUEL_CARDS = 3
+"""Cards that pay for more spells a storm turn is asked to hold."""
+FUEL_COPIES = 6
+COSTLY = (3, 6)
+"""The mana values one-shot mana is for: under it a land does, over it the card is not cast."""
+CLOCK = 0.3
+"""A way to win worth less is no plan."""
+UNEXPLAINED = 0.5
+UNREAD = 0.25
 BASICS = {"Plains", "Island", "Swamp", "Mountain", "Forest"}
 SUPPORT_HUBS = {"me:mana", "me:untapped", "me:hand", "me:landDrops", "me:turns", "me:win"}
 SUPPORT_HOW = {"cantBeCountered", "ward", "preventDamage", "playerHexproof", "grantPlayerProtection", "castFree",
@@ -87,8 +107,17 @@ COMMON_NEEDS: dict[str, float] = json.loads((Path(__file__).parent / "common_nee
 # -- reading the deck ------------------------------------------------------------------------------
 
 
-def _copies(card: Mapping[str, Any]) -> int:
-    return max(1, int(card.get("quantity") or card.get("copies") or 1))
+def _counted(cards: Iterable[Mapping[str, Any]]) -> Counter[str]:
+    """The copies of each name. An entry holds its `quantity`, or stands for one copy of it: the Engine's
+    compiled lists repeat the entry once per copy, each with the whole quantity."""
+    entries: dict[tuple[str, str], list[int]] = defaultdict(list)
+    for card in cards:
+        printing = str(card.get("entryId") or card.get("scryfallId") or card.get("id") or "")
+        entries[str(card.get("name")), printing].append(max(1, int(card.get("quantity") or card.get("copies") or 1)))
+    out: Counter[str] = Counter()
+    for (name, _), held in entries.items():
+        out[name] += len(held) if len(held) > 1 and set(held) == {len(held)} else sum(held)
+    return out
 
 
 def _land(card: Mapping[str, Any]) -> bool:
@@ -98,13 +127,14 @@ def _land(card: Mapping[str, Any]) -> bool:
 class _Deck:
     def __init__(self, cards: Sequence[Mapping[str, Any]], links: Mapping[str, Sequence[Row]] | None) -> None:
         self.cards: dict[str, Mapping[str, Any]] = {}
-        self.copies: Counter[str] = Counter()
+        self.side: dict[str, Mapping[str, Any]] = {}
+        main = []
         for card in cards:
-            if card.get("isSideboard") or str(card.get("section") or "main").lower() in SIDE_SECTIONS:
-                continue
-            name = str(card.get("name"))
-            self.cards.setdefault(name, card)
-            self.copies[name] += _copies(card)
+            aside = card.get("isSideboard") or str(card.get("section") or "main").lower() in SIDE_SECTIONS
+            (self.side if aside else self.cards).setdefault(str(card.get("name")), card)
+            if not aside:
+                main.append(card)
+        self.copies = _counted(main)
         self.size = sum(self.copies.values())
         self.rows: dict[str, Sequence[Row]] = {n: (links or {}).get(n) or card_links(c) for n, c in self.cards.items()}
         self.objects = objects_of(row for rows in self.rows.values() for row in rows)
@@ -122,20 +152,144 @@ def _at_least(copies: int, size: int, seen: int, n: int) -> float:
     return 1.0 - sum(comb(copies, k) * comb(size - copies, seen - k) for k in range(n)) / comb(size, seen)
 
 
+# -- ways to win read from the rows ------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Engine:
+    """A way to win the lines do not hold, and what it leads to."""
+
+    line: DeckLine
+    title: str
+    why: tuple[str, ...]
+    uses: tuple[str, ...] = ()
+    """The cards that turn what it makes into a win."""
+
+
+def _mana_value(deck: _Deck, name: str) -> int:
+    return next((int(row["object"]["manaValue"]) for row in deck.rows[name] if row["rule"] == -1 and row.get("object")), 0)
+
+
+def fuel(deck: _Deck) -> dict[str, tuple[int, bool]]:
+    """The nonland cards that give more mana than they cost the turn they are played (a ritual, a petal, not
+    a creature that waits a turn): how much more, and whether they are cast."""
+    out: dict[str, tuple[int, bool]] = {}
+    for name, rows in deck.rows.items():
+        if name in deck.lands or deck.cards[name].get("isToken"):
+            continue
+        creature = "Creature" in str(deck.cards[name].get("typeLine"))
+        for row in rows:
+            if row["how"] != "addMana" or row["ability"] not in {"spellAbility", "manaAbility"}:
+                continue
+            held = row["zone"] == "hand"
+            if creature and not held:
+                continue
+            gain = int(row["amount"] or _mana_value(deck, name) + 1) - (0 if held else _mana_value(deck, name))
+            if gain > 0:
+                out[name] = max(out.get(name, (0, False)), (gain, not held))
+    return out
+
+
+def _uses(deck: _Deck, reader: str, rule: int, common: Mapping[str, float]) -> list[str]:
+    """The cards that wait for what a rule of `reader` makes: an uncommon need of the hub it fills, or a
+    win once the library is empty."""
+    made = [row for row in deck.rows[reader] if row["rule"] == rule and row["direction"] == "produces"]
+    drains = any(row.get("other") == "me:library" for row in made)
+    out = []
+    for name, rows in deck.rows.items():
+        if name == reader or name in deck.lands:
+            continue
+        waits = any(is_need(n) and common.get(need_key(n), 0.0) < COMMON and not _ignored(n, name, deck, common)
+                    and supplies(n, made, deck.objects) for n in rows)
+        wins = drains and any(r["hub"] == "me:win" and r["direction"] == "produces" for r in rows) \
+            and any(r["hub"] == "me:library" and r["direction"] == "reads" for r in rows)
+        if waits or wins:
+            out.append(name)
+    return out
+
+
+def engines(deck: _Deck, common: Mapping[str, float]) -> list[Engine]:
+    out = []
+    for name, rows in deck.rows.items():
+        for row in rows:
+            if row["hub"] != "me:targeted" or row["direction"] != "triggers on" or row["limit"]:
+                continue
+            made = [r for r in rows if r["rule"] == row["rule"] and r["direction"] == "produces" and r["hub"] in PLACES]
+            free = [n for n, other in deck.rows.items() if n != name and (r := supplies(row, other, deck.objects)) and r["amount"] is None]
+            if not free or not made:
+                continue
+            uses = _uses(deck, name, row["rule"], common)
+            ways = tuple(Way(n, _mana_value(deck, n)) for n in free)
+            line = DeckLine((name,), (Need((Way(name, _mana_value(deck, name)),)), Need(ways)), REPEATED if uses else REPEATED / 2, "repeat")
+            does = f"{'fills' if made[0]['hub'] == 'me:graveyard' else 'feeds'} {PLACES[made[0]['hub']]}"
+            why = [f"{_names(free, 5)} can target {_names([name])} for free, again and again.", f"Each time, {_names([name])} {does}."]
+            if uses:
+                why.append(f"{_names(uses, 5)} {'uses' if len(uses) == 1 else 'use'} what that brings.")
+            out.append(Engine(line, f"{_names(free)} {'targets' if len(free) == 1 else 'target'} {_names([name])} for free, which {does}", tuple(why), tuple(uses)))
+    storm = {n for n, rows in {**deck.rows, **{n: card_links(c) for n, c in deck.side.items() if c.get("rules")}}.items()
+             if any(r["how"] == "copyStackItem" and any(o["rule"] == r["rule"] and o["how"] == "spellsCast" for o in rows) for r in rows)
+             and any(r["hub"] in {"opponent:life", "opponent:library"} or r["how"] == "createTokens" for r in rows)}
+    main = [n for n in storm if n in deck.cards]
+    wishes = [n for n, rows in deck.rows.items() if any(
+        r["hub"] == "me:sideboard" and r["direction"] == "consumes" and any(
+            object_matches(card_object(deck.side[s]), r["filter"]) for s in storm if s in deck.side) for r in rows)]
+    burst = {n: gain for n, (gain, cast) in fuel(deck).items() if cast}
+    if main or wishes:
+        ends = (*(Way(n, _mana_value(deck, n)) for n in sorted(main)), *(Way(n, _mana_value(deck, n) + 2, finds=True) for n in sorted(wishes)))
+        if sum(deck.copies[n] for n in burst) >= FUEL_COPIES:
+            each = Need(tuple(Way(n) for n in sorted(burst)), stays=False)
+            goal = tuple(w.card for w in ends)
+            out.append(Engine(DeckLine(goal, (Need(ends, stays=False), *[each] * FUEL_CARDS), STORM, "storm"),
+                              f"{_names(sorted(burst, key=lambda n: -burst[n]))} pay for a storm turn that ends with {_names(goal)}",
+                              (f"{_names(sorted(burst, key=lambda n: -burst[n]), 6)} give more mana than they cost, so each is one more spell this turn.",
+                               *([f"{_names(sorted(main))} {'is' if len(main) == 1 else 'are'} copied once for every spell cast before."] if main else []),
+                               *([f"{_names(sorted(wishes))} {'finds' if len(wishes) == 1 else 'find'} such a spell in the sideboard."] if wishes else []))))
+    return out
+
+
+def fuel_items(deck: _Deck, plan: Plan) -> list[dict[str, Any]]:
+    """One-shot mana and the costly cards of the plan it pays for."""
+    burst = fuel(deck)
+    put = {c for line in plan.lines.lines if line.family in {"reanimation", "fromHand", "permission"} for c in line.goal}
+    costly = sorted((n for n in deck.cards if n not in deck.lands and n not in burst and n not in put and plan.share(n) >= CARRIES
+                     and COSTLY[0] <= _mana_value(deck, n) <= COSTLY[1]), key=lambda n: (-plan.share(n), n))
+    if not burst or not costly:
+        return []
+    copies = sum(deck.copies[n] for n in burst)
+    met = _at_least(copies, deck.size - 1, LOOK - 1, 1)
+    gain = sum(g * deck.copies[n] for n, (g, _) in burst.items()) / copies
+    payers = sorted(burst, key=lambda n: (-burst[n][0] * deck.copies[n], n))
+    best = costly[0]
+    return [{
+        "type": "pair" if len(payers) == len(costly) == 1 else "package", "cards": [*costly[:4], *payers][:SHOWN], "missing": [],
+        "score": plan.share(best) * met * min(1.0, gain / _mana_value(deck, best)),
+        "title": f"{_names(payers)} {'pays' if len(payers) == 1 else 'pay'} early for {_names(costly)}",
+        "why": [f"{_names(payers, 6)} {'gives' if len(payers) == 1 else 'give'} more mana than {'it costs' if len(payers) == 1 else 'they cost'}, {gain:.1f} on average.",
+                *(f"{n.split(' // ')[0]} costs {_mana_value(deck, n)}." for n in costly[:3]),
+                f"One of the {copies} is there {round(100 * met)}% of the time by turn 5."],
+        "evidence": {"source": "mana", "met": round(met, 4), "gain": round(gain, 2), "readers": costly, "suppliers": {n: deck.copies[n] for n in payers}},
+    }]
+
+
 # -- the plan ----------------------------------------------------------------------------------------
 
 
 class Plan:
     """The deck's lines read from an opening hand, with cards or lines taken away."""
 
-    def __init__(self, deck: _Deck) -> None:
+    def __init__(self, deck: _Deck, common: Mapping[str, float]) -> None:
         self.deck = deck
-        spread = [{**c, "isSideboard": False, "section": "main"} for n, c in deck.cards.items() for _ in range(deck.copies[n])]
-        self.lines = DeckLines.of_deck(spread, max_lines=MAX_LINES)
-        self.lines.turns = TURNS
+        spread = [{**c, "isSideboard": False, "section": "main", "quantity": 1} for n, c in deck.cards.items() for _ in range(deck.copies[n])]
+        found = DeckLines.of_deck(spread, max_lines=MAX_LINES)
+        self.engines = engines(deck, common)
+        self.lines = DeckLines([*found.lines, *(e.line for e in self.engines)], lands=found.lands or deck.lands, tutors=found.tutors,
+                               costs=found.costs or {n: _mana_value(deck, n) for n in deck.cards}, turns=TURNS, card_cost=found.card_cost)
         for line, needs in self.lines._needs.items():
             self.lines._needs[line] = self._levelled(needs)
         self.uses = {id(line): {w.card for need in self.lines._needs[line] for w in need.ways} | set(self.lines.lands) for line in self.lines.lines}
+        real = [line for line in self.lines.lines if line.impact >= CLOCK]
+        self.ways = real or self.lines.lines
+        """The lines the plan is measured on: the weak ones only when there is nothing else."""
         self.worths: dict[tuple[int, frozenset[str]], float] = {}
         self.whole = self.goals()
         self.total = sum(self.whole.values())
@@ -187,7 +341,7 @@ class Plan:
     def goals(self, without: Iterable[str] = (), dropped: DeckLine | None = None) -> dict[tuple[str, ...], float]:
         """What each goal is worth: its best line."""
         out: dict[tuple[str, ...], float] = {}
-        for line in self.lines.lines:
+        for line in self.ways:
             if line is not dropped:
                 out[line.goal] = max(out.get(line.goal, 0.0), self.worth(line, without))
         return out
@@ -196,7 +350,7 @@ class Plan:
         """What the plan loses without the card when it has no substitute left: the worth of its goals, the
         other cards of its roles gone."""
         out: dict[tuple[str, ...], float] = {}
-        for line in self.lines.lines:
+        for line in self.ways:
             roles = [{w.card for w in need.ways} for need in line.needs]
             if any(card in role for role in roles):
                 others = {c for role in roles if card in role for c in role} - {card}
@@ -235,8 +389,19 @@ def _verb(names: Sequence[str], text: str) -> str:
 def line_items(plan: Plan) -> list[dict[str, Any]]:
     """One item per line of several pieces: what the plan loses without it."""
     items = []
+    for engine in plan.engines if plan.best else []:
+        line = engine.line
+        held = list(dict.fromkeys(tuple(w.card for w in need.ways) for need in line.needs))
+        members = list(dict.fromkeys([*(c for role in held for c in role[:4]), *engine.uses]))
+        items.append({
+            "type": "pair" if len(members) == 2 else "package", "cards": members, "missing": [], "score": min(1.0, plan.worth(line) / plan.best),
+            "title": engine.title, "why": list(engine.why),
+            "evidence": {"source": "line", "family": line.family, "lineWorth": round(plan.worth(line), 4), "planTotal": round(plan.total, 4),
+                         "assumedImpact": line.impact, "roles": [list(role) for role in held], "uses": list(engine.uses),
+                         "readers": [line.family, *line.goal]},
+        })
     for line in plan.lines.lines:
-        if len(line.needs) < 2 or not plan.best:
+        if len(line.needs) < 2 or not plan.best or line.family in {"repeat", "storm"}:
             continue
         roles = [[w.card for w in need.ways if w.card in plan.deck.cards] for need in line.needs]
         goal = [c for c in line.goal if c in plan.deck.cards]
@@ -271,6 +436,8 @@ def line_items(plan: Plan) -> list[dict[str, Any]]:
 
 def _ignored(row: Row, card: str, deck: _Deck, common: Mapping[str, float]) -> bool:
     side, _, place = str(row["hub"]).partition(":")
+    if row["direction"] == "reads" and any(o["arc"] == "inhibit" and (o["rule"], o["hub"]) == (row["rule"], row["hub"]) for o in deck.rows[card]):
+        return True  # it wants few of them
     if row["how"] in IGNORED_HOW or place in IGNORED_PLACES or place.startswith("counters") or side == "opponent" and place != "graveyard":
         return True
     if row["filter"] and row["filter"].get("kind") == "self" or place == "untapped" and card in deck.lands:
@@ -357,7 +524,9 @@ def _need_text(row: Row) -> str:
     if how == "tap":
         return "taps for an ability and can be untapped to use it again"
     if row.get("object"):
-        return f"works from {place}"
+        return f"works from {place}" if row["hub"] != "me:targeted" else "triggers when it becomes a target"
+    if how == "targeted":
+        return "triggers when you target something"
     if how == "boost":
         return f"makes {things} better"
     if how == "pitch":
@@ -384,7 +553,8 @@ def _need_text(row: Row) -> str:
 SUPPLY_TEXT = {"mill": "milling", "discardCard": "discarding", "discardCards": "discarding", "discardHand": "discarding your hand",
                "sacrifice": "sacrificing", "sacrificeSelf": "sacrificing itself", "discardSelf": "being discarded",
                "moveCards": "moving cards there", "dredge": "milling", "resolves": "being one", "cast": "being one",
-               "landDrop": "being one", "untap": "untapping", "drawCards": "drawing cards", "createTokens": "making tokens"}
+               "landDrop": "being one", "untap": "untapping", "drawCards": "drawing cards", "createTokens": "making tokens",
+               "equip": "targeting it", "targets": "targeting it"}
 
 
 def _supply_text(row: Mapping[str, Any]) -> str:
@@ -542,6 +712,53 @@ def _supports(rows: Iterable[Row]) -> bool:
                or str(row["hub"]).startswith("opponent:") for row in rows)
 
 
+def carries(deck: _Deck, plan: Plan, name: str) -> dict[str, Any] | None:
+    """Why the plan rests on the card: a piece of its ways to win, or what finds one. None when it is neither
+    (its loss is a land's)."""
+    lines = plan.ways
+    piece = [line for line in lines if name in {w.card for need in line.needs for w in need.ways}]
+    finds = [line for line in lines if line not in piece and name in {w.card for need in plan.lines._needs[line] for w in need.ways}]
+    if not piece and (not finds or name in deck.lands):
+        return None
+    total = f"{len(lines)} {'way' if len(lines) == 1 else 'ways'} to win"
+    title = f"{_names([name])} is in {len(piece)} of the deck's {total}" if piece else \
+        f"{_names([name])} finds a piece of {len(finds)} of the deck's {total}"
+    found = list(dict.fromkeys(w.card for line in finds for need in line.needs for w in need.ways
+                               if any(t.card == name and w.card in t.finds for t in plan.lines.tutors)))
+    return {
+        "type": "carries the plan", "cards": [name], "missing": [], "score": plan.share(name), "title": title,
+        "why": [*([f"It finds {_names(found, 4)}."] if found else []),
+                f"Without it the plan loses {round(100 * plan.alone[name] / plan.total)}% of its worth.",
+                f"If its substitutes are gone too, {round(100 * plan.last(name) / plan.total)}% rests on it.",
+                f"{deck.copies[name]} {'copy' if deck.copies[name] == 1 else 'copies'} in {deck.size} cards."],
+        "evidence": {"planLoss": round(plan.alone[name], 4), "planLossLast": round(plan.last(name), 4), "planTotal": round(plan.total, 4),
+                     "copies": deck.copies[name], "ways": len(piece), "findsFor": len(finds)},
+    }
+
+
+def thin(deck: _Deck, plan: Plan, together: Iterable[Mapping[str, Any]]) -> str | None:
+    """Why the plan found is not the deck's, in plain English, or None."""
+    spells = {n: k for n, k in deck.copies.items() if n not in deck.lands and not deck.cards[n].get("isToken")}
+    if (blind := sum(k for n, k in spells.items() if n in deck.unread)) > UNREAD * sum(spells.values()):
+        return f"The rules of {blind} of the {sum(spells.values())} nonland cards could not be read."
+    ways = [line for line in plan.lines.lines if line.impact >= CLOCK]
+    if not ways:
+        return "No real way to win was found."
+    if len(ways) == 1 and len(ways[0].needs) == 1:
+        return f"Only one way to win was found: {_names(ways[0].goal)}."
+    known = set(plan.lines.pieces)
+    for item in together:
+        known |= {*item["cards"], *item["evidence"].get("suppliers", {})}
+    acting = {n: k for n, k in spells.items() if not answers_of(deck.rows[n]) and not any(
+        row["hub"] == "me:library" and row["direction"] == "consumes" for row in deck.rows[n])}
+    lost = sum(k for n, k in acting.items() if n not in known)
+    if lost > UNEXPLAINED * sum(acting.values()):
+        return f"{lost} of the {sum(acting.values())} nonland cards that neither answer, draw nor search are in no way to win and no synergy found."
+    if not any(plan.share(n) >= CARRIES and carries(deck, plan, n) for n in deck.cards):
+        return "No card was found that the ways to win rest on."
+    return None
+
+
 def synergies(cards: Sequence[Mapping[str, Any]], *, links: Mapping[str, Sequence[Row]] | None = None,
               common: Mapping[str, float] = COMMON_NEEDS, limit: int = 20) -> dict[str, Any]:
     """The deck's packages, pairs, plan carriers, answers and idle cards (the module's docstring).
@@ -551,10 +768,10 @@ def synergies(cards: Sequence[Mapping[str, Any]], *, links: Mapping[str, Sequenc
     of all cards that meet each need."""
     started = time.perf_counter()
     deck = _Deck(cards, links)
-    plan = Plan(deck)
+    plan = Plan(deck, common)
     needs, unmet = link_needs(deck, common)
     together: list[dict[str, Any]] = []
-    linked = sorted([*line_items(plan), *link_items(deck, plan, needs, common)], key=lambda i: (-i["score"], i["cards"]))
+    linked = sorted([*line_items(plan), *fuel_items(deck, plan), *link_items(deck, plan, needs, common)], key=lambda i: (-i["score"], i["cards"]))
     for item in linked:
         if item["score"] < MIN_SCORE or len(together) >= limit:
             break
@@ -566,19 +783,11 @@ def synergies(cards: Sequence[Mapping[str, Any]], *, links: Mapping[str, Sequenc
         for name in [*item["cards"], *item["evidence"].get("suppliers", {})]:
             tied[name] = max(tied.get(name, 0.0), item["score"])
     items = list(together)
-    pieces = {w.card for line in plan.lines.lines for need in line.needs for w in need.ways}
+    reason = thin(deck, plan, together)
     for name, share in sorted(worth.items(), key=lambda kv: (-kv[1], kv[0])):
-        if share < CARRIES or name in deck.lands and name not in pieces:
-            continue
-        lines = [line for line in plan.lines.lines if name in {w.card for need in line.needs for w in need.ways}]
-        items.append({
-            "type": "carries the plan", "cards": [name], "missing": [], "score": share,
-            "title": f"{_names([name])} is in {len(lines)} of the deck's {len(plan.lines.lines)} ways to win",
-            "why": [f"Without it the plan loses {round(100 * plan.alone[name] / plan.total)}% of its worth.",
-                    f"If its substitutes are gone too, {round(100 * plan.last(name) / plan.total)}% rests on it.",
-                    f"{deck.copies[name]} {'copy' if deck.copies[name] == 1 else 'copies'} in {deck.size} cards."],
-            "evidence": {"planLoss": round(plan.alone[name], 4), "planLossLast": round(plan.last(name), 4), "planTotal": round(plan.total, 4), "copies": deck.copies[name]},
-        })
+        said = carries(deck, plan, name) if share >= CARRIES and not reason else None
+        if said:
+            items.append(said)
     for name, rows in deck.rows.items():
         does = answers_of(rows)
         if does:
@@ -616,5 +825,6 @@ def synergies(cards: Sequence[Mapping[str, Any]], *, links: Mapping[str, Sequenc
         })
     for item in items:
         item["score"] = round(max(0.0, min(1.0, item["score"])), 4)
-    return {"kind": "synergies", "version": 1, "items": items, "unread": deck.unread,
+    return {"kind": "synergies", "version": 1, "items": items,
+            "plan": {"understood": reason is None, "reason": reason or ""}, "unread": deck.unread,
             "ms": round(1000 * (time.perf_counter() - started), 1)}
