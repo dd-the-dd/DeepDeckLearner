@@ -87,6 +87,11 @@ type PixiRuntime = {
   projectGameSessionView: (view: EngineView, options: Record<string, unknown>) => Projection;
   /** A Scryfall image URL routed through the host's image cache (PixiImageUrl.mjs). */
   pixiImageUrl: (url: string) => string;
+  // The opening hand's commands, shared with the playtest (PixiMulligan.mjs).
+  pixiMulliganDecisionActions: (
+    decision: unknown,
+    options: { events: unknown[]; freeMulligans: number },
+  ) => Array<{ id: string; label: string; primary?: boolean; disabled?: boolean }>;
   // Pass turn loop shared with the site (PixiQuickPlay.mjs).
   passTurnStep: (projection: Projection, run: QuickPlayRun | null) => QuickPlayStep;
   rememberStack: (run: QuickPlayRun, projection: Projection) => QuickPlayRun;
@@ -318,7 +323,8 @@ export function pixiScene(
   return {
     combat: pixi.pixiCombatLinks(projection.combat ?? {}),
     controls: {
-      // Every decision lives in the decision dock; the toolbar keeps only pass priority.
+      // Every decision lives in the decision dock; the toolbar keeps only pass priority
+      // and the opening hand (`controls.actions`), the same as in the playtest.
       advanceLabel: "",
       autoPassActive: false,
       canAdvance: false,
@@ -386,6 +392,8 @@ type PixiEventRefs = {
   stack: RefObject<(item: any) => void>;
   // Pixi "Attack all" / "Clear attackers": `{ actionIds }` to declare or withdraw.
   sequence: RefObject<(payload: { actionIds?: string[] }) => void>;
+  // The match's own dock commands: keep or mulligan, by Engine action id.
+  dockAction: RefObject<(payload: { id?: string }) => void>;
   // Director cues (Contract 4); the table's own sound already hears them.
   broadcast?: RefObject<(cue: unknown) => void>;
   // What the table's audio reports: the theme playing, a needed click, an error.
@@ -453,6 +461,7 @@ export function mountPixi(
       onCardLeave: () => events.leave.current(),
       onExit: () => events.exit.current(),
       onPassPriority: () => events.pass.current(),
+      onDockAction: (payload: any) => events.dockAction.current(payload),
       onTogglePassTurn: () => events.passTurn.current(),
       onPlayerClick: (player: any) => events.player.current(player),
       onStackClick: (item: any) => events.stack.current(item),
@@ -677,6 +686,11 @@ export function sceneWithStackPlayback(
   };
 }
 
+/** Commander's first mulligan costs no card (`freeMulligans` of the game the Learner starts). */
+function freeMulligans(projection: Projection) {
+  return (projection.players ?? []).some((player: any) => (player.zones?.commandZone?.cards ?? []).some((card: any) => card?.isCommander)) ? 1 : 0;
+}
+
 function abstractResolutionLabel(action: any, projection: Projection) {
   const label = actionLabel(action);
   if (projection.decisionSourceCard?.name !== "Ponder") return label;
@@ -894,7 +908,16 @@ export default function LocalPixiRenderer({ flags, deckSelections, cardCatalog: 
       (id) => !maximumReached || selectedIds.has(id),
     ));
   }, [activeTargetPlan, cardChoice?.maximum, cardNameChoice, selectedCardIds.length, selectedIds, tableChoiceIds, visibleNameCardIds]);
-  const interaction = useMemo<Interaction>(() => isReplay ? { targeting: true } : damageChoice && damagePlan ? ({
+  // Keep or mulligan, then the cards for the bottom: the table's own dock, as in the playtest.
+  const mulliganActions = useMemo(() => isReplay || projection.decision?.playerId !== seatPlayerId ? []
+    : pixi.pixiMulliganDecisionActions(projection.decision, {
+      events: projection.state?.events ?? [],
+      freeMulligans: freeMulligans(projection),
+    }), [isReplay, projection, seatPlayerId]);
+  const bottomIds = useMemo(() => projection.decision?.kind === "mulliganBottom" && mulliganActions.length
+    ? new Set<string>((projection.decision.options ?? []).map((option: any) => String(option.cardInstanceId)))
+    : null, [mulliganActions, projection]);
+  const interaction = useMemo<Interaction>(() => isReplay ? { targeting: true } : bottomIds ? { targetableIds: bottomIds, targeting: true } : damageChoice && damagePlan ? ({
     badges: new Map(Object.entries(damagePlan.amounts)),
     prompt: `Click a blocker to deal it lethal damage from ${damageChoice.attackerName}.`,
     selectedIds: new Set(Object.keys(damagePlan.amounts)),
@@ -914,7 +937,7 @@ export default function LocalPixiRenderer({ flags, deckSelections, cardCatalog: 
     selectedIds,
     targetableIds,
     targeting: Boolean(activeTargetPlan || cardChoice || cardNameChoice),
-  }), [activeTargetPlan, cardChoice, cardNameChoice, damageBlockerIds, damageChoice, damagePlan, isReplay, selectedCardIds, selectedIds, tableChoiceCards.length, targetableIds]);
+  }), [activeTargetPlan, bottomIds, cardChoice, cardNameChoice, damageBlockerIds, damageChoice, damagePlan, isReplay, selectedCardIds, selectedIds, tableChoiceCards.length, targetableIds]);
   const localPlayerKey = useMemo(
     () => (projection.players ?? []).find((player: any) => player.role === "human")?.key as string | undefined,
     [projection.players],
@@ -966,7 +989,10 @@ export default function LocalPixiRenderer({ flags, deckSelections, cardCatalog: 
           players: playerFlags ? base.players.map((player: any) => ({ ...player, flag: playerFlags[player.id] })) : base.players,
           // A new key tells the live broadcast that the next game of the series starts.
           gameKey: String(view.sessionId ?? ''),
-          controls: { ...base.controls, ...quickPlayControls },
+          controls: {
+            ...base.controls, ...quickPlayControls,
+            ...(mulliganActions.length ? { actions: mulliganActions.map((action) => ({ ...action, disabled: action.disabled || actionsBusy })), showPassTurn: false } : {}),
+          },
           log: isReplay ? undefined : gameLog,
           replay: isReplay,
           subtitle: isReplay
@@ -978,7 +1004,7 @@ export default function LocalPixiRenderer({ flags, deckSelections, cardCatalog: 
         activeStackPlayback,
       );
     },
-    [activeStackPlayback, attackLocked, playerFlags, gameLog, interaction, isReplay, matchLabel, matchup, projection, quickPlayControls, spectatorPerspective, view, visualMarker],
+    [actionsBusy, activeStackPlayback, attackLocked, playerFlags, gameLog, interaction, isReplay, matchLabel, matchup, mulliganActions, projection, quickPlayControls, spectatorPerspective, view, visualMarker],
   );
   // One "Attack all" / "Clear attackers" sequence at a time; clicks meanwhile are ignored.
   const sequenceHandlerRef = useRef(onActionSequence);
@@ -1156,6 +1182,7 @@ export default function LocalPixiRenderer({ flags, deckSelections, cardCatalog: 
   const stackRef = useRef<(item: any) => void>(() => undefined);
   const passRef = useRef<() => void>(() => undefined);
   const passTurnRef = useRef<() => void>(() => undefined);
+  const dockActionRef = useRef<(payload: { id?: string }) => void>(() => undefined);
   const exitRef = useRef(onExit);
   useEffect(() => { cardRef.current = handleCard; }, [handleCard]);
   useEffect(() => {
@@ -1181,6 +1208,7 @@ export default function LocalPixiRenderer({ flags, deckSelections, cardCatalog: 
     passRef.current = () => {
       if (projection.passAction?.id) submit(projection.passAction.id);
     };
+    dockActionRef.current = (payload) => { if (payload?.id) submit(payload.id); };
     passTurnRef.current = () => {
       passTurnRun.current = passTurnRun.current || !localDecision
         ? null
@@ -1312,6 +1340,7 @@ export default function LocalPixiRenderer({ flags, deckSelections, cardCatalog: 
         passTurn: passTurnRef,
         player: playerRef,
         sequence: sequenceRef,
+        dockAction: dockActionRef,
         stack: stackRef,
         soundState: soundStateRef,
         playbackRate: playbackRateRef,
@@ -1355,7 +1384,7 @@ export default function LocalPixiRenderer({ flags, deckSelections, cardCatalog: 
 
   const visualDirectChoices = decisionPanels.visual;
   // The breakpoint choice shows four checkboxes instead of its 16 subset options.
-  const abstractActions = breakpointChoice ? [] : decisionPanels.abstract;
+  const abstractActions = breakpointChoice || mulliganActions.length ? [] : decisionPanels.abstract;
   const breakpointActionId = breakpointChoice?.actionFor(loopBreakpoints) ?? null;
   const cardSelectionValid = Boolean(
     cardChoice &&
@@ -1484,9 +1513,9 @@ export default function LocalPixiRenderer({ flags, deckSelections, cardCatalog: 
       <strong>Choose an action, then its highlighted targets</strong>
       <div>{visualDirectChoices.map((action: any) => <button key={action.id} type="button" onClick={() => beginAction(action)}>{paidActionLabel(action, view.state)}</button>)}</div>
     </div>}
+    {sideboardNote && <p className="pixi-sideboard-note" role="note">{sideboardNote}</p>}
     {!activeTargetPlan && sourceChoices.length === 0 && abstractActions.length > 0 && <div className={`pixi-action-palette${searchableAbstractActions ? " searchable" : ""}`}>
-      <strong>{projection.decision?.kind === "mulligan" ? "Choose your opening hand" : projection.decision?.choice?.prompt ?? "Choose an action"}</strong>
-      {sideboardNote && <p className="pixi-sideboard-note" role="note">{sideboardNote}</p>}
+      <strong>{projection.decision?.choice?.prompt ?? "Choose an action"}</strong>
       {searchableAbstractActions && <label className="pixi-action-search">
         <span>Search choices</span>
         <input
