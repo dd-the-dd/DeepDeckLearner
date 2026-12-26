@@ -4,7 +4,9 @@ Engine's decisions through the v3.1 planner."""
 from __future__ import annotations
 
 import asyncio
+import gc
 import json
+import time
 from typing import Any
 
 import pytest
@@ -337,12 +339,23 @@ def test_an_attack_the_clock_left_unread_is_playbook_v2s_to_declare(monkeypatch:
     assert agent.value_counters["lone"] == 1 and agent.value_counters["fallback.noLine"] == 1
 
 
-def test_a_wide_board_stops_at_its_budget_and_still_compares_attacks() -> None:
+def test_a_wide_board_stops_at_its_budget_and_still_compares_attacks(request: pytest.FixtureRequest) -> None:
     # six kinds of creatures a side: far more declarations than the time allows
     bodies = [creature(f"Body{i}", 1 + i % 4, 1 + (i * 3) % 5) for i in range(6)]
     agent = agent_with(*bodies, premove=False, line_values=True, max_ms=300, background=False, ponder=False)
     options = [*(attack(f"m{i}", b["name"]) for i, b in enumerate(bodies)), FINISH]
     took = []
+    # a full collection reads all that thousands of earlier tests left: its pause is the suite's, not the agent's
+    gc.collect()
+    gc.freeze()
+    pauses: list[float] = []
+
+    def paused(phase: str, info: dict[str, int]) -> None:
+        pauses.append(-time.perf_counter() if phase == "start" else pauses.pop() + time.perf_counter())
+
+    gc.callbacks.append(paused)
+    request.addfinalizer(gc.unfreeze)
+    request.addfinalizer(lambda: gc.callbacks.remove(paused))
     for turn in (3, 5, 7):  # the net, then the search's own tables, are built on the first ones' time
         asked = race("attackers", options)
         asked.game.raw["turnNumber"] = turn
@@ -352,7 +365,7 @@ def test_a_wide_board_stops_at_its_budget_and_still_compares_attacks() -> None:
         asyncio.run(agent.make_decision(asked))
         took.append(agent.decision_ms["planned"][-1])
     assert not agent.value_counters["fallback.error"]
-    assert took[-1] < 1000, took  # (300 asked for; the rest is a busy machine's slack)
+    assert took[-1] < 1000, (took, f"longest pause {max(pauses, default=0):.3f} s")  # (300 asked for; the rest is a busy machine's slack)
     told = agent.explain()
     assert told is not None and told["truncated"] is True and told["width"] < 256
     assert {"no attack"} < {line["line"] for line in told["lines"]}, (took, told)
