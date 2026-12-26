@@ -6,6 +6,7 @@ costs, mana abilities, and the lands an effect untaps.
 
 from __future__ import annotations
 
+import re
 from collections import Counter, defaultdict
 from collections.abc import Iterable, Mapping
 from dataclasses import replace
@@ -37,6 +38,18 @@ def _chosen_color_amount(rule: Mapping[str, Any]) -> Any:
         if isinstance(mana, Mapping) and mana.get("kind") == "chooseColor" and isinstance(mana.get("amount"), Mapping):
             return mana["amount"]
     return None
+
+
+def _to_controller(player: Any) -> bool:
+    """Is this player the controller of the object the effect is on?"""
+    return isinstance(player, Mapping) and player.get("kind") == "controllerOf" and (player.get("object") or {}).get("kind") == "self"
+
+
+def _own_graveyard_name(amount: Any) -> bool:
+    """A count of the cards of one name in graveyards, the caster's own among them."""
+    return isinstance(amount, Mapping) and amount.get("kind") == "countCards" \
+        and (amount.get("where") or {}).get("kind") == "nameEquals" \
+        and (amount.get("zone") or {}).get("kind") == "graveyard" and _to_controller((amount.get("zone") or {}).get("player"))
 
 
 def _counts_colors_spent(definition: Mapping[str, Any]) -> bool:
@@ -365,6 +378,45 @@ class ManaBuilder(EffectsBuilder):
                 inputs=[(f"{zone}:{side}:{name}", const(1)) if arc is ready else arc for arc in t.inputs],
                 reads=list(t.reads), guards=list(t.guards), outputs=list(t.outputs), resets=list(t.resets),
                 generic=t.generic, max_fires=t.max_fires, provenance={**t.provenance, "from": zone}))
+        return out
+
+    def spell_mana(self, side: str, effects: Any) -> dict[str, tuple[float, float]]:
+        """The mana a spell adds to its controller's pool as it resolves (Dark Ritual), by colour: the fixed
+        amount, and how much more per card of its own name in its controller's graveyard (Rite of Flame).
+        A branch of a condition the net does not read counts for the least of its two sides (Cabal Ritual
+        without threshold). Mana of a colour to choose, or of an amount not read, is counted as unread."""
+        out: dict[str, tuple[float, float]] = {}
+
+        def add(color: str, amount: float, each: float = 0.0) -> None:
+            had = out.get(color, (0.0, 0.0))
+            out[color] = (had[0] + amount, had[1] + each)
+
+        for effect in effects or []:
+            if not isinstance(effect, Mapping):
+                continue
+            if effect.get("kind") == "conditional":
+                sides = [self.spell_mana(side, effect.get(branch)) for branch in ("then", "else")]
+                for color in sides[0].keys() & sides[1].keys():
+                    low = min(sides[0][color], sides[1][color])
+                    add(color, *low)
+            elif effect.get("kind") == "addMana" and _to_controller(effect.get("player")):
+                mana = effect.get("mana")
+                if isinstance(mana, str) and re.fullmatch(r"(\{[WUBRGC]\})+", mana):
+                    for color, n in Counter(re.findall(r"[WUBRGC]", mana)).items():
+                        add(color, float(n))
+                elif isinstance(mana, Mapping) and mana.get("kind") == "fixedMana" and str(mana.get("symbol")) in COLORS \
+                        and _own_graveyard_name(mana.get("amount")):
+                    add(str(mana["symbol"]), 0.0, 1.0)
+                else:
+                    self.net.unclassified["spellMana:unread"] += 1
+        return out
+
+    def spell_mana_arcs(self, side: str, card: str, rule: Mapping[str, Any]) -> list[tuple[str, Expr]]:
+        """`spell_mana` as arcs of the cast."""
+        out: list[tuple[str, Expr]] = []
+        for color, (fixed, each) in self.spell_mana(side, rule.get("effects")).items():
+            weight = Lin(fixed, ((each, f"gy:{side}:{card}", False),)) if each else const(fixed)
+            out += [(f"mana:{side}:{color}", weight), (f"mana:{side}", weight)]
         return out
 
     def land_untaps(self, side: str, rule: Mapping[str, Any]) -> list[tuple[str, Expr]]:
