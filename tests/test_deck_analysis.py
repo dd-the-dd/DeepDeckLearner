@@ -40,6 +40,8 @@ def test_the_analysis_says_what_it_read_of_the_deck_only() -> None:
     found = analyse(deck(), [odd])
     assert found["lines"][0]["source"] == "combo" and found["lines"][0]["level"] == "proven"
     assert found["unread"] == []
+    marker = {**ISLAND, "name": "Companion", "isGamePiece": True}
+    assert analyse([*deck(), marker, marker])["lines"][0]["odds"] == found["lines"][0]["odds"]
 
 
 def test_a_card_printed_on_both_sides_is_read_once() -> None:

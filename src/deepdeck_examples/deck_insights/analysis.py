@@ -106,7 +106,8 @@ def analyse(cards: Sequence[Mapping[str, Any]], pool: Iterable[Mapping[str, Any]
             met: Mapping[str, Mapping[str, Any]] | None = None, everyone: Mapping[str, float] | None = None) -> dict[str, Any]:
     """`cards`: the compiled main deck, one entry per copy. `pool`, `met`, `everyone`: as `threats` takes them."""
     began = time.perf_counter()
-    singles = [{**card, "quantity": 1} for card in cards]
+    # Tokens and reminder cards of a list are not drawn.
+    singles = [{**card, "quantity": 1} for card in cards if not (card.get("isToken") or card.get("isGamePiece"))]
     by_name = {str(card["name"]): card for card in singles}
     copies = Counter(str(card["name"]) for card in singles)
     found = combos(singles)
