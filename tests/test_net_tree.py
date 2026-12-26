@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections import Counter
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 from deepdeck_agent import Agent
+from test_net_adversary import BEAR, ME, MOUNTAIN, THEM, WURM, Stub
+from test_net_value import facing_the_wurm
 
 from deepdeck_examples.effect_graph.petri_net import NetTooLarge, PetriNet, Transition
 from deepdeck_examples.local_batch import _tree_variant, number_copies, runner_key, seat_variant
@@ -202,22 +205,49 @@ def test_a_draft_deck_of_forty_cards_is_guessed() -> None:
     assert [d.id for _, d in agent.guess] == ["draft"]
 
 
-def test_one_slow_playout_does_not_rule_them_out_for_the_series(monkeypatch: pytest.MonkeyPatch) -> None:
-    agent = TurnTreeAgent(Quiet(), seconds=2.0)
-    lines = [SimpleNamespace(steps=(name,), value=0.1, weighed=True) for name in ("land", "creature")]
-    choice: Any = SimpleNamespace(lines=lines, best=lines[0], cut=False)
-    seat: Any = SimpleNamespace(net=None)
-    monkeypatch.setattr("deepdeck_examples.net_tree.Choice", SimpleNamespace(rank=lambda line: line.value))
-    monkeypatch.setattr(agent, "_acts", lambda net, line: True)
-    monkeypatch.setattr(agent.planner, "_action_for", lambda decision, net, steps: [SimpleNamespace(id=steps[0], label=None)])
-    monkeypatch.setattr(agent, "_left", lambda: 1.3)
-    tried: list[int] = []
-    monkeypatch.setattr(agent, "_tree", lambda seat, decision: None)
-    monkeypatch.setattr(agent, "_explore", lambda *args: tried.append(1))
-    agent._cost = 0.5  # (what one slow position measured)
-    for _ in range(4):
-        agent._followed(choice, Any, seat, {}, None, lambda left, prefer: choice)
-    assert agent.value_counters["tree.short"] == 4
-    assert not tried
-    agent._followed(choice, Any, seat, {}, None, lambda left, prefer: choice)
-    assert len(tried) == 1
+def tree_agent(stub: Stub, *deck: dict[str, Any], seconds: float = 2.0) -> TurnTreeAgent:
+    agent = TurnTreeAgent(stub, seconds=seconds)
+    mine = [{**c, "id": f"m{i}", "quantity": 1, "section": "main"} for i, c in enumerate(deck)]
+    theirs = [{**WURM, "id": "t0", "quantity": 1, "section": "main"}]
+    agent.face({ME: mine, THEM: theirs}, [])
+    agent.use_deck(mine)
+    return agent
+
+
+def test_the_best_score_is_played_and_playbook_v2_is_not_asked() -> None:
+    # dead on the swing back unless the 2/2 is cast; Playbook v2 (the stub: the first action) would pass
+    stub = Stub()
+    agent = tree_agent(stub, BEAR, MOUNTAIN)
+    assert asyncio.run(agent.make_decision(facing_the_wurm(resolved=False))).action_id == "cast"
+    assert stub.calls == 0
+    told = agent.last_decision_explanation or {}
+    assert "Playbook v2" not in str(told["reason"]) and told["netPlan"]["model"] == "turn-tree-v5"
+
+
+def test_a_slow_position_leaves_the_first_scores_and_the_next_one_is_played_out(monkeypatch: pytest.MonkeyPatch) -> None:
+    agent = tree_agent(Stub(), BEAR, MOUNTAIN)
+    agent._cost = 60.0  # (what one slow position measured)
+    asked: list[int] = []
+    explore = agent._explore
+    monkeypatch.setattr(agent, "_explore", lambda *args: asked.append(1) or explore(*args))
+    assert asyncio.run(agent.make_decision(facing_the_wurm(resolved=False))).action_id == "cast"
+    assert asked and agent._cost < 60.0
+    monkeypatch.setattr(agent, "_explore", lambda *args: None)
+    agent._plan = None
+    assert asyncio.run(agent.make_decision(facing_the_wurm(resolved=False))).action_id == "cast"
+
+
+def test_a_stack_the_net_does_not_read_resolves() -> None:
+    stub = Stub()
+    agent = tree_agent(stub, BEAR, MOUNTAIN)
+    asked = facing_the_wurm(resolved=False)
+    asked.game.raw["stack"] = [{"id": "s1", "controller": THEM, "abilityKind": "triggeredAbility"}]
+    assert asyncio.run(agent.make_decision(asked)).action_id == "pass" and stub.calls == 0
+
+
+def test_a_card_no_line_plays_is_scored_by_what_it_adds_in_play(monkeypatch: pytest.MonkeyPatch) -> None:
+    stub = Stub()
+    agent = tree_agent(stub, BEAR, MOUNTAIN)
+    monkeypatch.setattr(agent, "_weigh", lambda *args, **options: None)
+    assert asyncio.run(agent.make_decision(facing_the_wurm(resolved=False))).action_id == "cast"
+    assert stub.calls == 0 and agent.value_counters["score.unread"] == 1

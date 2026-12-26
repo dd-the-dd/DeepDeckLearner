@@ -779,9 +779,8 @@ class NetValueAgent(Agent):
             if point.kind == END:
                 self._lost("horizon")
             elif point.kind == PASS and passing is not None:
-                response = await planner._ask_fallback(decision)
-                wanted = next((a for a in others if a.id == response.action_id), None)
-                if wanted is None or wanted.label in plan.refused:
+                response = await self._plan_passes(decision, others, plan)
+                if response is None:
                     return self._premoved(decision, plan, decision.choose(passing))
                 self._lost("policy")
             else:
@@ -796,6 +795,12 @@ class NetValueAgent(Agent):
                 self._lost("unmapped")
                 plan = None  # the Engine is not where the plan thinks
         return await self._decide(decision, seat, plan, point if plan is not None else None, response)
+
+    async def _plan_passes(self, decision: Decision, others: Sequence[Action], plan: Plan) -> DecisionResponse | None:
+        """The plan passes: Playbook v2's action when it has another one, not refused yet; None to pass."""
+        response = await self.planner._ask_fallback(decision)
+        wanted = next((a for a in others if a.id == response.action_id), None)
+        return None if wanted is None or wanted.label in plan.refused else response
 
     @staticmethod
     def _narrowed(decision: Decision, actions: Sequence[Action]) -> Decision:

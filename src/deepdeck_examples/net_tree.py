@@ -2,15 +2,21 @@
 
 At a decision of my main phases:
 
-1. Playbook v3.2 lists and weighs my lines over two turns (`NetValueAgent`), in at most 30% of the time.
+1. Every move has a score from the start: my lines are listed and weighed over two turns (`NetValueAgent`), in at
+   most 30% of the time; a move no line starts with is worth what its card adds in play, less what it pays (`_unread`).
 2. The most promising first moves (`CANDIDATES`) are played out over `TURNS` turns, on hands and draws dealt at
    random among the cards not seen, the same deals for every move. The next playout goes to the move that looks
    best so far or was tried least. It stops with the clock, or once one move is clearly ahead.
-3. The best average wins, and its line is the plan: it is followed until something unexpected happens.
+3. Each playout refines the scores; when the time is up the best score so far is played, however few the playouts.
+   Its line is the plan: it is followed until something unexpected happens.
+
+Playbook v2 never picks the move. It says how a move is played when the Engine offers several ways (payment,
+targets), and answers what the net does not read: a choice made as something resolves, or a net that failed.
 
 The opening hand is weighed the same way (`net_mulligan`): keep, mulligan, and the cards put on the bottom.
 
-An opponent's spell on the stack is weighed the same way (`_answered`): let it resolve, or counter it. Elsewhere
+An opponent's spell on the stack is weighed the same way (`_answered`): let it resolve, or counter it. Any other
+stack resolves: the net has none, so nothing gains by being played over it. Elsewhere
 (the opponent's steps, attacks and blocks) Playbook v3.2 decides, in a second at most.
 
 What is known of the opponent's deck (`knows`): its **list** ("known", never its hand), or only the cards seen
@@ -40,6 +46,7 @@ from deepdeck_agent import Action, Agent, Decision, DecisionResponse, Game
 
 from .effect_graph.holdings import Holdings
 from .effect_graph.petri_net import NetTooLarge
+from .effect_graph.premove import Plan, Point
 from .effect_graph.scenarios import Choice, Line
 from .effect_graph.turn_tree import TurnTree
 from .effect_graph.win_share import OutOfTime
@@ -49,12 +56,11 @@ from .net_mulligan import HAND, SMALLEST, OpeningHands, clearly_worse
 from .net_planner import _fold
 from .net_value import NetValueAgent, _NoNet, _Ready, _Seat
 
+V5 = "turn-tree-v5"
 CANDIDATES = 8
 TURNS = 4
 LEAST = 3
-"""The playouts per move below which they are not trusted."""
-COST_FADES = 0.8
-"""What the measured cost of a playout keeps each time it rules the playouts out."""
+"""The playouts per move aimed at; with fewer, only the deals every move was played on count."""
 PRIOR = 2
 """The playouts the two-turn value counts for in a move's average."""
 FIRST_SHARE, FIRST_SECONDS = 0.3, 3.0
@@ -579,11 +585,6 @@ class TurnTreeAgent(NetValueAgent):
             kept = [*(kept if most == CANDIDATES else kept[:-1]), own]
         if len(kept) < 2:
             return again(self._left(), prefer) if choice.cut else choice
-        if self._left() < LEAST * len(kept) * self._cost:
-            self.value_counters["tree.short"] += 1
-            # (only a playout measures its cost: one slow position must not rule them out for good)
-            self._cost *= COST_FADES
-            return again(self._left(), prefer)  # (too few playouts to say anything: v3.2 has the time)
         tree = self._tree(seat, decision)
         root = dict(marking)
 
@@ -593,13 +594,17 @@ class TurnTreeAgent(NetValueAgent):
         means = self._explore(tree, {k: moves[k].value for k in kept}, play, decision, marking, names)
         if means is None:
             self.value_counters["tree.short"] += 1
-            return again(self._left(), prefer)
-        lines = [replace(moves[k], value=means[k], weighed=True) for k in kept]
+            return choice  # (the scores so far)
+        # a move with no playout keeps its first score, on the playouts' scale
+        moved = statistics.mean(means.values()) - statistics.mean(moves[k].value for k in kept)
+        lines = [replace(li, value=means[k], weighed=True) if k in means else replace(li, value=li.value + moved)
+                 for k, li in moves.items()]
         return replace(choice, lines=lines, best=max(lines, key=Choice.rank))
 
     def _explore(self, tree: TurnTree, prior: dict[str, float], play: Callable[[str, Any], tuple[float, int]],
                  decision: Decision, marking: Mapping[str, float], names: Mapping[str, str]) -> dict[str, float] | None:
-        """Each move's average, the playouts given to the most promising; None when not every move had one."""
+        """Each move's average, the playouts given to the most promising; None when not every move had one.
+        Below `LEAST` playouts each, the moves are compared on the same deals only."""
         began = time.perf_counter()
         deals = self._deals(decision, marking)
         got: dict[str, list[float]] = {k: [] for k in prior}
@@ -619,7 +624,8 @@ class TurnTreeAgent(NetValueAgent):
                     return ((sum(got[k]) + PRIOR * (prior[k] - centre + about)) / (tried + PRIOR)
                             + 0.35 * math.sqrt(math.log(n + 1) / (tried + 1)))
 
-                key = next((k for k in got if not got[k]), None) or max(got, key=interest)
+                behind = min(got, key=lambda k: len(got[k]))
+                key = behind if len(got[behind]) < LEAST else max(got, key=interest)
                 if len(got[key]) >= DEALS or _settled(got):
                     break
                 value, turns = play(key, deals(len(got[key])))
@@ -635,8 +641,11 @@ class TurnTreeAgent(NetValueAgent):
         self.value_counters["tree.playouts"] += count
         if count:
             self._cost = max(0.01, (time.perf_counter() - began) / count)
-        if not all(got.values()) or count < LEAST * len(got):
+        rounds = min(map(len, got.values()))
+        if not rounds:
             return None
+        if rounds < LEAST:
+            got = {k: v[:rounds] for k, v in got.items()}
         about = statistics.mean(x for v in got.values() for x in v)
         means = {k: (sum(v) + PRIOR * (prior[k] - centre + about)) / (len(v) + PRIOR) for k, v in got.items()}
         self.value_counters["tree.weighed"] += 1
@@ -696,7 +705,87 @@ class TurnTreeAgent(NetValueAgent):
             if answer is not None:
                 self._plan = None
                 return answer
+        passing = decision.first("passPriority")
+        if stack and self._plan is None and passing is not None:
+            self.value_counters["stack.resolves"] += 1
+            self._explanation = {"kind": decision.kind, "choice": passing.label,
+                                 "reason": f"{passing.label}: nothing is worth more before the stack resolves.",
+                                 "netPlan": {"model": V5, "resolving": True}}
+            return decision.choose(passing)
         return await super()._priority(decision)
+
+    async def _plan_passes(self, decision: Decision, others: Sequence[Action], plan: Plan) -> DecisionResponse | None:
+        return None  # (what else there was to do was weighed with the plan)
+
+    async def _decide(self, decision: Decision, seat: _Seat, going_on: Plan | None, point: Point | None,
+                      response: DecisionResponse | None) -> DecisionResponse:
+        """The move with the best score when the time is up."""
+        marking = point.marking if point is not None else seat.marking
+        choice = self._weigh(decision, seat, going_on, marking=point.marking if point is not None else None) or self._choice
+        lines = [] if choice is None else sorted(choice.lines, key=lambda li: (li.weighed, Choice.rank(li)), reverse=True)
+        best = choice.best if choice is not None else None
+        ranked = lines if best is None else [best, *(li for li in lines if li is not best)]
+        passing = decision.first("passPriority")
+        idle = max((li.value for li in lines if not self._acts(seat.net, li)), default=choice.standing if choice else 0.0)
+        unread = self._unread(decision, seat, marking, lines, idle)
+        actions: list[Action] = []
+        played: Line | None = None
+        for line in ranked:
+            if best is None and line.value < idle:
+                break  # (one line read alone: it is only better than nothing done)
+            found = self.planner._action_for(decision, seat.net, line.steps) if self._acts(seat.net, line) else \
+                [passing] if passing is not None else None
+            if found:
+                played, actions = line, list(found)
+                break
+            self.value_counters["score.unmapped"] += 1
+        top = max(unread, key=lambda u: u[0], default=None)
+        if top is not None and top[0] > (played.value if played is not None else idle):
+            played, actions = None, top[1]
+            self.value_counters["score.unread"] += 1
+        if not actions:
+            if passing is None:
+                return await self._fall_back(decision, "noScore")
+            actions, top = [passing], None
+        if played is not None and choice is not None:
+            self._keep(seat, choice, played, going_on.origin if going_on is not None else None,
+                       set(going_on.refused) if going_on is not None else None)
+        else:
+            self._plan = None
+        out = decision.choose(actions[0]) if len(actions) == 1 else \
+            await self.planner._ask_fallback(self._narrowed(decision, actions))
+        label = next((a.label for a in actions if a.id == out.action_id), None) or str(out.action_id)
+        said = f"the best score is {self._said(played)}. {self._scenarios(played)}" if played is not None else \
+            f"no line of the net plays it; worth {top[0]:+.0%} for what it adds in play" if top is not None else \
+            "nothing has a better score"
+        self._explanation = {"kind": decision.kind, "choice": label, "reason": f"{label}: {said}",
+                             "netPlan": {"model": V5, **({"winShare": choice.explain()} if choice is not None else {}),
+                                         "unread": [[round(v, 4), a[0].label] for v, a in unread]}}
+        return out
+
+    def _unread(self, decision: Decision, seat: _Seat, marking: Mapping[str, float], lines: Sequence[Line],
+                idle: float) -> list[tuple[float, list[Action]]]:
+        """The Engine's moves no line starts with, scored: what my position is worth once the card is in play, less
+        the permanents it pays. An ability, or a spell that stays nowhere, adds nothing the net can say."""
+        net, potential = seat.net, self._search(seat.net, seat.andor).e.potential
+        out: dict[str, tuple[float, list[Action]]] = {}
+        for action in decision.actions:
+            if action.kind not in ("castSpell", "playLand") or \
+                    any(self._acts(net, li) and self.planner._same(net, li.steps, decision, action) for li in lines):
+                continue
+            card = decision.card_for(action)
+            name = str(getattr(card, "name", None) or "")
+            kind = next((k for (side, k), info in net.kinds.items() if side == "me" and "+" not in k
+                         and _front(str(info.get("card") or k)) == _front(name)), None)
+            if kind is None or potential is None:
+                self.value_counters["score.unknownCard"] += 1
+                continue
+            added = {**marking, (place := f"new:me:{kind}"): marking.get(place, 0.0) + 1}
+            worth = potential.share(added, marking, potential.player) - potential.share(marking, marking, potential.player)
+            value = idle + worth - self._paid_loss(decision, seat, action, marking)
+            label = action.label or action.id
+            out.setdefault(label, (value, []))[1].append(action)
+        return list(out.values())
 
     async def _answered(self, decision: Decision, stack: Sequence[Mapping[str, Any]]) -> DecisionResponse | None:
         """Counter the spell on top, or not, by playouts; None when that is not the question (Playbook v2 has it)."""
