@@ -310,7 +310,8 @@ export function PlayHub({
       }
       const settings = playSettingsPayload(playSettings, humanSeats.length > 0, seats.length);
       const job = await startJob({
-          kind: mode === "batch" ? "playtest.batch" : "playtest.table",
+          // With no human there is nothing to answer: the game opens in the live viewer (Spectate, Broadcast), like a batch of one.
+          kind: mode === "batch" || !humanSeats.length ? "playtest.batch" : "playtest.table",
           ...(agentSeats[0] ? {model_id: agentSeats[0].agentId} : {}),
           format,
           games: mode === "batch" ? games : 1,

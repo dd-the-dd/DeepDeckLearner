@@ -371,3 +371,11 @@ test('AI seats offer the decks of every format, and both keep their agent versio
   await waitFor(() => expect(api.startJob).toHaveBeenCalledWith(expect.objectContaining({ kind: 'playtest.batch', format: 'open', games: 5, seats: [
     { kind: 'agent', agent_id: openPilot.id, deck_id: cats.id, playbook: 'v2' }, { kind: 'agent', agent_id: openPilot.id, deck_id: reanimator.id, playbook: 'v2' }] })));
 });
+
+test('a game with only AI seats starts as one watched match, not as a table waiting for a player', async () => {
+  render(<PlayHub {...props()} />);
+  fireEvent.click(within(seatAt(0) as HTMLElement).getByRole('button', { name: 'AI' }));
+  expect(document.querySelectorAll('.seat-card.agent')).toHaveLength(2);
+  fireEvent.click(screen.getByRole('button', { name: 'Start game' }));
+  await waitFor(() => expect(api.startJob).toHaveBeenCalledWith(expect.objectContaining({ kind: 'playtest.batch', games: 1 })));
+});
