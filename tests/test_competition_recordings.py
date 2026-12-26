@@ -239,3 +239,14 @@ def test_a_finished_job_is_looked_up_once_per_attempt(tmp_path, monkeypatch):
     # Every competition read repeated the finished job's file lookups; a running job may
     # still write its recording, so it is looked up each time.
     assert calls.count("job-1") == 1 and calls.count("job-2") == 3
+
+
+def test_a_series_recovers_the_game_after_those_reported(tmp_path):
+    job, manifest, spec, path, value = fixture(tmp_path)
+    manifest.write_text(json.dumps({**spec, "games": 5, "series": {"winsNeeded": 3}}), encoding="utf-8")
+    second = value["id"].replace("-0001", "-0002")
+    path.with_name(f"{second}.json").write_text(json.dumps({**value, "id": second}), encoding="utf-8")
+    job["details"] = {"completed": 1}
+    assert recover_attempt_recording(tmp_path, "event", "m1", job) == second
+    job.update(id="next", details={"completed": 2})
+    assert recover_attempt_recording(tmp_path, "event", "m1", job) is None

@@ -890,6 +890,31 @@ def record_result(c: dict[str, Any], match_id: str, result: dict[str, Any]) -> N
     advance(c)
 
 
+def take_series_games(c: dict[str, Any], match: dict[str, Any], job: dict[str, Any]) -> str | None:
+    """Record the games of a series its worker finished since the last look; what went wrong, or None.
+
+    The match stays "playing" while the worker goes on, and is "ready" once it ended undecided."""
+    details = job.get("details") or {}
+    for game in details.get("recentGames") or []:
+        number = game.get("completed")
+        if type(number) is not int or number <= match.get("jobGames", 0) or game.get("status") == "stopped":
+            continue
+        match["jobGames"] = number
+        try:
+            record_result(c, match["id"], game)
+        except ValueError as error:
+            match["attempts"].append(
+                {"jobId": job["id"], "error": str(error), "replayId": game.get("replayId")}
+            )
+            match["status"] = "error"
+            return str(error)
+        if match["status"] == "done":
+            return None
+    if job["status"] in {"running", "queued"}:
+        match["status"] = "playing"
+    return None
+
+
 PLAN_KEYS = (
     "type",
     "format",
@@ -1509,7 +1534,9 @@ class CompetitionService:
             except (KeyError, TypeError, ValueError):
                 continue
             if seconds > 0:
-                durations.append(seconds)
+                # A worker plays every game of a series.
+                played = (job.get("details") or {}).get("completed")
+                durations.append(seconds / max(1, played if type(played) is int else 1))
             if len(durations) == RECENT_MATCHES:
                 break
         return (sum(durations) / len(durations), len(durations)) if durations else None
@@ -1651,8 +1678,21 @@ class CompetitionService:
             for active in active_jobs(c):
                 current = next(m for m in c["matches"] if m["id"] == active["matchId"])
                 job = self.manager.get(active["jobId"])
+                series = bool(((job or {}).get("details") or {}).get("series"))
+                if job and series:
+                    problem = take_series_games(c, current, job)
+                    if problem is not None:
+                        if job["status"] in {"running", "queued"}:
+                            self.manager.stop(job["id"])
+                        failure = failure or problem
+                        continue
+                    if current["status"] == "done":
+                        continue  # Its worker is ending by itself.
                 if job and job["status"] in {"running", "queued"}:
-                    started = job.get("started_at")
+                    if series:
+                        self.manager.set_last_game(job["id"], c["status"] != "running")
+                    # Each game of a series has the whole time.
+                    started = (job.get("details") or {}).get("gameStartedAt") or job.get("started_at")
                     if started:
                         elapsed = (
                             datetime.now(timezone.utc) - datetime.fromisoformat(started)
@@ -1686,6 +1726,8 @@ class CompetitionService:
                     if recovered is not None:
                         record_result(c, current["id"], recovered)
                         continue
+                if job and series and job["status"] == "completed" and current.get("jobGames"):
+                    continue  # Paused, or short of memory: the series goes on in another worker.
                 if not job or job["status"] != "completed" or progress.get("completed") != 1:
                     logs = (job or {}).get("logs") or [
                         "The local match stopped without a completed result."
@@ -1774,13 +1816,33 @@ class CompetitionService:
         if match["stage"] in PLAYOFF_STAGES and c["parameters"].get("seedAdvantage", False):
             best = min(range(len(seats)), key=lambda i: playoff_seed(c, match["players"][i]))
             opening = (best + len(match.get("seriesGames", []))) % len(seats) + 1
-        match.update(status="dispatching", seed=seed, dispatchId=uuid.uuid4().hex)
+        match.update(status="dispatching", seed=seed, dispatchId=uuid.uuid4().hex, jobGames=0)
         self._save(c)
+        required = c["parameters"].get("playoffWins", 1) if match["stage"] in PLAYOFF_STAGES else 1
+        # A series between agents is played by one worker: they keep what they computed about the
+        # decks, and what they saw of the opponent's, from one game to the next.
+        series = (
+            {
+                "winsNeeded": required,
+                "wins": dict(
+                    zip(
+                        local_player_ids("agent" for _ in seats),
+                        match.get("seriesWins") or [0] * len(seats),
+                        strict=True,
+                    )
+                ),
+                "alternate": settings["startingSeat"] == "rotate"
+                or c["parameters"].get("seedAdvantage", False),
+            }
+            if required > 1 and not has_human
+            else None
+        )
         job: dict[str, Any] = self.manager.create(
             {
                 "kind": "playtest.table" if has_human else "playtest.batch",
                 "format": c["format"],
-                "games": 1,
+                "games": 2 * required - 1 - len(match.get("seriesGames", [])) if series else 1,
+                **({"series": series} if series else {}),
                 "seats": seats,
                 "engine_url": c["engineUrl"],
                 "seed": seed,

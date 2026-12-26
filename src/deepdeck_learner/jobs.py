@@ -1036,9 +1036,24 @@ class JobManager:
             and details.get("recordedGameIndex") == total
         )
 
-    def _request_batch_stop(self, kind: str, artifact_path: str | None) -> bool:
+    def set_last_game(self, job_id: str, last: bool) -> None:
+        """Have a series' process stop after the game it plays, or go on when `last` is off."""
+        job = self.get(job_id) or {}
+        batch_path = self._batch_path(str(job.get("kind")), job.get("artifact_path"))
+        if batch_path is None:
+            return
+        request = batch_path / "last-game.request"
+        try:
+            if last:
+                request.touch()
+            else:
+                request.unlink(missing_ok=True)
+        except OSError:
+            return  # The scheduler asks again at its next pass.
+
+    def _batch_path(self, kind: str, artifact_path: str | None) -> Path | None:
         if kind not in {TABLE_KIND, BATCH_KIND} or not artifact_path:
-            return False
+            return None
         batch_path = Path(artifact_path).resolve()
         # Signal only an existing job-owned batch directory, including after a
         # controller restart. Never create folders from arbitrary client paths.
@@ -1047,6 +1062,12 @@ class JobManager:
             or not re.fullmatch(r"[a-f0-9]{16}", batch_path.name)
             or not batch_path.is_dir()
         ):
+            return None
+        return batch_path
+
+    def _request_batch_stop(self, kind: str, artifact_path: str | None) -> bool:
+        batch_path = self._batch_path(kind, artifact_path)
+        if batch_path is None:
             return False
         try:
             (batch_path / "stop.request").touch()
@@ -2155,6 +2176,7 @@ class JobManager:
             "selectionVersion": "per-match/v1",
             "competitionId": raw.get("competition_id"),
             "competitionMatchId": raw.get("competition_match_id"),
+            **({"series": raw["series"]} if raw.get("series") else {}),
             "startingSeat": play_settings["startingSeat"],
             "maxTurns": play_settings["maxTurns"],
             "humanDecisionTimeoutSeconds": play_settings["humanDecisionTimeoutSeconds"],
@@ -2173,6 +2195,7 @@ class JobManager:
             "competitionDispatchId": raw.get("competition_dispatch_id"),
             "completed": 0,
             "total": games,
+            **({"series": raw["series"]} if raw.get("series") else {}),
             "playSettings": play_settings,
             "seats": [
                 {
@@ -3126,7 +3149,8 @@ class JobManager:
                 history.append(progress)
                 details.update(progress)
                 details["sessionStatus"] = "finished"
-                details["recentGames"] = history[-10:]
+                # A competition reads every game of a series here, even after the Learner was closed.
+                details["recentGames"] = history if details.get("series") else history[-10:]
                 job.details = details
                 self._persist(job)
             return

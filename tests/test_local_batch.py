@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import random
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -1228,3 +1229,64 @@ async def test_open_decks_are_batched_and_played_in_the_engines_free_mode(
     assert payload["gameMode"] == "free" and payload["freeMulligans"] == 0
     assert [len(p["cards"]) for p in payload["setup"]["players"]] == [40, 40]
     assert [p["startingLife"] for p in payload["setup"]["players"]] == [20, 20]
+
+
+def test_a_series_ends_with_its_winner_and_alternates_who_begins() -> None:
+    won = [{"winner": "batch-seat-1"}]
+    series = {"winsNeeded": 3, "wins": {"batch-seat-1": 1, "batch-seat-2": 2}, "alternate": True}
+    spec = {"seats": [{}, {}], "startingSeat": 2, "series": series}
+    assert not local_batch.series_over(spec, [])
+    assert not local_batch.series_over(spec, won)
+    assert local_batch.series_over(spec, won * 2)
+    assert local_batch.series_over(spec, [{"winner": "batch-seat-2"}])
+    assert local_batch.series_over(spec, [{"winner": None}])
+    assert not local_batch.series_over({"seats": [{}, {}]}, won * 9)
+    seats = [local_batch._starting_player(spec, game, random.Random(0)) for game in (1, 2, 3)]
+    assert seats == [1, 0, 1]
+    series["alternate"] = False
+    assert [local_batch._starting_player(spec, game, random.Random(0)) for game in (1, 2)] == [1, 1]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("last", [False, True])
+async def test_a_series_keeps_its_agents_between_games(tmp_path, monkeypatch, last) -> None:
+    batch = tmp_path / ".deepdeck" / "batches" / "series"
+    batch.mkdir(parents=True)
+    path = batch / "batch-spec.json"
+    decks = [[{"id": str(i), "name": str(i), "cards": []}] for i in (1, 2)]
+    path.write_text(json.dumps({
+        "id": "series", "format": "legacy", "games": 5, "seed": 1, "selectionVersion": "per-match/v1",
+        "series": {"winsNeeded": 3, "wins": {"batch-seat-1": 1, "batch-seat-2": 0}, "alternate": True},
+        "seats": [{"kind": "agent", "agentId": f"a{i}", "name": f"A{i}", "playbook": "v5-known-1s",
+                   "policyPath": str(tmp_path), "decks": d} for i, d in enumerate(decks, 1)],
+    }), encoding="utf-8")
+    made, faced = [], []
+
+    class Pilot:
+        def face(self, _lists, _library, again=False):
+            faced.append(again)
+
+    async def serve():
+        await asyncio.Event().wait()
+
+    async def ready(**_kwargs):
+        return None
+
+    def runner(*_args, on_agent, **_kwargs):
+        made.append(1)
+        on_agent(Pilot())
+        return SimpleNamespace(serve=serve, wait_until_connected=ready, controller_id="c", speed=None)
+
+    async def one_game(*_args, **_kwargs):
+        if last:
+            (batch / "last-game.request").touch()
+        return {"winner": "batch-seat-1"}
+
+    monkeypatch.setattr(local_batch, "_runner", runner)
+    monkeypatch.setattr(local_batch, "prepare_playbooks", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(local_batch, "_one_game", one_game)
+    await local_batch.run(SimpleNamespace(root=tmp_path, spec=path, engine_url="http://127.0.0.1:1"))
+    summary = json.loads((batch / "summary.json").read_text(encoding="utf-8"))
+    assert len(made) == 2 and summary["status"] == "completed"
+    assert summary["completed"] == (1 if last else 2)
+    assert faced == [False, False] + ([] if last else [True, True])

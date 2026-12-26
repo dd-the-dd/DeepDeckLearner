@@ -139,7 +139,7 @@ def _owned_recording(
             or spec.get("id") != artifact.name
             or spec.get("competitionId") != event_id
             or spec.get("competitionMatchId") != match_id
-            or spec.get("games") != 1
+            or (spec.get("games") != 1 and not spec.get("series"))
         ):
             return None
         seats = spec.get("seats")
@@ -151,7 +151,9 @@ def _owned_recording(
         collections = [data / "agents" / key for key in agents]
         if not collections:
             collections = [data / "local-tables"]
-        replay = f"batch-{artifact.name}-0001"
+        # In a series, the game after those the worker reported.
+        completed = (job.get("details") or {}).get("completed") if spec.get("series") else 0
+        replay = f"batch-{artifact.name}-{(completed if type(completed) is int else 0) + 1:04d}"
         for collection in collections:
             for directory in ("saved-replays", "replays"):
                 path = (collection / directory / f"{replay}.json").resolve()
