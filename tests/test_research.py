@@ -207,3 +207,16 @@ def test_research_routes_require_local_session_and_validate_arguments(tmp_path) 
 def test_import_rejects_path_traversal_before_any_request(tmp_path, version_id) -> None:
     with pytest.raises(CatalogError, match="version"):
         download_platform_deck(tmp_path, version_id)
+
+
+def test_open_searches_every_card(monkeypatch) -> None:
+    plan = research.card_search_plan({"format": "open", "query": "t:goblin"})
+    assert plan["scryfallQuery"] == "(t:goblin)"
+    counted = research.card_search_plan({"format": "open", "color_count": 2})
+    assert "f:" not in counted["query"]
+    sent = []
+    monkeypatch.setattr(
+        research, "_public_get", lambda path, params: sent.append(params) or {"items": []}
+    )
+    research.search_cards({"format": "open", "query": "t:goblin"})
+    assert sent == [{"q": "(t:goblin)", "page": 1}]

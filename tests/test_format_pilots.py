@@ -318,3 +318,16 @@ def test_a_background_compile_runs_apart_and_reports_its_failure(tmp_path: Path)
         compile_in_child(tmp_path, "not a deck/..", "Broken", [], timeout=120)
     with pytest.raises(TimeoutError):
         compile_in_child(tmp_path, "deck-1", "Slow", [], timeout=0.001)
+
+
+def test_a_legacy_deck_changed_to_open_joins_the_open_pilot(tmp_path: Path) -> None:
+    _snapshot(tmp_path, "casual", quantity=40)
+    attach_decks(tmp_path, ["casual"])
+    _snapshot(tmp_path, "casual", "open", 40)
+
+    assert attach_decks(tmp_path, ["casual"]) == ["casual"]
+    assert attach_decks(tmp_path, ["casual"]) == []
+
+    pilot = find_format_pilot(tmp_path, "open")
+    assert pilot is not None
+    assert (pilot["name"], pilot["deckVersionIds"]) == ("Open pilot", ["casual"])

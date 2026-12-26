@@ -1,5 +1,5 @@
 import type { DeckSummary } from './api';
-import { formatLabel } from './deck-search';
+import { formatLabel, isDeckFormat } from './deck-search';
 
 /** Why a deck may fail where it is sent. An error means the target refuses it (the picker
  * disables it); a warning means it is accepted but risky or needs a step first. */
@@ -46,7 +46,7 @@ export function deckIssues(deck: DeckSummary, target: DeckTarget): DeckIssue[] {
   const issues: DeckIssue[] = [];
   const format = formatLabel(deck.format);
   if (deck.unavailable) issues.push({ level: 'error', reason: 'Not on this computer' });
-  if (deck.format !== 'legacy' && deck.format !== 'commander') issues.push({ level: 'error', reason: `${format} is not played here` });
+  if (!isDeckFormat(deck.format)) issues.push({ level: 'error', reason: `${format} is not played here` });
   const legality = deck.legality;
   if (legality?.status === 'illegal') issues.push({ level: 'error', reason: `Not legal in ${format}${legality.problems[0] ? `: ${legality.problems[0]}` : ''}` });
   else if (legality?.status === 'adjusted') {

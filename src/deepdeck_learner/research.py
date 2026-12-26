@@ -12,6 +12,7 @@ from urllib.parse import urlencode
 import httpx
 
 from .catalogs import CatalogError
+from .formats import FORMATS, OPEN
 from .league_connection import platform_url
 
 
@@ -36,8 +37,8 @@ def _public_get(path: str, params: dict[str, Any]) -> dict[str, Any]:
 
 
 def _format(value: Any) -> str:
-    if value not in {"legacy", "commander"}:
-        raise ValueError("Choose Legacy or Commander for research.")
+    if value not in FORMATS:
+        raise ValueError("Choose Legacy, Commander or Open for research.")
     return str(value)
 
 
@@ -122,24 +123,26 @@ def card_search_plan(arguments: dict[str, Any]) -> dict[str, Any]:
         size = len(set(filters["color_identity"]) - {"C"})
         if count > size or match == "exact" and count != size:
             raise ValueError("The number of colors conflicts with the chosen identity.")
+    # Open has no legality list: it matches every card.
+    legal = "mv>=0" if game_format == OPEN else "f:" + game_format
     # Extra constraints can stand alone; a raw query is not mandatory.
     query = card_query(
         {
             **filters,
             "query": filters["query"]
-            or ("f:" + game_format if commander or count is not None else ""),
+            or (legal if commander or count is not None else ""),
         }
     )
     canonical = card_query(
         {
             **filters,
-            "query": filters["query"] or "f:" + game_format,
+            "query": filters["query"] or legal,
             "color_identity": "",
             "semantic_text": "",
         }
     )
-    if filters["query"]:
-        canonical += " f:" + game_format
+    if filters["query"] and game_format != OPEN:
+        canonical += " " + legal
     if filters["color_identity"]:
         canonical += (" id=" if match == "exact" else " id<=") + filters["color_identity"]
     if commander:
@@ -204,7 +207,12 @@ def search_cards(arguments: dict[str, Any]) -> dict[str, Any]:
     data = (
         _scryfall_page(query, page, int(monotonic() // 300))
         if plan["source"] == "scryfall"
-        else _public_get("cards/search", {"q": query, "format": game_format, "page": page})
+        else _public_get(
+            "cards/search",
+            # Without a format the League searches every card.
+            {"q": query, "page": page}
+            | ({} if game_format == OPEN else {"format": game_format}),
+        )
     )
     items = data["items"]
     if len(items) > 175:

@@ -55,6 +55,7 @@ from deepdeck_examples.strategic_graph import STRATEGY_NODES
 
 from . import deck_legality
 from .deck_playbooks import deck_playbook_directory
+from .formats import engine_mode
 from .jobs import JobManager, JobValidationError, is_loopback_url
 from .matchup_analysis import _compiled_deck
 
@@ -396,7 +397,7 @@ async def play_capture_game(engine_url: str, lab: LabSession, decks: Sequence[li
     def config(role: str) -> AgentConfig:
         return AgentConfig(agent_id=f"com.deepdeck.local.playbook-lab.{lab.id}.{role}",
                            name=f"Playbook lab ({role})", version="0.1.0", author="Local DeepDeckLearner user",
-                           formats=(lab.game_format,), agent_type="rules_engine", speeds=(PlaySpeed.MS_100,))
+                           formats=(engine_mode(lab.game_format),), agent_type="rules_engine", speeds=(PlaySpeed.MS_100,))
 
     target = ServerTarget.local(engine_url)
     runners = [AgentRunner(agent=Proxy(), config=config("me"), target=target, speed=PlaySpeed.MS_100),
@@ -412,7 +413,7 @@ async def play_capture_game(engine_url: str, lab: LabSession, decks: Sequence[li
             "setup": {"openingHandSize": 7, "startingPlayer": 0 if on_the_play else 1,
                       "players": [{"id": ME, "name": lab.deck_name, "startingLife": life, "cards": decks[0]},
                                   {"id": OPPONENT, "name": "Adversaire", "startingLife": life, "cards": decks[1]}]},
-            "seed": seed, "gameMode": lab.game_format, "maxTurns": max_turns, "humanPlayerIds": [],
+            "seed": seed, "gameMode": engine_mode(lab.game_format), "maxTurns": max_turns, "humanPlayerIds": [],
             "aiControllerByPlayerId": {ME: runners[0].controller_id, OPPONENT: runners[1].controller_id},
             "analyticsContextId": "learner-playbook-lab", "recordAnalytics": False,
             "mulliganEnabled": True, "freeMulligans": 1 if lab.game_format == "commander" else 0,

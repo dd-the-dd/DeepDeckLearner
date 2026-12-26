@@ -19,6 +19,7 @@ from deepdeck_examples.strategic_graph import (
 
 from .agent_studio import find_agent
 from .card_kinds import auxiliary_flags
+from .formats import FORMATS
 from .replay_lock import replay_storage_lock
 
 MAX_RESULT_BYTES = 100_000
@@ -135,7 +136,7 @@ def inspect_deck(root: Path, arguments: dict[str, Any]) -> dict[str, Any]:
     if (
         not isinstance(snapshot, dict)
         or not isinstance(snapshot.get("format"), str)
-        or snapshot["format"].casefold() not in {"legacy", "commander"}
+        or snapshot["format"].casefold() not in FORMATS
     ):
         raise ValueError("The downloaded deck snapshot is invalid.")
     snapshot["format"] = snapshot["format"].casefold()

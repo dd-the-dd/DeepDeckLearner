@@ -60,9 +60,10 @@ UNDECIDED = {"ready", "playing", "dispatching", "error"}
 DEFAULT_PARALLEL_MATCHES = 4
 MAX_PARALLEL_MATCHES = 8
 # Rough duration of one match when no local result has been stored yet. A
-# Legacy match is a best-of-three; a Commander match is one four-player game.
-DEFAULT_MATCH_SECONDS = {"legacy": 150, "commander": 300}
-GAMES_PER_MATCH = {"legacy": (2, 3), "commander": (1, 1)}
+# Legacy match is a best-of-three; a Commander match is one four-player game and an
+# Open match one duel (see `formats`).
+DEFAULT_MATCH_SECONDS = {"legacy": 150, "commander": 300, "open": 75}
+GAMES_PER_MATCH = {"legacy": (2, 3), "commander": (1, 1), "open": (1, 1)}
 RECENT_MATCHES = 50
 # Waiting for a busy database instead of failing the scheduler at once.
 DATABASE_TIMEOUT_SECONDS = 30
@@ -328,7 +329,7 @@ def standings(
     for row in rows.values():
         played = row["played"] + row["byes"]
         row["mwp"] = max(floor, row["points"] / (3 * played)) if played else floor
-        bye_game_wins = 1 if c["format"] == "commander" else 2
+        bye_game_wins = GAMES_PER_MATCH[c["format"]][0]
         gw, gl = row["gameWins"] + bye_game_wins * row["byes"], row["gameLosses"]
         # The entrant's own game-win % is shown and ranked as played; the 33%
         # floor only applies when it feeds an opponent's tiebreaker.
@@ -451,8 +452,8 @@ def create_competition(payload: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(kind, str) or kind not in FORMATS:
         raise ValueError("Choose a supported competition format.")
     game_format = payload.get("format", "legacy")
-    if game_format not in {"legacy", "commander"}:
-        raise ValueError("Choose Legacy or Commander.")
+    if game_format not in GAMES_PER_MATCH:
+        raise ValueError("Choose Legacy, Commander or Open.")
     raw = payload.get("entrants")
     if not isinstance(raw, list) or len(raw) < 2:
         raise ValueError("Add at least two entrants.")
@@ -483,7 +484,7 @@ def create_competition(payload: dict[str, Any]) -> dict[str, Any]:
         # A random agent draws its own Playbook variant, if any, when the competition starts.
         variant = None if human or random_agent else playbook_variant(p.get("playbook"))
         if variant and game_format not in PLAYBOOK_FORMATS:
-            raise ValueError("The Playbook variant is only available in Legacy and Commander.")
+            raise ValueError("The Playbook variant is only available in Legacy, Commander and Open.")
         entrant_name = with_playbook_suffix(entrant_name, variant)
         entrants.append(
             {

@@ -772,3 +772,16 @@ def test_the_site_copy_is_read_for_a_conflict_without_changing_either_side(
     assert copy["cards"][0]["section"] == local["cards"][0]["section"]
     assert site.workspaces["workspace-1"] == before
     assert deck_workshop.find_deck(tmp_path, deck["id"]) == local
+
+
+def test_an_open_site_deck_syncs_and_an_unsupported_format_names_open(
+    tmp_path: Path, site: Site
+) -> None:
+    _site_deck(site, "open-1", "Teaching deck", "open")
+    _site_deck(site, "vintage-1", "Old list", "vintage")
+
+    items = {item["key"]: item for item in deck_sync.plan_sync_all(tmp_path)["items"]}
+
+    assert (items["open-1"]["action"], items["open-1"]["format"]) == ("toLocal", "open")
+    assert items["vintage-1"]["action"] == "skip"
+    assert "Legacy, Commander and Open" in items["vintage-1"]["reason"]

@@ -323,3 +323,21 @@ def test_the_real_card_wins_over_a_playtest_card_of_the_same_name(tmp_path, monk
             {"name": "Island", "quantity": 56, "section": "main", "typeLine": "Basic Land — Island"}]
     _, report = deck_legality.enforce(tmp_path / "alone", deck, "legacy")
     assert report["status"] == "ok" and "Wasteland" in report["unchecked"]
+
+
+def test_open_accepts_any_list_with_an_opening_hand(tmp_path, monkeypatch):
+    def no_lookup(*args, **kwargs):
+        raise AssertionError("Open never looks a card up")
+
+    monkeypatch.setattr(deck_legality, "card_legalities", no_lookup)
+    deck = [mountains(17), entry("Black Lotus", 9), entry("Chaos Orb", 14), *side(20)]
+
+    cards, report = deck_legality.enforce(tmp_path, deck, "open")
+
+    assert report == {"status": "ok", "problems": [], "changes": [], "unchecked": []}
+    assert cards == deck
+    _, report = deck_legality.enforce(tmp_path, [mountains(6)], "open")
+    assert report["status"] == "illegal"
+    assert report["problems"] == [
+        "Open needs at least 7 cards in the main deck; only 6 are usable."
+    ]

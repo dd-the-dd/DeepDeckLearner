@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any
 
 from .database import connect
+from .formats import FORMAT_ERROR, FORMATS
 from .play_settings import local_play_settings
 
 SCHEMA_VERSION = "deepdeck-benchmark/v1"
@@ -238,8 +239,8 @@ def _integer(value: Any, label: str, minimum: int, maximum: int) -> int:
 def create_benchmark(payload: dict[str, Any]) -> dict[str, Any]:
     """Validate a request and lay out every match; agents are resolved later."""
     game_format = str(payload.get("format", "legacy")).casefold()
-    if game_format not in {"legacy", "commander"}:
-        raise ValueError("Format must be legacy or commander.")
+    if game_format not in FORMATS:
+        raise ValueError(FORMAT_ERROR)
     agent_id = str(payload.get("agent_id", "")).strip()
     deck_id = str(payload.get("deck_id", "")).strip()
     if not agent_id or not deck_id:

@@ -1162,3 +1162,69 @@ async def test_interrupted_table_does_not_append_a_stale_player_view(tmp_path):
     assert replay["metadata"]["matchSummary"]["roundTurns"] == [
         {"round": 1, "turns": 2, "complete": False}
     ]
+
+
+@pytest.mark.asyncio
+async def test_open_decks_are_batched_and_played_in_the_engines_free_mode(
+    tmp_path: Path, monkeypatch
+) -> None:
+    import random
+
+    from deepdeck_examples.configuration import programmatic_config
+
+    for deck_id in ("teach-a", "teach-b"):
+        _deck(tmp_path, deck_id, deck_id, "open")
+        path = tmp_path / ".deepdeck" / "decks" / f"{deck_id}.json"
+        saved = json.loads(path.read_text(encoding="utf-8"))
+        saved["cards"][0]["quantity"] = 40
+        path.write_text(json.dumps(saved), encoding="utf-8")
+    pilot = create_agent(
+        tmp_path,
+        {"name": "Open Pilot", "format": "open", "deckVersionIds": ["teach-a", "teach-b"]},
+    )
+    assert programmatic_config(pilot).formats == ("free",)
+    manager = JobManager(tmp_path)
+    monkeypatch.setattr(manager, "_refresh_playtest_deck_rules", lambda _, __, cards: cards)
+    _, _, artifact = manager._batch_command(  # noqa: SLF001
+        {
+            "format": "open",
+            "games": 1,
+            "seats": [
+                {"agent_id": pilot["id"], "deck_id": deck_id, "playbook": "v2"}
+                for deck_id in ("teach-a", "teach-b")
+            ],
+        }
+    )
+    spec = json.loads((artifact / "batch-spec.json").read_text(encoding="utf-8"))
+    assert spec["format"] == "open"
+
+    requests = []
+
+    def respond(request):
+        requests.append(request)
+        final = {
+            "sessionId": "open",
+            "revision": 1,
+            "state": {"status": "complete", "outcome": {"winner": "batch-seat-1"}, "players": []},
+        }
+        return httpx.Response(200, json=final)
+
+    async with httpx.AsyncClient(
+        base_url="http://127.0.0.1:8787", transport=httpx.MockTransport(respond)
+    ) as client:
+        await _one_game(
+            client,
+            tmp_path,
+            spec["id"],
+            1,
+            spec,
+            {
+                local_batch.runner_key(seat): SimpleNamespace(controller_id="controller")
+                for seat in spec["seats"]
+            },
+            random.Random(1),
+        )
+    payload = json.loads(requests[0].content)
+    assert payload["gameMode"] == "free" and payload["freeMulligans"] == 0
+    assert [len(p["cards"]) for p in payload["setup"]["players"]] == [40, 40]
+    assert [p["startingLife"] for p in payload["setup"]["players"]] == [20, 20]

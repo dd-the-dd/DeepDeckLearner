@@ -43,6 +43,7 @@ from .dependencies import (
     engine_build_environment,
     target_revision,
 )
+from .formats import FORMAT_ERROR, FORMATS
 from .league_connection import agent_url as league_agent_url
 from .league_connection import platform_url as league_platform_url
 from .memory_guard import cap_process_memory
@@ -1961,8 +1962,8 @@ class JobManager:
         if interactive and raw.get("position") is not None:
             return self._position_command(raw, engine_url)
         game_format = str(raw.get("format", "legacy")).casefold()
-        if game_format not in {"legacy", "commander"}:
-            raise JobValidationError("Format must be legacy or commander.")
+        if game_format not in FORMATS:
+            raise JobValidationError(FORMAT_ERROR)
         games = (
             1
             if interactive
@@ -2027,7 +2028,7 @@ class JobManager:
             # "<pilot> · Playbook v2" adds the cast scorer to the same shared playbook.
             variant = playbook_variant(seat.get("playbook"))
             if variant and game_format not in PLAYBOOK_FORMATS:
-                raise JobValidationError("The Playbook variant is only available in Legacy and Commander.")
+                raise JobValidationError("The Playbook variant is only available in Legacy, Commander and Open.")
             prepared_decks: list[dict[str, Any]] = []
             for deck_id in selected_ids:
                 cached = deck_cache.get(deck_id)

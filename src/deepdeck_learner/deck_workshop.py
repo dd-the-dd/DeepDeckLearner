@@ -17,9 +17,9 @@ from . import deck_legality
 from .card_kinds import auxiliary_flags, playable_card_count
 from .deck_edits import check_deck_version, deck_transaction
 from .deck_visuals import deck_cover
+from .formats import FORMAT_ERROR, FORMATS
 
 SCHEMA_VERSION = "deepdeck-local-deck/v1"
-FORMATS = frozenset({"legacy", "commander"})
 SECTIONS = frozenset({"main", "sideboard", "considering", "commander", "companion"})
 
 
@@ -85,7 +85,7 @@ def _text(value: Any, *, field: str, maximum: int, required: bool = False) -> st
 def _format(value: Any) -> str:
     result = str(value or "legacy").strip().casefold()
     if result not in FORMATS:
-        raise ValueError("Format must be legacy or commander.")
+        raise ValueError(FORMAT_ERROR)
     return result
 
 

@@ -6,10 +6,10 @@ import ColorIdentityFilter from './ColorIdentityFilter';
 import { researchCards, type CardResearch as ResearchResult, type CardSearchLocation } from './api';
 import { preparedCardSearch, type PreparedCardSearch } from './card-search-bridge';
 import Notice from './Notice';
-import { formatLabel } from './deck-search';
+import { formatLabel, type DeckFormat } from './deck-search';
 
 export default function CardResearch({ format, zone, disabled, onAdd, deckId='' }: {
-  format: 'legacy' | 'commander'; zone: string; disabled: boolean; onAdd?: (name: string) => Promise<void>; deckId?:string;
+  format: DeckFormat; zone: string; disabled: boolean; onAdd?: (name: string) => Promise<void>; deckId?:string;
 }) {
   const [query, setQuery] = useState('');
   const [oracle, setOracle] = useState('');

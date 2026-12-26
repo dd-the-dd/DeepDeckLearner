@@ -1,11 +1,17 @@
 import { useEffect, useMemo, useState } from 'react';
 
-import { loadDeckFolders, type DeckFolderGroup, type DeckFolders, type DeckSummary } from './api';
+import { loadDeckFolders, type DeckFolderGroup, type DeckFormat, type DeckFolders, type DeckSummary } from './api';
 import { labelMatch } from './SelectionFilters';
 
-export type DeckFormat = 'legacy' | 'commander';
-export const DECK_FORMATS: readonly DeckFormat[] = ['legacy', 'commander'];
-export const FORMAT_LABELS: Record<DeckFormat, string> = { legacy: 'Legacy', commander: 'Commander' };
+export type { DeckFormat };
+export const DECK_FORMATS: readonly DeckFormat[] = ['legacy', 'commander', 'open'];
+export const FORMAT_LABELS: Record<DeckFormat, string> = { legacy: 'Legacy', commander: 'Commander', open: 'Open' };
+/** The formats played on this computer (the server's `formats.FORMATS`). */
+export const isDeckFormat = (format?: string): format is DeckFormat => DECK_FORMATS.includes(format as DeckFormat);
+/** Commander tables seat four players; every other format is a duel. */
+export const seatCount = (format: DeckFormat) => format === 'commander' ? 4 : 2;
+/** Only Legacy is a best of three: the Engine plays single games of Commander and Open. */
+export const isBestOfThree = (format: DeckFormat) => format === 'legacy';
 export const formatLabel = (format?: string) => FORMAT_LABELS[format as DeckFormat] ?? 'Magic';
 
 /** Filters every deck chooser shares: a format, a set of allowed decks (an agent's mastered

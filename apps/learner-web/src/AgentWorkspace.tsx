@@ -10,7 +10,7 @@ import { DeckBrowseDialog } from './DeckPicker';
 import EntityLabels, { parseLabels, supportsEntityLabels } from './EntityLabels';
 import Notice from './Notice';
 import FormatPicker from './FormatPicker';
-import { formatLabel } from './deck-search';
+import { formatLabel, type DeckFormat } from './deck-search';
 import {
   ApiError, createProgrammaticAgent, loadDownloadedDecks, loadHeuristicCatalog, loadProgrammaticAgents, updateProgrammaticAgent,
   type DeckSummary, type HeuristicCatalog, type ProgrammaticAgent,
@@ -18,7 +18,7 @@ import {
 
 type Archetype = keyof ProgrammaticAgent['strategyGraph']['archetypeMix'];
 type Profile = ProgrammaticAgent['profile'];
-export type AgentCreationDeck = {id:string;name:string;format:'legacy'|'commander'};
+export type AgentCreationDeck = {id:string;name:string;format:DeckFormat};
 type Draft = ReturnType<typeof toDraft>;
 const ARCHETYPES: Array<{ id: Archetype; name: string; description: string }> = [
   { id: 'aggro', name: 'Aggro', description: 'Develop threats and close the game quickly.' },
@@ -86,7 +86,7 @@ export default function AgentWorkspace({ refresh, openPlaytest, revisionKey = ''
   const [hasNodeDraft, setHasNodeDraft] = useState(false);
   const [creatingNew, setCreatingNew] = useState(Boolean(initialDeck));
   const [newName, setNewName] = useState(initialDeck ? `${initialDeck.name} pilot`.slice(0,64) : '');
-  const [newFormat, setNewFormat] = useState<'legacy' | 'commander'>(initialDeck?.format ?? 'legacy');
+  const [newFormat, setNewFormat] = useState<DeckFormat>(initialDeck?.format ?? 'legacy');
   const [newProfile, setNewProfile] = useState<Profile>('balanced');
   const [newPlan, setNewPlan] = useState<Archetype | ''>('');
   const [newDeckIds, setNewDeckIds] = useState<string[]>(initialDeck ? [initialDeck.id] : []);
@@ -234,6 +234,6 @@ export default function AgentWorkspace({ refresh, openPlaytest, revisionKey = ''
       {error && <Notice tone="error" className="agent-feedback" onRetry={agents.length ? undefined : () => void reload().catch(() => undefined)} retryLabel="Retry loading agents">{error}</Notice>}
       {message && <Notice tone="success" className="agent-feedback">{message}</Notice>}
     </div>
-    {picker && <DeckBrowseDialog decks={localDecks} format={(picker === 'new' ? newFormat : selected?.format || 'legacy') as 'legacy' | 'commander'} title="Choose a mastered deck" description="Choose a local draft or import a League list. Local drafts may need publishing before League deployment." selectedIds={picker === 'new' ? newDeckIds : draft?.deckIds || []} onPick={pickDeck} onClose={() => setPicker(null)} onImported={refreshLibrary} />}
+    {picker && <DeckBrowseDialog decks={localDecks} format={(picker === 'new' ? newFormat : selected?.format || 'legacy') as DeckFormat} title="Choose a mastered deck" description="Choose a local draft or import a League list. Local drafts may need publishing before League deployment." selectedIds={picker === 'new' ? newDeckIds : draft?.deckIds || []} onPick={pickDeck} onClose={() => setPicker(null)} onImported={refreshLibrary} />}
   </div>;
 }

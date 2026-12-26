@@ -21,8 +21,10 @@ import httpx
 
 from . import scryfall
 from .card_kinds import auxiliary_flags
+from .formats import OPEN
 
 MINIMUM_MAIN = 60
+OPEN_MINIMUM_MAIN = 7  # An opening hand: the only rule of Open.
 MAXIMUM_SIDEBOARD = 15
 COPY_LIMIT = 4
 COMMANDER_SIZE = 100
@@ -289,7 +291,7 @@ def apply_rules(
     limit = 1 if commander else COPY_LIMIT
     by_name: dict[str, list[int]] = {}
     for i, card in enumerate(kept):
-        if sections[i] in playable and not _is_basic_land(card):
+        if game_format != OPEN and sections[i] in playable and not _is_basic_land(card):
             by_name.setdefault(str(card.get("name", "")).strip().casefold(), []).append(i)
     for indexes in by_name.values():
         excess = sum(counts[i] for i in indexes) - limit
@@ -324,7 +326,7 @@ def apply_rules(
                 f"Commander needs exactly {COMMANDER_SIZE} cards; only {size} are usable."
             )
     else:
-        excess = total(*side) - MAXIMUM_SIDEBOARD
+        excess = 0 if game_format == OPEN else total(*side) - MAXIMUM_SIDEBOARD
         order = sorted(
             reversed(range(len(kept))), key=lambda i: 1 if sections[i] == "companion" else 0
         )
@@ -334,9 +336,10 @@ def apply_rules(
             if sections[i] in side:
                 excess -= cut(i, excess, "sideboard_limit")
         size = total("main")
-        if size < MINIMUM_MAIN:
+        minimum = OPEN_MINIMUM_MAIN if game_format == OPEN else MINIMUM_MAIN
+        if size < minimum:
             problems.append(
-                f"Legacy needs at least {MINIMUM_MAIN} cards in the main deck; only {size} are usable."
+                f"{game_format.title()} needs at least {minimum} cards in the main deck; only {size} are usable."
             )
 
     result: list[dict[str, Any]] = []
@@ -367,6 +370,9 @@ def enforce(
     ``fetch=False`` uses the cached list only (see ``card_legalities``); the
     report then names the cards whose legality is not known yet in ``unchecked``.
     """
+    if game_format == OPEN:  # Every card is allowed: nothing to look up.
+        trimmed, report = apply_rules(cards, game_format, {})
+        return trimmed, {**report, "unchecked": []}
     names = [str(card.get("name", "")) for card in cards if not _is_ignored(card)]
     legalities = card_legalities(root, names, fetch=fetch)
     trimmed, report = apply_rules(cards, game_format, legalities)

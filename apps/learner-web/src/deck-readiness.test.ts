@@ -13,6 +13,12 @@ test('a legal card cut to bring the sideboard back to 15 is never called not leg
   expect(league).toEqual({level: 'error', reason: 'Over the copy limit: Wasteland'});
 });
 
+test('an Open deck of any size is played here, a Vintage one is not', () => {
+  const open = {...deck([]), format: 'open', playableCardCount: 40, legality: {status: 'ok', problems: [], changes: []}} as DeckSummary;
+  expect(deckIssues(open, {kind: 'local'})).toEqual([]);
+  expect(deckIssues({...open, format: 'vintage'} as unknown as DeckSummary, {kind: 'local'})[0].level).toBe('error');
+});
+
 test('each change is named by its own reason, a few cards each', () => {
   expect(adjustmentText([{name: 'Mana Drain', reason: 'banned'}, {name: 'Wasteland', reason: 'sideboard_limit'}, {name: 'A', reason: 'sideboard_limit'},
     {name: 'B', reason: 'sideboard_limit'}, {name: 'C', reason: 'sideboard_limit'}, {name: 'Wasteland', reason: 'sideboard_limit'}], 'Legacy'))

@@ -1,9 +1,10 @@
 import type { ProgrammaticAgent } from './api';
 import { DEFAULT_PLAY_SETTINGS, type PlaySettingsDraft } from './PlaySettings';
+import { seatCount, type DeckFormat } from './deck-search';
 import type { PlaybookChoice } from './playbook-variant';
 
 export type PlaySeat = { kind: 'human' | 'agent'; agentId: string; deckId: string; playbook?: PlaybookChoice; agentTag?: string; agentCollection?: string; deckTag?: string; deckCollection?: string };
-export type PlayPreparation = { format: 'legacy' | 'commander'; seats: PlaySeat[]; settings: PlaySettingsDraft };
+export type PlayPreparation = { format: DeckFormat; seats: PlaySeat[]; settings: PlaySettingsDraft };
 export type PlayPreparations = { table: PlayPreparation; batch: PlayPreparation | null };
 export type PlayHubDraft = { mode: 'table' | 'batch' | 'competition'; games: number; preparations: PlayPreparations };
 
@@ -21,7 +22,7 @@ export function agentPlayDraft(current: PlayHubDraft | null, agent?: Programmati
   if (!agent) return current ? {...current, mode: 'table'} : null;
   const preparations = current?.preparations ?? initialPreparations([], agent);
   const old = preparations.table;
-  const count = agent.format === 'commander' ? 4 : 2;
+  const count = seatCount(agent.format);
   const oldHuman = old.seats.findIndex(seat => seat.kind === 'human');
   const humanIndex = oldHuman >= 0 && oldHuman < count ? oldHuman : 0;
   const human = old.seats[oldHuman] ?? {kind: 'human' as const, agentId: '', deckId: ''};

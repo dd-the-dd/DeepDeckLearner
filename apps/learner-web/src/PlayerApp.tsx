@@ -19,7 +19,7 @@ import ReplayHub from './ReplayLibrary';
 import AsyncActionButton from "./AsyncActionButton";
 import DeckWorkshop from "./DeckWorkshop";
 import DeckPicker from "./DeckPicker";
-import { formatLabel } from "./deck-search";
+import { DECK_FORMATS, formatLabel, isBestOfThree, isDeckFormat, seatCount, type DeckFormat } from "./deck-search";
 import Segmented from "./Segmented";
 import SelectionFilters, { labelMatch } from './SelectionFilters';
 import { supportsEntityLabels } from './EntityLabels';
@@ -96,7 +96,6 @@ const LocalPixiTable = lazyWithReload(() => import("./LocalPixiTable"));
 const DECK_SAVE_TOOLS = new Set(['create_deck', 'import_decklist', 'import_league_deck', 'update_deck_cards', 'add_card', 'edit_card', 'move_card', 'set_card_relationship', 'update_deck_plan']);
 
 type Page = "play" | "decks" | "agents" | "league" | "replays" | "insights" | "competitions" | "lab";
-type Format = "legacy" | "commander";
 type ChatMessage = { role: "user" | "assistant"; content: string; toolEvents?: AssistantToolEvent[] };
 
 const NAV: Array<{ id: Page; label: string; shortLabel?: string; hint: string; icon: string }> = [
@@ -233,7 +232,7 @@ export function PlayHub({
   useEffect(() => {setError('');}, [mode, format]);
 
   useEffect(() => {
-    const count = format === "commander" ? 4 : 2;
+    const count = seatCount(format);
     setSeats((current) => {
       const displacedHumans = mode === 'table' ? current.slice(count).filter(seat=>seat.kind==='human') : [];
       return Array.from({ length: count }, (_, index) => {
@@ -262,10 +261,10 @@ export function PlayHub({
     const chosen = (patch.deckId ? decks.find((deck) => deck.id === patch.deckId)?.format : undefined)
       ?? (patch.agentId ? agents.find((agent) => agent.id === patch.agentId)?.format : undefined);
     updatePreparation((current) => {
-      const target: Format = chosen === 'legacy' || chosen === 'commander' ? chosen : current.format;
+      const target = isDeckFormat(chosen) ? chosen : current.format;
       const seats = current.seats.map((seat, seatIndex) => seatIndex !== index ? seat
         : { ...seat, ...patch, ...(patch.kind === 'human' && !decks.some((deck) => deck.id === seat.deckId && deck.format === target) ? { deckId: '' } : {}) });
-      const count = target === 'commander' ? 4 : 2;
+      const count = seatCount(target);
       // A choice made in a seat the smaller table drops moves to its last seat.
       if (index >= count) seats.splice(count - 1, 1, seats[index]);
       return { ...current, format: target, seats };
@@ -280,8 +279,8 @@ export function PlayHub({
     return { deckId, agentId: choice?.agent.id ?? seat.agentId, playbook: choice?.playbook ?? false };
   }
   const switchNote = (item: { format?: string }) => item.format && item.format !== format ? `Switches to a ${formatLabel(item.format)} table (${item.format === 'commander' ? 4 : 2} seats)` : undefined;
-  // The seat lists this format's agents, then the other format's (choosing one switches the table).
-  const seatFormats = [format, format === 'legacy' ? 'commander' : 'legacy'];
+  // The seat lists this format's agents, then the other formats' (choosing one switches the table).
+  const seatFormats = [format, ...DECK_FORMATS.filter((item) => item !== format)];
 
   async function launch() {
     const agentSeats = seats.filter((seat) => seat.kind === "agent");
@@ -340,8 +339,8 @@ export function PlayHub({
       </div>
       <div className="game-options">
         <div><label>Game mode</label><Segmented ariaLabel="Game mode" compact={false} value={mode} onChange={setMode} options={[{value: "table", label: <><Icon name="play" /><span><strong>Play a game</strong><small>You or your agents take the seats</small></span></>}, {value: "batch", label: <><Icon name="replay" /><span><strong>AI batch</strong><small>Run matches and collect stats</small></span></>}]} /></div>
-        <div className="format-match-rule table-format"><span>Format</span><strong>{format === 'legacy' ? 'Legacy · 2 seats' : 'Commander · 4 seats'}</strong><small>Follows the chosen decks and agents</small></div>
-        <div className="format-match-rule"><span>Match rules</span><strong>{format === 'legacy' ? 'Best of three' : 'Single game'}</strong><small>{format === 'legacy' ? 'Sideboarding between games' : 'Four-player Commander'}</small></div>
+        <div className="format-match-rule table-format"><span>Format</span><strong>{`${formatLabel(format)} · ${seatCount(format)} seats`}</strong><small>Follows the chosen decks and agents</small></div>
+        <div className="format-match-rule"><span>Match rules</span><strong>{isBestOfThree(format) ? 'Best of three' : 'Single game'}</strong><small>{isBestOfThree(format) ? 'Sideboarding between games' : format === 'open' ? 'Any cards, any deck size' : 'Four-player Commander'}</small></div>
         {mode === "batch" && <label>Matches<input type="number" min="1" max="1000" value={games} onChange={(event) => setGames(Number(event.target.value))} /></label>}
       </div>
       <p className="play-preparation-note">Game and batch setups are kept separately during this app session, including after visiting another tab or returning from a table.</p>
@@ -361,8 +360,8 @@ export function PlayHub({
         const mastered = [...new Map(possibleAgents.flatMap((agent) => agent.decks.filter((deck) => !deck.unavailable)).map((deck) => [deck.id, decks.find((known) => known.id === deck.id) ?? deck] as const)).values()];
         const deckPool = seat.kind === "agent" ? mastered : decks.filter((deck) => deck.format === format);
         const fixedDeck = seat.kind === 'agent' && seat.deckId && seat.deckId !== 'random' ? seat.deckId : undefined;
-        // A human seat also offers the other format's decks: choosing one switches the table.
-        const choosable = (seat.kind === 'human' ? decks.filter((deck) => deck.format === 'legacy' || deck.format === 'commander') : deckPool).filter((deck) => labelMatch(deck, seat.deckTag, seat.deckCollection));
+        // A human seat also offers the other formats' decks: choosing one switches the table.
+        const choosable = (seat.kind === 'human' ? decks.filter((deck) => isDeckFormat(deck.format)) : deckPool).filter((deck) => labelMatch(deck, seat.deckTag, seat.deckCollection));
         return <article className={`seat-card ${seat.kind}`} key={index}>
           <header><span>Seat {index + 1}</span><ParticipantKindPicker kind={seat.kind} humanDisabled={mode === 'batch'} onChange={kind => {const choice = defaultAgentChoice(eligibleAgents); updateSeat(index, kind === 'human' ? {kind, agentId: '', playbook: false} : {kind, agentId: choice?.agent.id ?? eligibleAgents[0]?.id ?? '', deckId: 'random', playbook: choice?.playbook ?? false});}} /></header>
           <div className="seat-avatar">{seat.kind === "human" ? <span>{seats.filter(item=>item.kind==='human').length>1 ? `PLAYER ${index+1}` : 'YOU'}</span> : <Icon name="bot" />}</div>
@@ -380,7 +379,7 @@ export function PlayHub({
       {error && <Notice tone="error">{error}</Notice>}
       {!error && latestLocal?.status === "failed" && <Notice tone="error">The last session could not finish. {latestLocal.logs.at(-1) ?? "Check the decks and try again."}</Notice>}
       {seats.filter(seat=>seat.kind==='human').length > 1 && <p className="muted" role="note">Shared-screen play: pass the screen at each player decision. Hands stay hidden until that player is ready. This is local play, not an online invitation.</p>}
-      <div className="launch-bar"><div><strong>{emptyRandomSeat >= 0 ? `Seat ${emptyRandomSeat + 1} needs a playable pool` : mode === "batch" ? `${games} matches ready to queue` : `${format === "legacy" ? "1 vs 1" : "Four-player"} table`}</strong><small>{format === "legacy" ? "Best of 3" : "Single game"} · replays saved automatically</small></div><AsyncActionButton className="launch-button" loading={starting} loadingLabel="Preparing the table…" disabled={!status?.engine.healthy || seats.some(seat=>seat.kind==='agent') && !eligibleAgents.length || emptyRandomSeat >= 0} onClick={() => void launch()}><Icon name="play" />{mode === "batch" ? "Run batch" : "Start game"}</AsyncActionButton></div>
+      <div className="launch-bar"><div><strong>{emptyRandomSeat >= 0 ? `Seat ${emptyRandomSeat + 1} needs a playable pool` : mode === "batch" ? `${games} matches ready to queue` : `${seatCount(format) === 2 ? "1 vs 1" : "Four-player"} table`}</strong><small>{isBestOfThree(format) ? "Best of 3" : "Single game"} · replays saved automatically</small></div><AsyncActionButton className="launch-button" loading={starting} loadingLabel="Preparing the table…" disabled={!status?.engine.healthy || seats.some(seat=>seat.kind==='agent') && !eligibleAgents.length || emptyRandomSeat >= 0} onClick={() => void launch()}><Icon name="play" />{mode === "batch" ? "Run batch" : "Start game"}</AsyncActionButton></div>
     </section>
     {activeJobs.map((job) => <section className="active-strip" key={job.id}><span className="live-dot" /><div><strong>{job.kind === 'playtest.batch' ? 'AI batch in progress' : 'Local table active'}</strong><small>{job.details?.matchup || job.label}{job.details?.total ? ` · ${job.details.completed ?? 0}/${job.details.total} completed` : ''}{playbookProgressLabel(job) ? ` · ${playbookProgressLabel(job)}` : ''}</small></div>{job.kind === 'playtest.batch' && onWatch && <button type="button" onClick={() => onWatch(job)}>Watch live</button>}{job.kind === 'playtest.table' && job.details?.sessionId && <button type="button" onClick={() => onStarted(job)}>Open table</button>}<button type="button" onClick={() => void stopJob(job.id).then(refresh)}>Stop</button></section>)}
   </div>;
@@ -413,10 +412,10 @@ export function AssistantDrawer({
   const [configuring, setConfiguring] = useState(false);
   const [streamStatus, setStreamStatus] = useState('');
   const [streaming, setStreaming] = useState(false);
-  const [searchFormat,setSearchFormat]=useState<'legacy'|'commander'|null>(null);
+  const [searchFormat,setSearchFormat]=useState<DeckFormat|null>(null);
   function prepareSearch(result:unknown) {
     if(!publishCardSearch(result,window.localStorage.getItem('deepdeck.activeDeckId')??''))return;
-    const format=(result as {filters:{format:'legacy'|'commander'}}).filters.format;
+    const format=(result as {filters:{format:DeckFormat}}).filters.format;
     setSearchFormat(format);
   }
   const messageViewport=useRef<HTMLDivElement>(null);

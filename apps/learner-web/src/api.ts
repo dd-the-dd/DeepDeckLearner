@@ -4,6 +4,9 @@ import { LiveSocket, livePoll } from './live-socket';
 import type { MatchupGraph, MatchupReport } from './matchup-report';
 import type { HandReport, LineReport } from './matchup-lines';
 
+/** The local game formats (the server's `formats.FORMATS`). Open is casual: any cards, any deck size. */
+export type DeckFormat = 'legacy' | 'commander' | 'open';
+
 export type CapabilityStatus = {
   controller: { ready: boolean; version: string };
   paths: { project: string; trajectory: string; checkpoints: string };
@@ -217,7 +220,7 @@ export type DeckWorkspace = {
   id: string;
   name: string;
   description: string;
-  format: 'legacy' | 'commander';
+  format: DeckFormat;
   version: number;
   cards: DeckWorkspaceCard[];
   combos: Array<Record<string, unknown>>;
@@ -350,7 +353,7 @@ export type ProgrammaticAgent = {
   id: string;
   name: string;
   description: string;
-  format: 'legacy' | 'commander';
+  format: DeckFormat;
   profile: 'cautious' | 'balanced' | 'aggressive';
   deckVersionIds: string[];
   decks: DeckSummary[];
@@ -743,7 +746,7 @@ export type LocalCompetition = {
   id: string; name: string; type: LocalCompetitionKind; status: 'running' | 'pausing' | 'paused' | 'completed' | 'deleting';
   createdAt: string; updatedAt: string; entrants: CompetitionEntrant[]; matches: CompetitionMatch[];
   parameters: { legs: number; rounds: number; cut: number; losses: number; playoffWins?: number; reseed?: boolean; seedAdvantage?: boolean; officialTiebreakers?: boolean; groups?: number; qualifiersPerGroup?: number; seasonGamesPerPlayer?: number; seasonAllowByes?: boolean; seasonScheduleVersion?: string };
-  format?: 'legacy' | 'commander'; playoffSeeds?: string[];
+  format?: DeckFormat; playoffSeeds?: string[];
   groupStandings?: Array<{id: string; name: string; standings: CompetitionStanding[]}>;
   champion: string | null; activeJobId: string | null; error: string | null;
   /** Matches that play at once; adjustable while the event is not over. */
@@ -765,7 +768,7 @@ export async function createLocalCompetition(payload: Record<string, unknown>): 
 export type Range = { min: number; max: number };
 /** The size of a competition setup, computed by the backend scheduler. */
 export type CompetitionPlan = {
-  entrants: number; format: 'legacy' | 'commander'; matches: Range; encounters: Range; playoffMatchWins: number;
+  entrants: number; format: DeckFormat; matches: Range; encounters: Range; playoffMatchWins: number;
   byes: number | null; gamesPerMatch: Range; games: Range; parallelMatches: number;
   duration: { secondsPerMatch: number; source: 'recent' | 'default'; sampleSize: number; minSeconds: number; maxSeconds: number };
 };
@@ -1120,7 +1123,7 @@ export async function loadDeckWorkspace(deckId: string): Promise<DeckWorkspace> 
 
 export async function createDeckWorkspace(payload: {
   name: string;
-  format: 'legacy' | 'commander';
+  format: DeckFormat;
   description?: string;
 }): Promise<DeckWorkspace> {
   return normalizeDeckWorkspace(await json<DeckWorkspace>(await authorizedFetch('/api/v1/deck-workshop/decks', {
@@ -1372,10 +1375,10 @@ export type DeckFolderVariant = {
   cards: DeckFolderCard[];
 };
 export type DeckFolderGroup = {
-  id: string; name: string; renamed: boolean; manual: boolean; format: 'legacy' | 'commander';
+  id: string; name: string; renamed: boolean; manual: boolean; format: DeckFormat;
   deckIds: string[]; core: DeckFolderCard[]; coreCount: number; variants: DeckFolderVariant[];
 };
-export type DeckFolders = { similarity: number; formats: Array<{ format: 'legacy' | 'commander'; groups: DeckFolderGroup[] }> };
+export type DeckFolders = { similarity: number; formats: Array<{ format: DeckFormat; groups: DeckFolderGroup[] }> };
 export type DeckFolderCorrection =
   | { action: 'move'; deckId: string; groupId: string }
   | { action: 'split' | 'reset'; deckId: string }
