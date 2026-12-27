@@ -7,6 +7,7 @@ modes, X, kicker, a copy) and per land play.
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from dataclasses import replace
 from itertools import combinations
 from typing import Any
 
@@ -15,6 +16,7 @@ from .petri_ir import (
     GRAVEYARD_CASTS,
     X_DECISION,
     _controller_of_self,
+    _gives_free_casts,
     _is_type,
     _keyword_abilities,
     _keywords,
@@ -88,6 +90,13 @@ def _mode_choice(rules: Sequence[Mapping[str, Any]]) -> tuple[str, list[str], in
             if not isinstance(decision, Mapping) or decision.get("kind") != "chooseModes":
                 continue
             maximum, minimum = decision.get("maximum"), decision.get("minimum")
+            if isinstance(maximum, Mapping) and maximum.get("kind") == "conditionalValue":
+                # "choose one; both instead if you control a commander": the net does not read the
+                # condition, so the caster chooses the fewer of the two
+                fewer, more = sorted(_number((maximum.get(k) or {}).get("value")) for k in ("ifTrue", "ifFalse"))
+                options = [str(o) for o in decision.get("options") or []]
+                if more > 1 and len(options) > 1 and fewer >= 1:
+                    return str(decision.get("id")), options, 1, min(int(fewer), len(options))
             top = _number(maximum.get("value")) if isinstance(maximum, Mapping) else _number(maximum)
             low = _number(minimum.get("value")) if isinstance(minimum, Mapping) else _number(minimum)
             options = [str(o) for o in decision.get("options") or []]
@@ -192,6 +201,7 @@ class CastsBuilder(AttachmentsBuilder):
                             variants.append(("@flash", [(instant_window(side), const(1)), (place, const(1))], [],
                                              definition.get("manaCost")))
                             break
+                variants += self._free_casts(side, definition, window)
                 for alt_index, alt in enumerate(profile.get("alternativeCosts") or []):
                     extra: list[tuple[str, Expr]] = []
                     if alt.get("exileFromHand"):
@@ -224,6 +234,26 @@ class CastsBuilder(AttachmentsBuilder):
             for face, card in sorted(self.faces[side].items()):
                 if face not in self.adventures[side]:
                     self.face_play(side, face, card)
+
+    def _free_casts(self, side: str, definition: Mapping[str, Any], window: str) -> list[
+            tuple[str, list[tuple[str, Expr]], list[tuple[str, Expr]], Any]]:
+        """The casts a permanent in play gives for no mana ("you may cast spells from your hand
+        without paying their mana costs", Omniscience; Aluren, for both players and as though they
+        had flash): one per such card, read on the battlefield. Not a spell with {X}: its X would be 0."""
+        if "{X}" in str(definition.get("manaCost") or ""):
+            return []
+        out: dict[str, tuple[str, list[tuple[str, Expr]], list[tuple[str, Expr]], Any]] = {}
+        for owner, source, rule in self.statics:
+            for modifier in rule.get("modifiers") or []:
+                if not isinstance(modifier, Mapping) or not _gives_free_casts(modifier) or rule.get("condition"):
+                    continue
+                everyone = (modifier.get("players") or {}).get("kind") == "eachPlayer"
+                if (owner != side and not everyone) or not self._matches(definition, modifier.get("where")):
+                    continue
+                when = instant_window(side) if modifier.get("asThoughFlash") else window
+                whose = source if owner == side else f"{source} ({owner})"
+                out[whose] = (f"@free:{whose}", [(when, const(1)), (f"bf:{owner}:{source}", const(1))], [], "{0}")
+        return list(out.values())
 
     def recast_casts(self) -> None:
         """A card exiled so that its owner may cast it from there for a given cost ("its owner may
@@ -450,6 +480,7 @@ class CastsBuilder(AttachmentsBuilder):
                         **({"faceOf": card} if card and card != name else {}),  # a face of the card `card`
                         **({"modePlayers": players} if players else {}),
                         **({"kicked": True} if self._kicked else {}),
+                        **({"free": suffix.split("@free:", 1)[1].split("#")[0]} if "@free:" in suffix else {}),
                         **({"pitches": suffix.split(EXILING, 1)[1]} if EXILING in suffix else {}),
                         **({"convoke": True} if convoke else {}),
                         **({"fused": definition["fusedFrom"]} if definition.get("fusedFrom") else {})},
@@ -467,7 +498,7 @@ class CastsBuilder(AttachmentsBuilder):
         for index, rule in enumerate(rules):
             if rule.get("kind") == "spellAbility":
                 ins, outs, more = self.effect_arcs(side, name, index)
-                outs = [*outs, *self.land_untaps(side, rule), *self.spell_mana_arcs(side, card or name, rule)]
+                outs = [*outs, *self.land_untaps(side, rule)]
                 acts = acts or bool(ins or outs)
                 t.inputs += ins
                 if storm:
@@ -496,7 +527,13 @@ class CastsBuilder(AttachmentsBuilder):
         # a spell's X: one cast per X, unless it picks X cards (`_x_picks` has a cast per X then)
         x_in_cost = str(definition.get("manaCost") or "").count("{X}") \
             if _spell_x(definition) and not any(_mentions_x(edge.get("quantity")) for edge, _, _ in picks) else 0
-        for chosen, numbers in self.chosen_variants(t, side, spell_rules, x_in_cost=x_in_cost):
+        # the mana it adds: one cast per choice of its colours
+        made_mana = [(tag, [(p, _with_copies(w, side)) for p, w in arcs] if storm else arcs)
+                     for tag, arcs in self.spell_mana_arcs(side, card or name, spell_rules)]
+        bases = [replace(t, id=t.id + tag, outputs=[*t.outputs, *arcs]) for tag, arcs in made_mana]
+        aimless = aimless and not any(arcs for _, arcs in made_mana)
+        for chosen, numbers in [case for base in bases
+                                for case in self.chosen_variants(base, side, spell_rules, x_in_cost=x_in_cost)]:
             self._chosen = numbers  # the targets' damage reads the chosen number too
             cases = [c for x_case in self.x_variants(chosen, side, name, definition)
                      for copy_case in self.copy_variants(x_case, side, name, definition)

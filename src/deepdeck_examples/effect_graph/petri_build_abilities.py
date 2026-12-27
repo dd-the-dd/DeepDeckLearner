@@ -285,6 +285,8 @@ class AbilitiesBuilder(CastsBuilder):
             self.activation_conditions.append((side, name, index, condition))
         self.self_pumps(t, side, name, rule)
         added = _mana_added(rule)
+        # several mana of one colour its controller chooses ("add three mana of any one colour")
+        by_color = [(str(c), n) for c, units in added if c is not None for n in units.values() if n > 1]
         if len(added) == 1 and added[0][0] is None and not any(p.startswith(f"mana:{side}") for p, _ in t.outputs):
             # an ability that adds mana among other effects (it targets: not a mana ability, CR 605.1a)
             t.outputs += [*[(f"mana:{side}:{c}", const(n)) for c, n in added[0][1].items()],
@@ -298,7 +300,9 @@ class AbilitiesBuilder(CastsBuilder):
         if not t.outputs and not untaps:
             self.net.unclassified["activated:noProduct"] += 1
         seen: set[tuple[Any, ...]] = set()
-        for chosen, numbers in self.chosen_variants(t, side, [rule], paid_x=True):
+        colored = [replace(t, id=f"{t.id}:{color}", outputs=[*t.outputs, (f"mana:{side}:{color}", const(n)),
+                                                             (f"mana:{side}", const(n))]) for color, n in by_color] or [t]
+        for chosen, numbers in [case for one in colored for case in self.chosen_variants(one, side, [rule], paid_x=True)]:
             self._chosen = numbers  # the targets' damage reads the chosen number too
             for transition in (each for picked in self.expand_picks(chosen, picks)
                                for aimed in self.player_variants(picked, side, name)

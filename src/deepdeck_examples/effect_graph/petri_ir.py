@@ -69,9 +69,14 @@ COLOR_LETTERS = {"White": "W", "Blue": "U", "Black": "B", "Red": "R", "Green": "
 
 def _mana_added(rule: Mapping[str, Any]) -> list[tuple[str | None, Counter[str]]]:
     """The mana an ability's effects add, one entry per colour choice of a single "any colour"
-    unit (with that colour), fixed units added up; none when it adds no mana."""
+    unit (with that colour), fixed units added up; none when it adds no mana. "Three mana of any
+    one colour" (Lion's Eye Diamond) is one choice too: all of it is of the colour chosen."""
     from .cast_profile import _mana_units, _walk
 
+    added_nodes = [node for node in _walk(rule.get("effects")) if node.get("kind") == "addMana"]
+    if len(added_nodes) == 1 and isinstance(only := added_nodes[0].get("mana"), Mapping) \
+            and only.get("kind") == "chooseColor" and len(one := _mana_units(only)) > 1:
+        return [(color, Counter({color: len(one)})) for color in "WUBRG"]
     units: list[str] = []
     for node in _walk(rule.get("effects")):
         if node.get("kind") == "addMana":
@@ -93,6 +98,13 @@ def _mana_added(rule: Mapping[str, Any]) -> list[tuple[str | None, Counter[str]]
             added[choice if choice else (unit if len(unit) == 1 else unit[0])] += 1
         out.append((choice, added))
     return out
+
+
+def _gives_free_casts(modifier: Mapping[str, Any]) -> bool:
+    """A static that lets its controller, or each player, cast from their hand without paying mana, any number of times."""
+    return modifier.get("kind") == "castingPermission" and bool(modifier.get("withoutPayingManaCost")) \
+        and modifier.get("sourceZone") == "hand" and not modifier.get("onceEachTurn") and not modifier.get("additionalCost") \
+        and ((modifier.get("players") or {}).get("kind") == "eachPlayer" or _controller_of_self(modifier.get("players")))
 
 
 def _split_faces(definition: Mapping[str, Any]) -> list[Mapping[str, Any]]:
