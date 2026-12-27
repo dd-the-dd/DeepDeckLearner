@@ -1,14 +1,18 @@
 """Opening hands weighed on the net, for Playbook v5: keep, take a mulligan, and what to put on the bottom.
 
-A hand is worth what the net makes of it: its first turns are played out on several orders of the library
-(`turn_tree`), against an opponent of whom nothing is known, and the positions reached are averaged. A mulligan
+A hand is worth what the net makes of it: its first turn is played out on several orders of the library
+(`turn_tree`), against an opponent of whom nothing is known, and the positions reached are averaged. The net reads
+the turns after it from the tokens left: the lands and the mana they make, what each card asks for (`resources`), the
+deck's lines and their odds. Playing more turns out said less: against an opponent that does nothing, a hand that
+starts late ends in the same place (on 509 hands of real games, the value after one turn told the winner's hand
+from the loser's 59 % of the time, after three turns 48 %). A mulligan
 to n cards is worth the mean of random hands of seven whose best-looking n cards are kept (`prepare`, before the game).
-A mulligan is taken only when the hand is worth clearly less (`clearly_worse`): in this evaluation one card fewer costs
-about 0.02, less than the spread of a few playouts, and comparing the bare means threw half of the hands away.
+A mulligan is taken only when the hand is worth clearly less (`clearly_worse`), against the spread of the hands a
+mulligan gives: comparing the bare means threw half of the hands away.
 Nothing here knows what a land or a combo is.
 
-Exact: the cards left and their copies. Estimated: everything else, by sampling. Every hand is read as if I played
-first, the mulligan's hands too, so the comparison is fair but the extra card of the player who draws is left out."""
+Exact: the cards left and their copies, and the first draw, which the player who starts does not have (`first`).
+Estimated: everything else, by sampling."""
 
 from __future__ import annotations
 
@@ -22,49 +26,61 @@ from dataclasses import dataclass
 from itertools import combinations
 from typing import Any
 
+from .effect_graph.petri_turn import _set_phase
+
 HAND = 7
 SMALLEST = 5
 """A hand of this size is kept whatever it is worth: smaller ones win too rarely to tell them apart."""
-TURNS = 6
-"""Turns played out, the two players' together: three of mine."""
+TURNS = 1
+"""Turns played out, the two players' together."""
 PLAYOUTS, LEAST = 24, 4
 DOUBT = 2.0
-"""The standard errors by which a hand must be worse than the mulligan to be given up."""
+"""The standard errors by which a hand must be worse than the mulligan to be given up,"""
+CLEAR = 0.75
+"""and the part of the spread of the mulligan's hands."""
 SHORTLIST = 3
 """The ways to choose the bottom that are played out; the others are only read as they stand."""
 
 
 @dataclass(frozen=True)
 class Worth:
-    """An average, and its standard error."""
+    """An average, its standard error, and how far the values are from one another."""
 
     mean: float
     error: float
     playouts: int
+    spread: float = 0.0
 
     @classmethod
     def of(cls, values: Sequence[float]) -> Worth:
         spread = statistics.stdev(values) if len(values) > 1 else 1.0
-        return cls(statistics.mean(values), spread / math.sqrt(len(values)), len(values))
+        return cls(statistics.mean(values), spread / math.sqrt(len(values)), len(values), spread)
 
 
 def clearly_worse(hand: Worth, mulligan: Worth) -> bool:
-    return hand.mean + DOUBT * math.hypot(hand.error, mulligan.error) < mulligan.mean
+    return hand.mean + DOUBT * math.hypot(hand.error, mulligan.error) + CLEAR * mulligan.spread < mulligan.mean
 
 
 class OpeningHands:
     """The hands of one deck, on the net of that deck alone. `position`: the marking of a first turn with any hand,
-    whose cards are replaced; `tree`: the playouts on that net (`TurnTree`)."""
+    whose cards are replaced; `tree`: the playouts on that net (`TurnTree`); `first`: I play first, so my first turn
+    starts after its draw."""
 
-    def __init__(self, tree: Any, position: Mapping[str, float], deck: Mapping[str, int], *, seed: int = 11) -> None:
+    def __init__(self, tree: Any, position: Mapping[str, float], deck: Mapping[str, int], *, seed: int = 11,
+                 first: bool = False) -> None:
         self.tree = tree
         self.deck = Counter({name: int(n) for name, n in deck.items() if n > 0})
         self.after: dict[int, Worth] = {}
         """By number of cards kept: what a mulligan to it is worth."""
         self._bare = {p: v for p, v in position.items() if not p.startswith(("hand:me", "lib:me"))}
+        if first:
+            self._bare = {p: v for p, v in self._bare.items() if not p.startswith(("phase:", "window:"))}
+            _set_phase(self._bare, ("me", "opponent"), "me", "main1")
         self._seed = seed
         self._played: tuple[str, ...] | None = None
-        """The hand the tree's tables are for."""
+        """The hand the tree's tables are for,"""
+        self._from: dict[str, float] | None = None
+        """and its position: another reader of the same tree makes its own."""
         self._cards = [name for name, n in sorted(self.deck.items()) for _ in range(n)]
 
     def marking(self, hand: Sequence[str]) -> dict[str, float]:
@@ -93,10 +109,11 @@ class OpeningHands:
 
     def _root(self, hand: Sequence[str]) -> dict[str, float]:
         root = self.marking(hand)
-        if self._played != (key := tuple(sorted(hand))):
+        if self._played != (key := tuple(sorted(hand))) or self.tree.root is not self._from:
             self.tree.notes.clear()  # (the values are counted from the first turn of one hand)
             self.tree.coups.clear()
-            self.tree.root, self._played = root, key
+            self.tree.root = self._from = root
+            self._played = key
         return root
 
     def splits(self, cards: Sequence[str], size: int, most: int = SHORTLIST) -> list[tuple[list[str], list[str]]]:

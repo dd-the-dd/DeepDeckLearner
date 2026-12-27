@@ -272,6 +272,8 @@ class TurnTreeAgent(NetValueAgent):
         self._at: tuple[Decision, _Seat, Mapping[str, float]] | None = None
         self._trees: dict[int, tuple[Any, TurnTree]] = {}
         self.hands: OpeningHands | None = None
+        self.hands_first: OpeningHands | None = None
+        """The same when I play first: no draw on my first turn."""
         self._hands_of: Counter[str] = Counter()
         """The deck `hands` was made for."""
         self._bottom: list[str] = []
@@ -369,7 +371,8 @@ class TurnTreeAgent(NetValueAgent):
         deck = _names_of(planner._deck)
         if deck == self._hands_of or sum(deck.values()) < 2 * HAND:
             return
-        self.hands, self._hands_of = None, deck
+        self.hands = self.hands_first = None
+        self._hands_of = deck
         rules = {str(c.get("name")): c for c in planner._deck}
         hidden = {"name": "Hidden card", "typeLine": ""}
         first = list(deck.elements())[:HAND]
@@ -391,9 +394,10 @@ class TurnTreeAgent(NetValueAgent):
                 mine = [c for c in planner._deck if c.get("name")]
                 tree = TurnTree(self._search(seat.net, seat.andor).e, Counter(), mine, [])
                 tree.combats = 0
-                hands = OpeningHands(tree, seat.marking, deck)
-                hands.prepare(MULLIGAN_SECONDS)
-                self.hands = hands
+                second, starter = (OpeningHands(tree, seat.marking, deck, first=starts) for starts in (False, True))
+                for weighed in (second, starter):
+                    weighed.prepare(MULLIGAN_SECONDS / 2)
+                self.hands, self.hands_first = second, starter
         except _NoNet:
             self.value_counters["mulligan.noNet"] += 1
         finally:
@@ -411,6 +415,8 @@ class TurnTreeAgent(NetValueAgent):
 
     def _opening(self, decision: Decision, hands: OpeningHands) -> DecisionResponse | None:
         """Keep, or take a mulligan; None to leave it to Playbook v2."""
+        if self.hands_first is not None and str(decision.game.raw.get("activePlayer")) in self._seat_names(decision):
+            hands = self.hands_first
         self._bottom = []
         cards = [str(c.name) for c in decision.game.me.hand]
         taken = decision.request_id.rsplit(":", 1)[-1]

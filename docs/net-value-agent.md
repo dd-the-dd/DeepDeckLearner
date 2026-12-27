@@ -129,6 +129,16 @@ not spend is lost (unless a permanent keeps it, as Omnath, Locus of Mana does: t
 played, a permanent in play for the whole time. One card played is worth 8 % of a win (`CARD`), a guess, not
 a fit. Colours are left out, an X is 0, and every card played counts the same.
 
+A card asks for more than mana, and the flow reads all of it: Force of Will takes a blue card of the hand with it,
+Daze needs an Island in play and puts it back in the hand, Archive Trap waits for a search, delve for a graveyard.
+The cards still to come are the library's own tokens.
+
+**The opening hand** is weighed on the same net (`net_mulligan.py`): once for the player who starts,
+who has no first draw, and once for the other. Its first turn is played out on several orders of
+the library, the turns after it are read from the tokens left, and a mulligan is taken when random hands of one card
+fewer are clearly worth more. No rule names a land: a hand without one is worth little because its cards wait for
+mana that the library gives late, and a deck that plays off its artifacts keeps such a hand.
+
 ## What I spend is not what they deal
 
 Life I pay and cards I draw move my own loss thresholds. With `investment` on (the default) they are
