@@ -247,7 +247,8 @@ class TurnTreeAgent(NetValueAgent):
     """Playbook v5 (the module's docstring)."""
 
     def __init__(self, fallback: Agent, *, seconds: float = 10.0, knows: str = "known", turns: int = TURNS) -> None:
-        super().__init__(fallback, max_ms=1000 * seconds, planner=_TreePlanner(fallback), ponder=False)
+        super().__init__(fallback, max_ms=1000 * seconds, planner=_TreePlanner(fallback), ponder=False,
+                         development=True)
         self.turn_ms = None  # (`DEEPDECK_NET_VALUE_TURN_MS` is for v3.2 and v4: this one has its own time)
         self.knows = knows
         self.turns = turns
@@ -591,7 +592,8 @@ class TurnTreeAgent(NetValueAgent):
         root = dict(marking)
 
         def play(key: str, deal: Any) -> tuple[float, int]:
-            return tree.suite(moves[key], root, deal, self.turns)
+            # (a pass is followed to the end of the turn: its cards are kept for a later one)
+            return tree.suite(moves[key], root, deal, self.turns, key == "pass")
 
         means = self._explore(tree, {k: moves[k].value for k in kept}, play, decision, marking, names)
         if means is None:

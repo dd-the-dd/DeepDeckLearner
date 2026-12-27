@@ -214,6 +214,8 @@ class NetBuilder(FlagsBuilder):
         self.suppressions_leave()
         self.left_this_turn()
         self.activation_gates()
+        self.mana_while()
+        self.stay_tapped()
         keepable = self.keepable_spells()
         self.held_targets()
         self.kept_spells(keepable)

@@ -107,10 +107,12 @@ three at most; the player whose turn it is attacks first), a line's odds stop at
 both are read against the life left at the **end** of the line: damage dealt brings the rest of the win
 closer instead of being discounted by it. The weight of one half stays a guess.
 
-**Cards in hand** (`development`, off by default, unmeasured). Each card a side can pay for in those
-turns is one more independent way to win, worth the mean impact of my deck's threats: a discard, a
-draw, a one-for-one trade and a land then have a value on both sides. Cards my lines need are left to
-the lines. The risk is saturation: with full hands on both sides everything else weighs less.
+**Cards, mana and development** (`development`; on for Playbook v5, off by default for v3.2). Read from the
+net's own tokens (`effect_graph/resources.py`), the same way for both sides, a deck with no winning line
+found included. The next turns are played as a flow: a turn has the mana its sources make, and what it does
+not spend is lost; a land or a mana artifact adds to every turn after; a card counts from the turn it is
+played, a permanent in play for the whole time. One card played is worth 8 % of a win (`CARD`), a guess, not
+a fit. Colours are left out, an X is 0, and every card played counts the same.
 
 ## What I spend is not what they deal
 
@@ -312,7 +314,7 @@ Constructor options of `NetValueAgent`; one left at None takes the environment's
 | `stale` | on | Playbook v2 decides while a net is being made |
 | `ponder` | on | a reading the clock cut stops there |
 | `early` | on | nothing is read before every line is listed, and a late net leaves no time to read |
-| `development` | off | a card no line needs is worth nothing |
+| `development` | off (v5: on) | a card no line needs is worth nothing |
 | `fast` | on | the tables of the relaxed heuristic are built (nothing here reads them), the position is read twice, and the compiled kernel waits for `DEEPDECK_NET_KERNEL` |
 
 **Time by the turn** (`turn_ms`, `DEEPDECK_NET_VALUE_TURN_MS`, in ms; off by default). The decisions of a turn
