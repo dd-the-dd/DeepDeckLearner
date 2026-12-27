@@ -11,11 +11,13 @@ from dataclasses import replace
 from itertools import combinations
 from typing import Any
 
+from .graph import other
 from .petri_build_attachments import AttachmentsBuilder
 from .petri_ir import (
     GRAVEYARD_CASTS,
     X_DECISION,
     _controller_of_self,
+    _event_cost,
     _exiles_itself,
     _gives_free_casts,
     _is_type,
@@ -216,7 +218,9 @@ class CastsBuilder(AttachmentsBuilder):
                     paying = [c for c, d in sorted(self.definitions[side].items())
                               if c not in self.pieces[side] and c not in self.faces[side]
                               and self._matches(d, alt["exileFromHand"])] if side == "me" and alt.get("exileFromHand") else [None]
-                    variants += [(f"@alt{alt_index}" + (f"{EXILING}{c}" if c else ""), [(window, const(1))],
+                    asked = _event_cost(alt.get("when"), other(side))
+                    when = [(self.net.place(asked[0], "counter", other(side), conserved=False), const(asked[1]))] if asked else []
+                    variants += [(f"@alt{alt_index}" + (f"{EXILING}{c}" if c else ""), [(window, const(1)), *when],
                                   [*extra, *([(f"hand:{side}:{c}", const(1))] if c else [])], cost or "{0}") for c in paying]
                 kicker = _kicker(definition)
                 for suffix, reads, extra, mana_cost in variants:

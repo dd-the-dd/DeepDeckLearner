@@ -62,6 +62,8 @@ CANDIDATES = 8
 TURNS = 4
 LEAST = 3
 """The playouts per move aimed at; with fewer, only the deals every move was played on count."""
+LAND_DROP = 0.005
+"""What a land played adds to a score when the moves are ranked: enough to break a tie, no more."""
 PRIOR = 2
 """The playouts the two-turn value counts for in a move's average."""
 FIRST_SHARE, FIRST_SECONDS = 0.3, 3.0
@@ -603,7 +605,10 @@ class TurnTreeAgent(NetValueAgent):
         moved = statistics.mean(means.values()) - statistics.mean(moves[k].value for k in kept)
         lines = [replace(li, value=means[k], weighed=True) if k in means else replace(li, value=li.value + moved)
                  for k, li in moves.items()]
-        return replace(choice, lines=lines, best=max(lines, key=Choice.rank))
+        # a land drop not used this turn is lost: between equal scores, the land is played
+        drops = {id(li) for li in lines if any(seat.net.transitions[x.transition].kind == "land" for x in li.steps)}
+        return replace(choice, lines=lines, best=max(
+            lines, key=lambda li: (li.value + (LAND_DROP if id(li) in drops else 0.0), Choice.rank(li))))
 
     def _explore(self, tree: TurnTree, prior: dict[str, float], play: Callable[[str, Any], tuple[float, int]],
                  decision: Decision, marking: Mapping[str, float], names: Mapping[str, str]) -> dict[str, float] | None:

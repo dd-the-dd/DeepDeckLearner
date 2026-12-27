@@ -33,6 +33,7 @@ from .petri_ir import (
     _own_counter,
     _permanent_types,
     _read_in_flicker,
+    _searches,
     _selection_mode,
     _shrink,
     _target_controllers,
@@ -350,6 +351,13 @@ class EffectsBuilder(StaticsBuilder):
                 continue
             if kind == "produces" and edge["from"] == ability:
                 _, owner, resource = str(edge["to"]).split(":", 2)
+                if resource == "hand" and isinstance(q, Mapping) and q.get("kind") == "revealUntil" and \
+                        q.get("count") == 1:
+                    if "track" not in q:  # (the lands among them are the same cards) one, then more: `hunts_go_on`
+                        hunt = self.net.place(f"hunt:{owner}:{name}", "rule", owner)
+                        self.hunts[hunt] = (owner, q.get("stop"))
+                        outputs += [(f"drawReq:{owner}", const(1)), (hunt, const(1))]
+                    continue
                 amount = self.quantity(q, owner) if q is not None else const(1)
                 if resource == "hand":
                     arc = (f"drawReq:{owner}", amount)
@@ -564,8 +572,12 @@ class EffectsBuilder(StaticsBuilder):
                 _, owner_to, target = str(edge["to"]).split(":", 2)
                 if source == "exile" and _read_in_flicker(ability_card, str(edge.get("provenance", {}).get("path", ""))):
                     continue  # the exiled target comes back: read on each of its variants (`expand_targets`)
+                at = str(edge.get("provenance", {}).get("path", ""))
+                if source == "hand" and target == "lands" and (q or {}).get("kind") == "all" and owner == owner_to:
+                    self._lands_enter(owner, inputs, outputs)
+                    continue
                 whole_hand = source == "hand" and target == "graveyard" and (q or {}).get("kind") == "all" and \
-                    ".costs[" in str(edge.get("provenance", {}).get("path", ""))
+                    (".costs[" in at or (_node_at(own_rules, at) or {}).get("kind") == "discardHand")
                 every = whole_hand or source == "graveyard" and target == "exile" and (q or {}).get("kind") == "all"
                 # (a whole graveyard exiled: `graveyards_exiled` takes every card of it)
                 amount = self.quantity(q, owner) if q is not None and not every else const(1)
@@ -600,6 +612,9 @@ class EffectsBuilder(StaticsBuilder):
                     picks.append((edge, source, target))
                 elif source == "graveyard" and target in {"creatures", "permanents"} and owner != owner_to:
                     picks.append((edge, source, target))  # another player's card, onto my battlefield
+                elif source == target == "library":
+                    if owner == side:  # a card found and put on top (which one the other player takes is theirs)
+                        picks.append((edge, source, target))
                 elif source == "graveyard" and target == "library" and owner == owner_to:
                     picks.append((edge, source, target))  # a card of the graveyard put into the library
                 elif source == "hand" and target == "graveyard" and edge.get("keyword") == "cycling":
@@ -623,10 +638,13 @@ class EffectsBuilder(StaticsBuilder):
                     if whole_hand:
                         # "discard your hand" as the cost of a permanent's ability (Lion's Eye
                         # Diamond): every card there, by name; an empty hand pays it too
-                        inputs.append((f"hand:{owner}", tokens(f"hand:{owner}")))
-                        outputs += [(place, tokens(f"hand:{owner}")) for place in (f"gy:{owner}", f"discarded:{owner}")]
+                        moved = [p for p, _ in inputs if p.startswith(f"hand:{owner}:")]  # (`_lands_enter`)
+                        rest = Lin(0.0, ((1.0, f"hand:{owner}", False), *((-1.0, p, False) for p in moved)))
+                        inputs.append((f"hand:{owner}", tokens(f"hand:{owner}")))  # (what the arcs before it left)
+                        outputs += [(place, rest) for place in (f"gy:{owner}", f"discarded:{owner}")]
                         for held in sorted(self.definitions[owner]):
-                            if held not in self.pieces[owner] and held not in self.faces[owner]:
+                            if held not in self.pieces[owner] and held not in self.faces[owner] and \
+                                    f"hand:{owner}:{held}" not in moved:
                                 inputs.append((f"hand:{owner}:{held}", tokens(f"hand:{owner}:{held}")))
                                 outputs.append((f"gy:{owner}:{held}", tokens(f"hand:{owner}:{held}")))
                         continue
@@ -648,6 +666,9 @@ class EffectsBuilder(StaticsBuilder):
             return inputs, outputs, picks
         picks += self.grants(side, name, index)
         outputs += self._library_seen(side, name, index)
+        if self.searches_matter and index < len(own_rules) and isinstance(own_rules[index], Mapping):
+            outputs += [(self.net.place(f"searched:{q}", "counter", q, conserved=False), const(1))
+                        for q in _searches(own_rules[index], side, other_side)]
         outputs += self._proliferate(side, name, index)
         outputs += self._installs(side, name, index)
         outputs += self._team_keywords(side, name, index)
@@ -728,6 +749,27 @@ class EffectsBuilder(StaticsBuilder):
             self.net.place(place, "rule", side if place.startswith("team:") else None, conserved=False)
             out.append((place, Least(const(1), Lin(0.0, cards))))
         return out
+
+    def _lands_enter(self, side: str, inputs: list[tuple[str, Expr]], outputs: list[tuple[str, Expr]]) -> None:
+        """Every land card of a hand enters at once (Manabond): each name as many times as the hand holds
+        it, with the "whenever a land enters" triggers in play, and those of a land that enters with them
+        (Field of the Dead sees each of them, itself included). Their own other enter triggers and the
+        cards of the hand the net cannot name are left out."""
+        lands = [n for n, d in sorted(self.definitions[side].items()) if _is_type(d, "Land")
+                 and n not in self.pieces[side] and n not in self.faces[side] and f"hand:{side}:{n}" in self.net.places]
+        for name in lands:
+            held = tokens(f"hand:{side}:{name}")
+            inputs += [(f"hand:{side}:{name}", held), (f"hand:{side}", held)]
+            for place, weight in self.enter_arcs(side, name, self.definitions[side][name]):
+                if (each := weight.constant()) is not None:
+                    outputs.append((place, tokens(f"hand:{side}:{name}", each)))
+                elif isinstance(weight, Lin):  # as many as the hand holds while its listener is there
+                    outputs.append((place, Least(held, Lin(weight.const * 1e6, tuple(
+                        (c * 1e6, p, h) for c, p, h in weight.terms)))))
+        every = Lin(0.0, tuple((1.0, f"hand:{side}:{n}", False) for n in lands))
+        for place, owner, card, _ in self.enter_listeners.get(side, []):
+            if owner == side and card in lands:
+                outputs.append((place, Least(every, tokens(f"hand:{side}:{card}", 1e6))))
 
     def _library_seen(self, side: str, name: str, index: int) -> list[tuple[str, Expr]]:
         """An ability that looks at the top cards of its controller's library and puts them back

@@ -23,6 +23,7 @@ from .petri_ir import (
     EVENT_AMOUNTS,
     RETURNED_AS,
     X_DECISION,
+    _event_cost,
     _is_type,
     _keywords,
     _kind_matches,
@@ -512,6 +513,14 @@ class BuilderCore:
         self._putting: dict[int, tuple[Mapping[str, Any], bool]] = {}
         """Whether each spell rule read so far puts counters or a shield, by its id (`_puts_on_creatures`)."""
         self._quiet = False
+        self.hunts: dict[str, tuple[str, Any]] = {}
+        """The digs under way (`hunt:side:card`): whose, and the filter of the card that stops them."""
+        from .cast_profile import cast_profile
+
+        self.searches_matter = any(_event_cost(alt.get("when"), "opponent") == ("searched:opponent", 1.0)
+                                   for cards in self.definitions.values() for d in cards.values()
+                                   for alt in cast_profile(d).get("alternativeCosts") or [])
+        """A card of either list costs nothing once a player has searched a library this turn."""
         """A cast read while a suppression stops its enter triggers (`cast`): none folded in."""
         """(place, player whose triggers it stops, source side, source card, filter of the entering
         object) of each "permanents entering don't cause abilities to trigger" static

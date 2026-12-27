@@ -55,6 +55,7 @@ class _Base:
         if d is not None and s.net.enabled(m,d): ordre[q]=L[i+1:]; return s.net.settle(s.net.fire(m,d))
         d=next((d for d in s.tirs if d.side==q and s.net.enabled(m,d)),None)
         if d is None: return None
+        if d.provenance.get("knownTop"): return s.net.settle(s.net.fire(m,d))   # celle du dessus, qu'il connait
         if c is not None: ordre[q]=L[i+1:]
         x=dict(s.net.fire(m,d)); s.c["pioches inconnues"]+=1
         if d.card:

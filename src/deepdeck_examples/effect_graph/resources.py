@@ -6,7 +6,8 @@ out of each step; the sources and what they make; each card's cost, the taxes in
 is written here about any card. `Resources.cards` plays the next turns of one side as a flow:
 
 - **mana perishes**: a turn has what its sources make and what already floats, and what it does not spend is
-  lost. Only a source that is used up (a Lotus Petal) keeps its mana for a later turn;
+  lost. Only a source that is used up (a Lotus Petal) keeps its mana for a later turn, unless a permanent
+  says that unspent mana stays (Omnath): the net says so (`keep:side:symbol`), and it then adds up;
 - **development pays**: a land played, or an artifact that makes mana, adds to every turn after;
 - **a card counts from the turn it is played**, a permanent in play for the whole time, one still in hand that
   nothing can pay for within the turns read for how close its mana comes.
@@ -77,6 +78,8 @@ class Resources:
                 way = (paid, t.generic[1] if t.generic is not None else None)
                 if way not in self.costs[q][card]:
                     self.costs[q][card].append(way)
+        self._keeps = {q: [p for p in net.places if p.startswith(f"keep:{q}:")] for q in net.players}
+        """The places that say a side's unspent mana is not lost."""
         self._means = {q: self._mean(q) for q in net.players}
         self._memo: dict[object, float] = {}
         self._read = sorted({p for costs in self.costs.values() for ways in costs.values() for _, g in ways
@@ -143,15 +146,16 @@ class Resources:
         total = marking.get(f"hand:{q}", 0.0)
         step = next((i for i, s in enumerate(STEPS) if marking.get(phase_place(q, s), 0.0) >= 1), None)
         mine = step is not None and step <= STEPS.index("main2")
-        pool = marking.get(f"mana:{q}", 0.0) if mine else 0.0
+        keeps = any(marking.get(p, 0.0) >= 1 for p in self._keeps[q])
+        pool = marking.get(f"mana:{q}", 0.0) if mine or keeps else 0.0
         drops = marking.get(f"landDrops:{q}", 0.0) if mine else 0.0
-        key = (q, mine, pool, drops, total, tuple(sorted(play.items())), tuple(sorted(ready.items())) if mine else (),
+        key = (q, mine, keeps, pool, drops, total, tuple(sorted(play.items())), tuple(sorted(ready.items())) if mine else (),
                tuple(sorted(hand.items())), marking.get(f"lands:{q}", 0.0), self._taxes(marking))
         found = self._memo.get(key)
         if found is None:
             if len(self._memo) >= 50_000:
                 self._memo.clear()
-            found = self._memo[key] = self._flow(marking, q, play, ready, hand, total, mine, pool, drops)
+            found = self._memo[key] = self._flow(marking, q, play, ready, hand, total, mine, pool, drops, keeps)
         return found
 
     def _taxes(self, marking: Mapping[str, float]) -> tuple[float, ...]:
@@ -159,7 +163,8 @@ class Resources:
         return tuple(marking.get(p, 0.0) for p in self._read)
 
     def _flow(self, marking: Mapping[str, float], q: str, play: Mapping[str, float], ready: Mapping[str, float],
-              hand: Mapping[str, float], total: float, mine: bool, pool: float, drops: float) -> float:
+              hand: Mapping[str, float], total: float, mine: bool, pool: float, drops: float,
+              keeps: bool = False) -> float:
         share, mean = self._means[q]
         # the board once untapped: a source's condition ("if you control ...") is read there
         board = {p: n for p, n in marking.items() if not p.startswith((f"tapped:{q}:", f"new:{q}:"))}
@@ -173,7 +178,7 @@ class Resources:
         lasting = sum(n * self._made(q, kind, board, True) for kind, n in play.items())
         stock = sum(n * self._made(q, kind, board, False) for kind, n in ready.items()
                     if not self._made(q, kind, board, True))
-        now = pool + sum(n * self._made(q, kind, board, True) for kind, n in ready.items())
+        now = pool + (sum(n * self._made(q, kind, board, True) for kind, n in ready.items()) if mine or not keeps else 0.0)
         if q not in self.net.players or not self.lands[q]:
             lasting = max(lasting, marking.get(f"lands:{q}", 0.0))  # (a side whose cards are not known)
             now = max(now, lasting) if mine else now
@@ -198,7 +203,7 @@ class Resources:
                 held.append([1.0 - share, mean, 0.0, 0.0])
                 maybe += share
             if turn > 0:
-                now = lasting  # (what floated is gone)
+                now = lasting + (now if keeps else 0.0)  # (what floated is gone, unless the net keeps it)
             if turn > 0 or drops >= 1:
                 made = lands.pop() if lands else 0.0
                 if not made and maybe > 0:

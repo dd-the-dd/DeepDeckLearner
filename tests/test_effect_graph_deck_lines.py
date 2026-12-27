@@ -243,3 +243,15 @@ def test_cards_and_the_mana_to_use_them_are_worth_something_with_development_on(
     assert theirs() > theirs(hand_opponent=0)  # a card discarded is gone
     assert theirs(hand_opponent=3) > theirs()
     assert theirs(hand_opponent=3, lands_opponent=3) > theirs(hand_opponent=3)  # so a land is worth something
+
+
+def test_a_combo_piece_alone_in_play_is_not_the_combo() -> None:
+    # Dark Depths without what copies it: counted as won, no other play could add anything
+    net, marking = setup({"Idol": (IDOL, 1)}, {"Ogre": (OGRE, 1)})
+    root = {p: c for p, c in net.settle(marking).items() if not p.startswith("lib:me:")}
+    needs = (need("Idol"), need("Bear"))
+    payoff, piece = (potential(net, DeckLine(("Idol",), needs, 1.0, family)) for family in ("fromHand", "copy"))
+    assert payoff.share(root, root, "me") == payoff.weight
+    assert piece.share(root, root, "me") == potential(net).share(root, root, "me") < 0.1
+    both = {**root, "bf:me:Bear": 1}
+    assert piece.share(both, both, "me") > 0.3

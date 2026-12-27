@@ -84,6 +84,9 @@ independent ways to win, never above 1. `coming` combines the same way (then cou
   (`DeckLines.of_deck`). A line is worth its impact × the mean, over this turn and the next three,
   of the probability that it is assembled by then.
 
+A combo's piece alone in play is not its payoff (Dark Depths without what copies it): it counts for what
+it adds to the line's odds. Counted as won, it would leave nothing for any other play to add.
+
 What a piece is worth is written nowhere: it is how much this drops without the piece. A creature
 that a line needs beside its key card is not traded for a creature of the same size, and three
 damage count for less when the deck wins sooner another way.
@@ -93,6 +96,17 @@ pieces, and the lands that pay for them, are among the next n cards" is a multiv
 hypergeometric sum, with no sampling. A tutor in play (an activated ability, a Saga chapter) makes
 the piece certain at the turn it finds it, while a copy is left. A tutor in hand or in the library
 is another way to get the piece, at its own cost.
+
+Two kinds of line win without developing anything, so only their odds speak for them
+(`effect_graph/line_combos.py`, read from the cards, never from their names):
+
+- **One event frees every copy.** A spell that costs nothing once an opponent has searched their library
+  (Archive Trap) is one line per number of copies cast that turn: a card that makes them search (Scheming
+  Symmetry, Field of Ruin), the copies in hand, one more put on top of the library and drawn at once. A
+  search the opponent makes on its own (a fetch land) is not in the odds; the net sees it when it happens.
+- **A hand of lands put into play at once** (Manabond) after a spell that digs for lands (Treasure Hunt).
+  Its impact is the mean over 400 shuffles of the list (always the same ones): the lands that enter, the
+  different names in play, what the deck's own lands do with them.
 
 The opponent's hidden cards are not in this term. What it may answer with is `Holdings`, the flat
 probability over its unseen cards: a model of how it plays would replace that object and nothing
@@ -110,7 +124,8 @@ closer instead of being discounted by it. The weight of one half stays a guess.
 **Cards, mana and development** (`development`; on for Playbook v5, off by default for v3.2). Read from the
 net's own tokens (`effect_graph/resources.py`), the same way for both sides, a deck with no winning line
 found included. The next turns are played as a flow: a turn has the mana its sources make, and what it does
-not spend is lost; a land or a mana artifact adds to every turn after; a card counts from the turn it is
+not spend is lost (unless a permanent keeps it, as Omnath, Locus of Mana does: the net says so with
+`keep:side:symbol`, and the mana then adds up); a land or a mana artifact adds to every turn after; a card counts from the turn it is
 played, a permanent in play for the whole time. One card played is worth 8 % of a win (`CARD`), a guess, not
 a fit. Colours are left out, an X is 0, and every card played counts the same.
 

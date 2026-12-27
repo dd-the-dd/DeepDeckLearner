@@ -183,6 +183,8 @@ def marking_from_decision(net: PetriNet, decision: Mapping[str, Any], *,
         if f"gainedAtTurn:{side}" in net.places:  # life gained so far this turn (below the counter's 0)
             marking[f"gainedAtTurn:{side}"] = -sum(_number((e.get("detail") or {}).get("amount", 0))
                                                    for e in own_events if e.get("kind") == "lifeGained")
+        if f"searched:{side}" in net.places:
+            marking[f"searched:{side}"] = float(sum(e.get("kind") == "librarySearched" for e in own_events))
         if f"creaturesLeft:{side}" in net.places:
             marking[f"creaturesLeft:{side}"] = float(sum(
                 e.get("kind") == "permanentLeftBattlefield" and bool((e.get("detail") or {}).get("wasCreature"))

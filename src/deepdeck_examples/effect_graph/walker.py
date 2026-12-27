@@ -1310,6 +1310,15 @@ class CardWalker:
             return {**zones[0], "count": one, "eventCard": True}
         return {"zones": zones, "where": None, "count": one, "eventCard": True}
 
+    def searched_to_top(self, origin: str, to: Mapping[str, Any], source: Mapping[str, Any]) -> bool:
+        """A card its controller finds in their library and puts on top of it (Personal Tutor, Scheming
+        Symmetry): the one move within a zone that changes something, the next draw."""
+        index = str(self.ability).rsplit(":", 1)[-1]
+        rules = self.definition.get("rules") or []
+        return origin == self.b.resource(self.side, "library") and to.get("position") == "top" and \
+            bool(source.get("chosen")) and index.isdigit() and int(index) < len(rules) and \
+            "recordLibrarySearch" in json.dumps(rules[int(index)])
+
     def each_player_picks(self, effect: Mapping[str, Any], path: str, optional: bool) -> None:
         """"Each player returns a creature card from their graveyard": a `chooseCards` and a
         `moveCards` that the player bound by `forEachPlayer` performs (`performer`), whose
@@ -1399,7 +1408,7 @@ class CardWalker:
         quantity = source.get("count") or {"kind": "all", "of": origins[0].split(":")[-1]}
         for origin in origins:
             for target in targets:
-                if origin == target:
+                if origin == target and not self.searched_to_top(origin, to, source):
                     continue
                 self.emit(
                     "moves", origin, target, path, via=self.ability, quantity=quantity,
