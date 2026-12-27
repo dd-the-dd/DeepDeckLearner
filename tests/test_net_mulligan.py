@@ -67,6 +67,8 @@ def test_a_mulligan_needs_a_clear_difference() -> None:
     mulligan = Worth(0.5, 0.02, 40)
     assert not clearly_worse(Worth(0.4, 0.06, 6), mulligan)
     assert clearly_worse(Worth(0.2, 0.06, 6), mulligan)
+    assert not clearly_worse(Worth(0.42, 0.01, 24), Worth(0.5, 0.01, 40, spread=0.2))  # (no more than those hands differ)
+    assert clearly_worse(Worth(0.35, 0.01, 24), Worth(0.5, 0.01, 40, spread=0.2))
 
 
 class Baseline(Agent):

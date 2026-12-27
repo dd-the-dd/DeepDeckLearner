@@ -81,3 +81,54 @@ def test_the_two_sides_are_read_the_same_way() -> None:
     mine = _at(bf__me__Wastes=2, hand__me=2)
     theirs = {**{p: n for p, n in _at().items()}, "bf:opponent:Wastes": 2.0, "hand:opponent": 2.0}
     assert Resources(NET).cards(mine, "me") > 0 and Resources(NET).cards(theirs, "opponent") > 0
+
+
+def _instead(*costs: Any, **more: Any) -> dict[str, Any]:
+    return {"kind": "keywordAbility", "source": {"kind": "self"}, "ability": {"kind": "alternativeCost", "costs": list(costs), **more}}
+
+
+ISLAND = _card("Island", "Basic Land — Island", "", _makes("{U}"))
+THINKER = _card("Thinker", "Artifact Creature — Wizard", "{2}{U}")
+PITCHER = _card("Pitcher", "Artifact", "{3}{U}{U}", _instead(
+    {"kind": "exileCard", "where": {"kind": "colorContains", "value": "Blue"}, "zone": {"kind": "hand", "player": ME}}))
+LENDER = _card("Lender", "Artifact", "{4}{U}", _instead(
+    {"kind": "returnPermanentToOwnersHand", "where": {"kind": "subtypeContains", "value": "Island"}}))
+FREE = build_petri_net([ISLAND, WASTES, THINKER, PITCHER, LENDER], [WASTES, WALKER])
+
+
+def _cost(card: str, *hand: str, **places: float) -> tuple[float, int]:
+    marking = {p.replace("__", ":"): n for p, n in places.items()}
+    held = {c: float((card, *hand).count(c)) for c in (card, *hand)}
+    return Resources(FREE).cost("me", card, marking, held)
+
+
+def test_a_card_exiled_from_the_hand_is_part_of_the_price() -> None:
+    assert _cost("Pitcher") == _cost("Pitcher", "Walker") == (5.0, 0)  # (nothing blue beside it)
+    assert _cost("Pitcher", "Thinker") == _cost("Pitcher", "Pitcher") == (0.0, 1)
+
+
+def test_the_exiled_card_is_not_played_too() -> None:
+    def worth(*hand: str) -> float:
+        start = {p: n for p, n in initial_marking(FREE, active="me", step="end", life=20).items() if not p.startswith("hand:")}
+        held = {f"hand:me:{c}": float(hand.count(c)) for c in hand}
+        return Resources(FREE).cards({**start, **held, "hand:me": float(len(hand)), "bf:me:Island": 4.0}, "me")
+
+    assert worth("Pitcher", "Thinker") < worth("Pitcher") + worth("Thinker") - 0.3
+
+
+def test_a_land_returned_must_be_there_and_goes_back_to_the_hand() -> None:
+    assert _cost("Lender") == _cost("Lender", bf__me__Wastes=1) == (5.0, 0)
+    assert _cost("Lender", bf__me__Island=1) == (0.0, 0)
+    way = "cast:me:Lender@alt0~returning:Island"
+    start = {p: n for p, n in initial_marking(FREE, active="me", step="main1", life=20).items() if not p.startswith("hand:")}
+    held = {**start, "hand:me": 1.0, "hand:me:Lender": 1.0}
+    assert not FREE.enabled({**held, "bf:me:Wastes": 1.0, "lands:me": 1.0, "perms:me": 1.0}, FREE.transitions[way])
+    after = FREE.fire({**held, "bf:me:Island": 1.0, "lands:me": 1.0, "perms:me": 1.0}, way)
+    assert (after.get("bf:me:Island", 0), after.get("lands:me", 0), after["hand:me:Island"], after["hand:me"]) == (0, 0, 1, 1)
+
+
+def test_the_cards_to_come_are_the_librarys_own() -> None:
+    def worth(**library: float) -> float:
+        return _worth(_at(hand__me=2, hand__me__Walker=2, **{f"lib__me__{c}": n for c, n in library.items()}))
+
+    assert worth(Wastes=20, Walker=20) > worth(Wastes=2, Walker=38)

@@ -9,12 +9,15 @@ is written here about any card. `Resources.cards` plays the next turns of one si
   lost. Only a source that is used up (a Lotus Petal) keeps its mana for a later turn, unless a permanent
   says that unspent mana stays (Omnath): the net says so (`keep:side:symbol`), and it then adds up;
 - **development pays**: a land played, or an artifact that makes mana, adds to every turn after;
+- **a free spell is not free**: a way to cast a card asks for all its tokens, not its mana alone: another card
+  exiled from the hand (Force of Will: that card is gone too), a land returned (Daze), something that has
+  happened (Archive Trap), cards in the graveyard (delve). Without them, only the ways left are counted;
 - **a card counts from the turn it is played**, a permanent in play for the whole time, one still in hand that
   nothing can pay for within the turns read for how close its mana comes.
 
 The result is a number of cards; `Potential` turns it into a share of the win (`CARD`). Both sides are read
-the same way. Approximations: a cost is a number (no colours), an X is 0, the cards still to come are the
-deck's average, and a card played is worth the same whichever it is: what it does beyond that is the rest of
+the same way. The cards still to come are the average of the library's own tokens where the net knows them, else
+of the deck's names. Approximations: a cost is a number (no colours), an X is 0, and a card played is worth the same whichever it is: what it does beyond that is the rest of
 the value's work (damage, creatures, the deck's lines).
 """
 
@@ -24,7 +27,7 @@ from collections import defaultdict
 from collections.abc import Mapping
 from dataclasses import dataclass
 
-from .petri import STEPS, Expr, PetriNet, Transition, phase_place
+from .petri import STEPS, Expr, Guard, PetriNet, Transition, phase_place
 from .petri_zones import IN_PLAY_ZONES
 
 TURNS = 4
@@ -50,13 +53,35 @@ class Source:
     """It is there again next turn; off: used up, or it does not untap."""
 
 
+@dataclass
+class Way:
+    """A way to cast a card from the hand: its mana, and everything else its move asks for."""
+
+    mana: float
+    generic: Expr | None
+    others: int
+    """The other cards of the hand it takes."""
+    asks: tuple[tuple[str, float], ...]
+    """What must be there: places it reads, or takes from the battlefield."""
+    guards: tuple[Guard, ...]
+    pitched: set[str]
+    """The cards it may take (none: any)."""
+
+    @property
+    def plain(self) -> bool:
+        return not (self.others or self.asks or self.guards)
+
+    def price(self, marking: Mapping[str, float]) -> float:
+        return self.mana + (self.generic.value(marking) if self.generic is not None else 0.0)
+
+
 class Resources:
     """The mana, cards and development of both sides of one net."""
 
     def __init__(self, net: PetriNet) -> None:
         self.net = net
         self.sources: dict[str, dict[str, list[Source]]] = {q: defaultdict(list) for q in net.players}
-        self.costs: dict[str, dict[str, list[tuple[float, Expr | None]]]] = {q: defaultdict(list) for q in net.players}
+        self.costs: dict[str, dict[str, list[Way]]] = {q: defaultdict(list) for q in net.players}
         self.lands: dict[str, set[str]] = {q: set() for q in net.players}
         untapped = {a for t in net.transitions.values() if t.kind == "pass" for a, b in t.transfers
                     if a.startswith("tapped:") and b.startswith("bf:")}
@@ -74,17 +99,34 @@ class Resources:
                 if t.kind == "land":
                     self.lands[q].add(card)
                     continue
-                paid = sum(w.constant() or 0.0 for p, w in t.inputs if p == f"mana:{q}")
-                way = (paid, t.generic[1] if t.generic is not None else None)
-                if way not in self.costs[q][card]:
-                    self.costs[q][card].append(way)
+                self._way(q, card, t)
         self._keeps = {q: [p for p in net.places if p.startswith(f"keep:{q}:")] for q in net.players}
         """The places that say a side's unspent mana is not lost."""
         self._means = {q: self._mean(q) for q in net.players}
         self._memo: dict[object, float] = {}
-        self._read = sorted({p for costs in self.costs.values() for ways in costs.values() for _, g in ways
-                             if g is not None for _, p, _ in getattr(g, "terms", ())})
-        """The places a cost reads (taxes, reductions)."""
+        self._read = sorted({p for costs in self.costs.values() for ways in costs.values() for way in ways
+                             for p in (*(p for g in (way.generic, *(g.rhs for g in way.guards)) if g is not None
+                                         for _, p, _ in getattr(g, "terms", ())),
+                                       *(p for p, _ in way.asks), *(g.place for g in way.guards))})
+        """The places a cost reads: taxes, reductions, what a way to cast a card asks for."""
+
+    def _way(self, q: str, card: str, t: Transition) -> None:
+        """One more way to cast `card`; those that differ only by the card they take are one."""
+        held = f"hand:{q}:"
+        taken = [p[len(held):] for p, w in t.inputs if p.startswith(held) for _ in range(int(w.constant() or 0))]
+        taken.remove(card)
+        others = max(len(taken), int(sum(w.constant() or 0.0 for p, w in t.inputs if p == f"hand:{q}")) - 1)
+        lands = [(p, w.constant() or 1.0) for p, w in t.inputs if t.provenance.get("returns") and p.startswith((f"bf:{q}:", f"tapped:{q}:"))]
+        asks = [(p, w.constant() or 1.0) for p, w in t.reads if not p.startswith(("phase:", "window:"))]
+        way = Way(sum(w.constant() or 0.0 for p, w in t.inputs if p == f"mana:{q}"),
+                  t.generic[1] if t.generic is not None else None, others, tuple(sorted({*asks, *lands})),
+                  tuple(g for g in t.guards if g.family != "order" and not g.place.startswith("lifeLost:")), set(taken))
+        for known in self.costs[q][card]:
+            if (known.mana, known.generic, known.others, known.asks, known.guards) == \
+                    (way.mana, way.generic, way.others, way.asks, way.guards):
+                known.pitched |= way.pitched
+                return
+        self.costs[q][card].append(way)
 
     def _source(self, q: str, t: Transition, untapped: set[str]) -> None:
         made = sum(w.constant() or 0.0 for p, w in t.outputs if p == f"mana:{q}") \
@@ -102,19 +144,24 @@ class Resources:
 
     def _mean(self, q: str) -> tuple[float, float]:
         """(the share of lands, the mean cost of the rest) among the cards of a side, each name once."""
-        spells = [min(paid + (g.value({}) if g is not None else 0.0) for paid, g in ways)
-                  for card, ways in self.costs[q].items() if card not in self.lands[q]]
+        spells = [self._printed(q, card) for card in self.costs[q] if card not in self.lands[q]]
         lands = len(self.lands[q])
         if not spells:
             return LAND_SHARE, SPELL_COST
         return LAND_SHARE if not lands else min(0.6, max(0.2, lands / (lands + len(spells)))), sum(spells) / len(spells)
 
-    def cost(self, q: str, card: str, marking: Mapping[str, float]) -> float:
-        """The mana a card asks for at a position, its taxes and reductions included."""
-        ways = self.costs[q].get(card)
-        if not ways:
-            return self._means[q][1]
-        return min(paid + (g.value(marking) if g is not None else 0.0) for paid, g in ways)
+    def cost(self, q: str, card: str, marking: Mapping[str, float], hand: Mapping[str, float]) -> tuple[float, int]:
+        """(the mana a card asks for at a position, its taxes and reductions included; the other cards of the hand it
+        takes), for the cheapest way that has all it needs."""
+        open_ = []
+        for way in self.costs[q].get(card, ()):
+            if any(marking.get(p, 0.0) < n for p, n in way.asks) or not all(g.holds(marking) for g in way.guards):
+                continue
+            if way.others and way.pitched and \
+                    sum(hand.get(c, 0.0) - (c == card) for c in way.pitched) < way.others:
+                continue
+            open_.append((way.price(marking), way.others))
+        return min(open_) if open_ else (self._printed(q, card) if self.costs[q].get(card) else self._means[q][1], 0)
 
     def _made(self, q: str, kind: str, marking: Mapping[str, float], lasting: bool) -> float:
         """The most mana one permanent of `kind` makes at once, its conditions read at `marking`."""
@@ -128,10 +175,16 @@ class Resources:
         play: dict[str, float] = defaultdict(float)
         ready: dict[str, float] = defaultdict(float)
         hand: dict[str, float] = {}
+        library: dict[str, float] = {}
         for place, n in marking.items():
             if n <= 0 or (cut := place.find(":")) < 0:
                 continue
             zone = place[:cut]
+            if zone == "lib":
+                side, _, name = place[cut + 1:].partition(":")
+                if side == q and name:
+                    library[name] = n
+                continue
             if zone != "hand" and zone not in IN_PLAY_ZONES:
                 continue
             side, _, name = place[cut + 1:].partition(":")
@@ -149,14 +202,47 @@ class Resources:
         keeps = any(marking.get(p, 0.0) >= 1 for p in self._keeps[q])
         pool = marking.get(f"mana:{q}", 0.0) if mine or keeps else 0.0
         drops = marking.get(f"landDrops:{q}", 0.0) if mine else 0.0
-        key = (q, mine, keeps, pool, drops, total, tuple(sorted(play.items())), tuple(sorted(ready.items())) if mine else (),
+        to_come = self._to_come(q, library)
+        key = (q, mine, keeps, pool, drops, total, to_come, tuple(sorted(play.items())), tuple(sorted(ready.items())) if mine else (),
                tuple(sorted(hand.items())), marking.get(f"lands:{q}", 0.0), self._taxes(marking))
         found = self._memo.get(key)
         if found is None:
             if len(self._memo) >= 50_000:
                 self._memo.clear()
-            found = self._memo[key] = self._flow(marking, q, play, ready, hand, total, mine, pool, drops, keeps)
+            found = self._memo[key] = self._flow(marking, q, play, ready, hand, total, mine, pool, drops, keeps,
+                                                 to_come)
         return found
+
+    def _to_come(self, q: str, library: Mapping[str, float]) -> tuple[float, float]:
+        """(the share of lands, the mean cost of the rest) among the cards `q` will draw."""
+        if not library:
+            return self._means[q]
+        lands = spells = paid = 0.0
+        for card, n in library.items():
+            if card in self.lands[q]:
+                lands += n
+                continue
+            spells += n
+            paid += n * (self._printed(q, card) if card in self.costs[q] else self._means[q][1])
+        return lands / (lands + spells), paid / spells if spells else self._means[q][1]
+
+    def _printed(self, q: str, card: str) -> float:
+        """The least mana a card costs with nothing else to pay, taxes and reductions left out."""
+        ways = self.costs[q][card]
+        return min(way.price({}) for way in [w for w in ways if w.plain] or ways)
+
+    @staticmethod
+    def _taken(held: list[list[float]], spell: list[float]) -> bool:
+        """Takes the cards `spell` exiles, the ones that cost the most first; False when there are not enough."""
+        rest = sorted((c for c in held if c is not spell and c[0] > 0), key=lambda c: -c[1])
+        if sum(c[0] for c in rest) < spell[4]:
+            return False
+        left = spell[4]
+        for card in rest:
+            gone = min(left, card[0])
+            card[0] -= gone
+            left -= gone
+        return True
 
     def _taxes(self, marking: Mapping[str, float]) -> tuple[float, ...]:
         """What the costs read of the position."""
@@ -164,8 +250,8 @@ class Resources:
 
     def _flow(self, marking: Mapping[str, float], q: str, play: Mapping[str, float], ready: Mapping[str, float],
               hand: Mapping[str, float], total: float, mine: bool, pool: float, drops: float,
-              keeps: bool = False) -> float:
-        share, mean = self._means[q]
+              keeps: bool, to_come: tuple[float, float]) -> float:
+        share, mean = to_come
         # the board once untapped: a source's condition ("if you control ...") is read there
         board = {p: n for p, n in marking.items() if not p.startswith((f"tapped:{q}:", f"new:{q}:"))}
         permanents = 0.0
@@ -183,24 +269,27 @@ class Resources:
             lasting = max(lasting, marking.get(f"lands:{q}", 0.0))  # (a side whose cards are not known)
             now = max(now, lasting) if mine else now
         lands: list[float] = []
-        held: list[list[float]] = []  # [how many, cost, mana it makes each turn, mana it makes once]
+        held: list[list[float]] = []  # [how many, cost, mana it makes each turn, mana it makes once, cards it takes]
+        # (a land in hand is played before it is returned to pay for a spell)
+        landed = {**board, **{f"bf:{q}:{c}": board.get(f"bf:{q}:{c}", 0.0) + n for c, n in hand.items() if c in self.lands[q]}}
         for card, n in sorted(hand.items()):
             if card in self.lands[q]:
                 with_it = {**board, f"bf:{q}:{card}": board.get(f"bf:{q}:{card}", 0.0) + 1}
                 lands += [self._made(q, card, with_it, True)] * int(n)
             elif card in self.costs[q]:
                 each, once = self._made(q, card, board, True), self._made(q, card, board, False)
-                held += [[1.0, self.cost(q, card, marking), each, once] for _ in range(int(n))]
+                mana, taken = self.cost(q, card, landed, hand)
+                held += [[1.0, mana, each, once, float(taken)] for _ in range(int(n))]
         lands.sort()
         hidden = max(0.0, total - sum(hand.values()))
         maybe = hidden * share
         if hidden:
-            held.append([hidden * (1.0 - share), mean, 0.0, 0.0])
+            held.append([hidden * (1.0 - share), mean, 0.0, 0.0, 0.0])
         worth = permanents
         for turn in range(0 if mine else 1, TURNS):
             left = max(0.0, TURNS - turn - 0.5) / TURNS  # (still in hand: never as good as played)
             if turn > 0:  # the turn's own draw
-                held.append([1.0 - share, mean, 0.0, 0.0])
+                held.append([1.0 - share, mean, 0.0, 0.0, 0.0])
                 maybe += share
             if turn > 0:
                 now = lasting + (now if keeps else 0.0)  # (what floated is gone, unless the net keeps it)
@@ -211,9 +300,11 @@ class Resources:
                 lasting += made
                 now += made
             # what makes mana first, then the most cards it can pay
-            for spell in sorted(held, key=lambda c: (not (c[2] or c[3]), c[1])):
-                copies, cost, each, once = spell
+            for spell in sorted(held, key=lambda c: (not (c[2] or c[3]), c[4], c[1])):
+                copies, cost, each, once, others = spell
                 if copies <= 0 or cost > now + stock:
+                    continue
+                if others and not self._taken(held, spell):
                     continue
                 cast = copies if cost <= 0 else min(copies, (now + stock) / cost)
                 spent = cast * cost
@@ -223,7 +314,7 @@ class Resources:
                 stock += cast * once
                 spell[0] -= cast
                 worth += cast * left
-            for copies, cost, _, _ in held:
+            for copies, cost, _, _, _ in held:
                 if copies > 0 and cost > 0:
                     worth += copies * CLOSE / TURNS * min(1.0, (lasting + stock) / cost)
             worth += SOURCE / TURNS * lasting

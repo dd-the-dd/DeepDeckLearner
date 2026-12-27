@@ -209,9 +209,11 @@ class TurnTree(_Base):
     def coupe(s,t: Any) -> tuple[Any, Any]:
         if t.id not in s.coupes:
             q=t.side; mien=lambda p:p.split(":")[1:2]==[q] and p.split(":")[0] in("hand","mana","gy","window","storm","once","fired","adventure","exile","landDrops")
-            ci=[(p,w) for p,w in t.inputs if mien(p)]; ei=[(p,w) for p,w in t.inputs if not mien(p)]
+            rend=t.provenance.get("returns") or (); terre={f"lands:{q}",f"perms:{q}",*(f"{z}:{q}:{c}" for z in("bf","tapped") for c in rend)} if rend else set()
+            ci=[(p,w) for p,w in t.inputs if mien(p) or p in terre]; ei=[(p,w) for p,w in t.inputs if not mien(p) and p not in terre]
             vie=[(p,w) for p,w in t.outputs if p in(f"lifeLost:{q}",f"lostAtTurn:{q}") and "@alt" in t.id]; storm=[(p,w) for p,w in t.outputs if p.startswith("storm:")]
-            tete=[x for x in t.outputs if x in vie or x in storm]; reste=[x for x in t.outputs if x not in tete]
+            main=[(p,w) for p,w in t.outputs if rend and p in(f"hand:{q}",*(f"hand:{q}:{c}" for c in rend))]
+            tete=[x for x in t.outputs if x in vie or x in storm or x in main]; reste=[x for x in t.outputs if x not in tete]
             s.coupes[t.id]=(replace(t,id=t.id+"~cout",inputs=ci,outputs=tete,resets=[],transfers=[],urgent=False),replace(t,id=t.id+"~effet",inputs=ei,outputs=reste,reads=[],guards=[],generic=None,max_fires=None))
         return s.coupes[t.id]
     def paye(s,m,mv):

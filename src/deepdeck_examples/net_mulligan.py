@@ -1,10 +1,14 @@
 """Opening hands weighed on the net, for Playbook v5: keep, take a mulligan, and what to put on the bottom.
 
-A hand is worth what the net makes of it: its first turns are played out on several orders of the library
-(`turn_tree`), against an opponent of whom nothing is known, and the positions reached are averaged. A mulligan
+A hand is worth what the net makes of it: its first turn is played out on several orders of the library
+(`turn_tree`), against an opponent of whom nothing is known, and the positions reached are averaged. The net reads
+the turns after it from the tokens left: the lands and the mana they make, what each card asks for (`resources`), the
+deck's lines and their odds. Playing more turns out said less: against an opponent that does nothing, a hand that
+starts late ends in the same place (on 509 hands of real games, the value after one turn told the winner's hand
+from the loser's 59 % of the time, after three turns 48 %). A mulligan
 to n cards is worth the mean of random hands of seven whose best-looking n cards are kept (`prepare`, before the game).
-A mulligan is taken only when the hand is worth clearly less (`clearly_worse`): in this evaluation one card fewer costs
-about 0.02, less than the spread of a few playouts, and comparing the bare means threw half of the hands away.
+A mulligan is taken only when the hand is worth clearly less (`clearly_worse`), against the spread of the hands a
+mulligan gives: comparing the bare means threw half of the hands away.
 Nothing here knows what a land or a combo is.
 
 Exact: the cards left and their copies. Estimated: everything else, by sampling. Every hand is read as if I played
@@ -25,31 +29,34 @@ from typing import Any
 HAND = 7
 SMALLEST = 5
 """A hand of this size is kept whatever it is worth: smaller ones win too rarely to tell them apart."""
-TURNS = 6
-"""Turns played out, the two players' together: three of mine."""
+TURNS = 1
+"""Turns played out, the two players' together."""
 PLAYOUTS, LEAST = 24, 4
 DOUBT = 2.0
-"""The standard errors by which a hand must be worse than the mulligan to be given up."""
+"""The standard errors by which a hand must be worse than the mulligan to be given up,"""
+CLEAR = 0.5
+"""and the part of the spread of the mulligan's hands."""
 SHORTLIST = 3
 """The ways to choose the bottom that are played out; the others are only read as they stand."""
 
 
 @dataclass(frozen=True)
 class Worth:
-    """An average, and its standard error."""
+    """An average, its standard error, and how far the values are from one another."""
 
     mean: float
     error: float
     playouts: int
+    spread: float = 0.0
 
     @classmethod
     def of(cls, values: Sequence[float]) -> Worth:
         spread = statistics.stdev(values) if len(values) > 1 else 1.0
-        return cls(statistics.mean(values), spread / math.sqrt(len(values)), len(values))
+        return cls(statistics.mean(values), spread / math.sqrt(len(values)), len(values), spread)
 
 
 def clearly_worse(hand: Worth, mulligan: Worth) -> bool:
-    return hand.mean + DOUBT * math.hypot(hand.error, mulligan.error) < mulligan.mean
+    return hand.mean + DOUBT * math.hypot(hand.error, mulligan.error) + CLEAR * mulligan.spread < mulligan.mean
 
 
 class OpeningHands:

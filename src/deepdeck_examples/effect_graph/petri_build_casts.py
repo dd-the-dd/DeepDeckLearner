@@ -41,6 +41,7 @@ from .petri_turn import life_payable
 from .petri_zones import IDLE_ZONES, instant_window, sorcery_window
 
 EXILING = "~exiling:"
+RETURNING = "~returning:"
 """In a cast's name: the card of my hand its alternative cost exiles."""
 
 MAX_CHOSEN = 10
@@ -220,8 +221,11 @@ class CastsBuilder(AttachmentsBuilder):
                               and self._matches(d, alt["exileFromHand"])] if side == "me" and alt.get("exileFromHand") else [None]
                     asked = _event_cost(alt.get("when"), other(side))
                     when = [(self.net.place(asked[0], "counter", other(side), conserved=False), const(asked[1]))] if asked else []
-                    variants += [(f"@alt{alt_index}" + (f"{EXILING}{c}" if c else ""), [(window, const(1)), *when],
-                                  [*extra, *([(f"hand:{side}:{c}", const(1))] if c else [])], cost or "{0}") for c in paying]
+                    ways: list[Any] = [(f"@alt{alt_index}" + (f"{EXILING}{c}" if c else ""), [(window, const(1)), *when],
+                             [*extra, *([(f"hand:{side}:{c}", const(1))] if c else [])], cost or "{0}") for c in paying]
+                    if alt.get("returnLand"):
+                        ways = self._returning(side, alt["returnLand"], ways)
+                    variants += ways
                 kicker = _kicker(definition)
                 for suffix, reads, extra, mana_cost in variants:
                     self.cast(side, name, definition, suffix, reads, extra, mana_cost)
@@ -239,6 +243,17 @@ class CastsBuilder(AttachmentsBuilder):
             for face, card in sorted(self.faces[side].items()):
                 if face not in self.adventures[side]:
                     self.face_play(side, face, card)
+
+    def _returning(self, side: str, where: Any, ways: list[Any]) -> list[Any]:
+        """The casts that return a permanent of `side`'s to its hand (Daze: an Island): one per land the filter
+        accepts, untapped or tapped, which leaves play for the hand (`cast` puts it there). As they were for an
+        opponent of whom no such land is known."""
+        lands = [c for c, d in sorted(self.definitions[side].items()) if _is_type(d, "Land") and self._matches(d, where)]
+        if not lands and side != "me":
+            return ways
+        return [(f"{suffix}{RETURNING}{land}" + ("" if zone == "bf" else f"@{zone}"), reads,
+                 [*extra, (f"{zone}:{side}:{land}", const(1)), (f"lands:{side}", const(1)), (f"perms:{side}", const(1))], cost)
+                for suffix, reads, extra, cost in ways for land in lands for zone in ("bf", "tapped")]
 
     def _free_casts(self, side: str, definition: Mapping[str, Any], window: str) -> list[
             tuple[str, list[tuple[str, Expr]], list[tuple[str, Expr]], Any]]:
@@ -472,6 +487,8 @@ class CastsBuilder(AttachmentsBuilder):
         mana_arcs, generic = self.mana_cost_arcs(side, mana_cost, reducers, convoke=convoke)
         life = [a for a in extra if a[0] == "life"]
         extra = [a for a in extra if a[0] != "life"]
+        returned = [p.split(":", 2)[2] for p, _ in extra if RETURNING in suffix and p.startswith((f"bf:{side}:", f"tapped:{side}:"))]
+        paid_out = [*paid_out, *((p, const(1)) for land in returned for p in (f"hand:{side}:{land}", f"hand:{side}"))]
         # the player each chosen mode is aimed at, when it chooses one (`_mode_player`)
         players = {m: p for m in sorted(self._only_mode[1]) if (p := _mode_player(rules, m)) is not None} \
             if self._only_mode else {}
@@ -489,6 +506,7 @@ class CastsBuilder(AttachmentsBuilder):
                         **({"kicked": True} if self._kicked else {}),
                         **({"free": suffix.split("@free:", 1)[1].split("#")[0]} if "@free:" in suffix else {}),
                         **({"pitches": suffix.split(EXILING, 1)[1]} if EXILING in suffix else {}),
+                        **({"returns": returned} if returned else {}),
                         **({"convoke": True} if convoke else {}),
                         **({"fused": definition["fusedFrom"]} if definition.get("fusedFrom") else {})},
             resets=self.convoke_resets(side) if convoke else [],
