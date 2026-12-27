@@ -28,7 +28,7 @@ from .petri_ir import (
 from .petri_kinds import UNKNOWN_KINDS, counted_kind
 from .petri_net import ORDER, Expr, Guard, Lin, Transition, const
 from .petri_turn import life_payable
-from .petri_zones import COLORS, IDLE_ZONES, SACRIFICE_ZONES
+from .petri_zones import COLORS, IDLE_ZONES, SACRIFICE_ZONES, phase_place
 
 
 def _chosen_color_amount(rule: Mapping[str, Any]) -> Any:
@@ -278,6 +278,55 @@ class ManaBuilder(EffectsBuilder):
                 for source in self.untapped_source(anywhere, side, name):
                     for paid in self.tap_chosen_variants(source, side, name, rule):
                         self.net.add(paid)
+
+    def mana_while(self) -> None:
+        """"{T}: Add {C}. If you control an Urza's Mine and an Urza's Tower, add {C}{C}{C} instead": the ability
+        as built makes the smaller amount; one more move makes the other while its condition holds. Each part of
+        the condition is a count of permanents (`_count_gate`); with one the net does not read, the smaller
+        amount stays the only one. Run once every kind is registered."""
+        for t in list(self.net.transitions.values()):
+            if t.kind != "mana" or t.side is None or not isinstance(index := t.provenance.get("ability"), int):
+                continue
+            card = str(t.provenance.get("card"))
+            rules = (self.definitions[t.side].get(card) or {}).get("rules") or []
+            effects = (rules[index].get("effects") or []) if index < len(rules) else []
+            mana = effects[0].get("mana") if len(effects) == 1 and isinstance(effects[0], Mapping) else None
+            if not isinstance(mana, Mapping) or mana.get("kind") != "conditionalMana":
+                continue
+            made = mana.get("then")
+            if not isinstance(made, str) or not re.fullmatch(r"(\{[WUBRGC]\})+", made):
+                continue
+            condition = mana.get("condition") or {}
+            parts = condition.get("operands") or [] if condition.get("kind") == "and" else [condition]
+            gates = [self._count_gate(t.side, card, index, part) for part in parts]
+            if not gates or None in gates:
+                self.net.unclassified["manaAbility:condition"] += 1
+                continue
+            added = Counter(re.findall(r"[WUBRGC]", made))
+            self.net.add(replace(
+                t, id=f"{t.id}:while", label=f"{card} adds {''.join(added.elements())}",
+                inputs=list(t.inputs), reads=list(t.reads), resets=list(t.resets), transfers=list(t.transfers),
+                guards=[*t.guards, *(g for g in gates if g is not None)],
+                outputs=[*(o for o in t.outputs if not o[0].startswith("mana:")),
+                         *((f"mana:{t.side}:{c}", const(n)) for c, n in added.items()),
+                         (f"mana:{t.side}", const(sum(added.values())))]))
+
+    def stay_tapped(self) -> None:
+        """"This doesn't untap during your untap step" (Grim Monolith): the untap step leaves its tapped copies
+        where they are; only a move of its own untaps them."""
+        stay = {(side, name) for side, cards in self.definitions.items() for name, card in cards.items()
+                for rule in card.get("rules") or [] if isinstance(rule, Mapping) and rule.get("kind") == "staticAbility"
+                and not rule.get("condition") for m in rule.get("modifiers") or []
+                if m.get("kind") == "doesNotUntap" and (m.get("objects") or {}).get("kind") == "self"}
+        if not stay:
+            return
+        places = {f"tapped:{side}:{name}" for side, name in stay}
+        places |= {f"tapped:{side}:{kind}" for (side, kind), info in self.net.kinds.items()
+                   if (side, str(info.get("card") or kind)) in stay}
+        untaps = {phase_place(q, "untap") for q in self.net.players}
+        for t in self.net.transitions.values():
+            if t.kind == "pass" and any(p in untaps for p, _ in t.outputs):
+                t.transfers = [x for x in t.transfers if not (x[0] in places and x[1].startswith("bf:"))]
 
     def basic_mana(self, side: str, name: str, definition: Mapping[str, Any], rules: list[Mapping[str, Any]]) -> None:
         from .cast_profile import LAND_COLORS, subtypes

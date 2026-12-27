@@ -798,12 +798,70 @@ def _creature_count_guards(condition: Any, side: str) -> tuple[list[Guard], list
     return _threshold_guards(f"creatures:{other(side)}", op, _number(right.get("value")))
 
 
+def _searches(rule: Mapping[str, Any], side: str, foe: str) -> list[str]:
+    """The players whose search of a library (`recordLibrarySearch`) an ability of `side`'s makes: its
+    controller, each player, or the controller of what it targets (read as the opponent: the choice
+    to search is theirs, taken as made)."""
+    found: set[str] = set()
+
+    def visit(node: Any, bound: Mapping[str, Any]) -> None:
+        if isinstance(node, list):
+            for item in node:
+                visit(item, bound)
+        if not isinstance(node, Mapping):
+            return
+        if node.get("kind") == "forEachPlayer":
+            bound = {**bound, str(node.get("bind")): node.get("players")}
+        if node.get("kind") == "recordLibrarySearch":
+            who = bound.get(str((node.get("performer") or {}).get("id"))) or node.get("player") or {}
+            if who.get("kind") in {"eachPlayer", "chosenTargets"}:
+                found.update((side, foe))
+            elif who.get("kind") in {"opponentsOf", "boundValue", "chosenTarget"} or \
+                    (who.get("object") or {"kind": "self"}).get("kind") != "self":
+                found.add(foe)
+            else:
+                found.add(side)
+        for value in node.values():
+            visit(value, bound)
+
+    visit(rule.get("effects"), {})
+    return sorted(found)
+
+
+def _event_cost(condition: Any, foe: str) -> tuple[str, float] | None:
+    """What an alternative cost asks of this turn ("if an opponent searched their library this turn",
+    "if an opponent cast three or more spells this turn"): the place that counts it and how many,
+    None for a condition the net does not read."""
+    if not isinstance(condition, Mapping) or condition.get("kind") != "compare" or condition.get("operator") != ">=":
+        return None
+    left, right = condition.get("left") or {}, condition.get("right") or {}
+    place = {"librarySearched": "searched", "spellCast": "storm"}.get(str(left.get("event")))
+    if left.get("kind") != "countEventsThisTurn" or place is None or left.get("where") or \
+            (left.get("player") or {}).get("kind") != "opponentsOf" or right.get("kind") != "integer":
+        return None
+    return f"{place}:{foe}", float(right["value"])
+
+
+def _distinct_lands(condition: Any) -> float | None:
+    """"If you control seven or more lands with different names": how many, None for another condition."""
+    if not isinstance(condition, Mapping) or condition.get("kind") != "compare" or condition.get("operator") != ">=":
+        return None
+    left, right = condition.get("left") or {}, condition.get("right") or {}
+    if left.get("kind") != "countDistinctPermanentNames" or right.get("kind") != "integer" or \
+            (left.get("player") or {}).get("kind") != "controllerOf" or \
+            (left.get("where") or {}) != {"kind": "cardTypeContains", "value": "Land"}:
+        return None
+    return float(right["value"])
+
+
 def _events_this_turn(condition: Mapping[str, Any], side: str) -> tuple[str, float] | None:
     """A condition `count of <event> this turn >= n` the net counts (attacks declared by the
     controller: `attacked:side`); None for any other."""
     if condition.get("kind") != "compare" or condition.get("operator") not in {">=", ">"}:
         return None
     left, right = condition.get("left") or {}, condition.get("right") or {}
+    if left.get("kind") == "countDistinctPermanentNames" and (names := _distinct_lands(condition)) is not None:
+        return f"landNames:{side}", names
     if left.get("kind") == "countEventsThisTurn" and left.get("event") == "cardEnteredExile" and \
             not left.get("where") and not left.get("player") and right.get("kind") == "integer":
         # cards put into exile this turn, whoever owns them (`exiles_counted`)

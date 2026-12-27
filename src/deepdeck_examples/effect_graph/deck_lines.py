@@ -53,6 +53,7 @@ from .line_odds import Group, cost_total
 from .lines import LineSearch
 from .petri import STEPS, PetriNet, phase_place, power_of
 from .petri_zones import IN_PLAY_ZONES
+from .resources import CARD, Resources
 from .routes import RouteFinder
 from .win import CLOCK_HITS, Push, WinTargets, combat_push, impact, toxic_of
 from .win import share as win_share
@@ -63,8 +64,10 @@ MAX_LINES = 12
 MAX_NODES = 200
 SEARCH_SECONDS = 5.0
 """The time the search for a deck's lines may take, once per deck, before the game."""
-STAYING = frozenset({"loop"})
-"""Line families whose pieces all have to stay in play: the others are done once their goal is."""
+STAYING = frozenset({"loop", "landBurst", "copy", "pumpToDamage", "altWin", "fling", "powerToCards",
+                     "deathTrigger"})
+"""Line families of which the goal in play is one piece, never the whole (a loop; Dark Depths without what
+copies it; a creature without its pump): the others are done once their goal is."""
 BINS = frozenset({"binner", "outlet", "loopBinner", "loopOutlet"})
 """Roles that only put the goal (or a loop's piece) into the graveyard."""
 CACHE = 50_000
@@ -291,7 +294,14 @@ class DeckLines:
         if not search.cards:
             return cls([])
         cards = search.cards
-        out = cls(search.pieces(max_lines, seconds), lands=[n for n, c in cards.items() if c["profile"]["isLand"]],
+        from .line_combos import freed_copies, land_bursts
+
+        freed = list(freed_copies(search))
+        free = {line.goal for line in freed}
+        # (a free cost with a condition is no line by itself: its own lines say what meets the condition)
+        found = [line for line in search.pieces(max_lines, seconds)
+                 if line.family != "alternativeCost" or line.goal not in free]
+        out = cls([*found, *freed, *land_bursts(search)], lands=[n for n, c in cards.items() if c["profile"]["isLand"]],
                   tutors=find_tutors(graph, search.definitions),
                   costs={n: int(c["profile"]["cost"]["total"]) for n, c in cards.items()})
         spells = [int(cards[n]["profile"]["cost"]["total"]) for c in _main_deck(deck)
@@ -466,7 +476,9 @@ class Potential:
         self.tick: Callable[[], None] | None = None
         """Called for each line whose odds are counted: it may raise to stop."""
         self.development = development
-        """Both hands and the mana to use them count (`_cards`); off: a card no line needs is worth 0."""
+        """Both sides' cards, mana and permanents count, as the net holds them (`resources.py`); off: a card no
+        line needs is worth 0."""
+        self.resources = Resources(net) if development else None
         self._split: dict[str, tuple[str, str, str] | None] = {}
         self._line_worths: dict[Any, list[tuple[str, float]]] = {}
         self._makes: dict[str, float] = {}
@@ -573,23 +585,6 @@ class Potential:
         first = any(marking.get(phase_place(player, step), 0.0) >= 1 for step in STEPS)
         return min(CLOCK_HITS, max(1, ceil(1 / taken - 1e-9) - (0 if first else 1)))
 
-    def _cards(self, marking: Mapping[str, float], player: str, hits: int, seen: Seen | None) -> float:
-        """What `player`'s hand is worth: each card it can pay for in the turns ahead is one more way to
-        win, of the mean worth of a card of my deck (the only list I know). Cards a line of mine needs
-        are left out (the lines count them), and lands count as the mana they make."""
-        lines = self.lines
-        if not lines.card_worth or not lines.card_cost:
-            return 0.0
-        hand = marking.get(f"hand:{player}", 0.0)
-        if seen is None:
-            mana, lands, loose = marking.get(f"lands:{player}", 0.0), 0, hand
-        else:
-            held = sum(n for card, n in seen.hand.items() if card in lines.pieces)
-            lands = sum(n for card, n in seen.hand.items() if card in lines.lands)
-            mana, loose = float(seen.mana), max(0.0, hand - held - lands)
-        made = sum(mana + min(turn, lands) for turn in range(1, hits + 1))
-        return float(1.0 - (1.0 - lines.card_worth) ** min(loose, made / lines.card_cost))
-
     def worths(self, marking: Mapping[str, float], root: Mapping[str, float], player: str) -> list[tuple[str, float]]:
         """Each thing `player` has coming, and the share of the win it is worth (unweighted): the
         permanents in play, one entry a copy, then (mine only) the next assembly of each line."""
@@ -617,8 +612,8 @@ class Potential:
         seen = self.seen(marking) if mine and self.lines.lines else None
         if seen is not None:
             out += self._lines_ahead(seen, targets, hits, sizes)
-        if self.development and (cards := self._cards(marking, player, hits, seen)) > 0:
-            out.append(("cards in hand", cards))
+        if self.resources is not None and (cards := self.resources.cards(marking, player)) > 0:
+            out.append(("cards and mana", 1.0 - (1.0 - CARD) ** cards))
         return out
 
     def _sizes(self, marking: Mapping[str, float], targets: WinTargets, hits: int) -> dict[DeckLine, float]:
@@ -632,7 +627,10 @@ class Potential:
         return out
 
     def card_lost(self) -> float:
-        """What a card of mine spent for nothing costs: the mean worth of a threat of my deck."""
+        """What a card of mine spent for nothing costs: the mean worth of a threat of my deck. With the cards
+        themselves counted (`resources`), the position after it says so already."""
+        if self.resources is not None:
+            return 0.0
         return self.weight * self.lines.card_worth
 
     def _lines_ahead(self, seen: Seen, targets: WinTargets, hits: int,

@@ -10,9 +10,10 @@ from typing import Any
 import pytest
 from deepdeck_agent import Agent
 from test_net_adversary import BEAR, ME, MOUNTAIN, THEM, WURM, Stub
-from test_net_value import facing_the_wurm
+from test_net_value import PASS, facing_the_wurm
 
 from deepdeck_examples.effect_graph.petri_net import NetTooLarge, PetriNet, Transition
+from deepdeck_examples.effect_graph.turn_tree import TurnTree
 from deepdeck_examples.local_batch import _tree_variant, number_copies, runner_key, seat_variant
 from deepdeck_examples.net_adversary import AdversarialPlannerAgent
 from deepdeck_examples.net_tree import (
@@ -254,3 +255,38 @@ def test_a_card_no_line_plays_is_scored_by_what_it_adds_in_play(monkeypatch: pyt
     monkeypatch.setattr(agent, "_weigh", lambda *args, **options: None)
     assert asyncio.run(agent.make_decision(facing_the_wurm(resolved=False))).action_id == "cast"
     assert stub.calls == 0 and agent.value_counters["score.unread"] == 1
+
+
+def test_passing_keeps_the_cards_for_a_later_turn(monkeypatch: pytest.MonkeyPatch) -> None:
+    # the agent follows a pass to the end of its turn: its playouts must not play the card after combat
+    agent = tree_agent(Stub(), BEAR, MOUNTAIN)
+    seen: list[tuple[bool, bool]] = []
+    whole = TurnTree.suite
+
+    def suite(tree: TurnTree, line: Any, root: Any, deal: Any, turns: int, keep: bool = False) -> tuple[float, int]:
+        tree.trace = []
+        first: list[int] = []
+        turn = tree.tour
+        monkeypatch.setattr(tree, "tour", lambda *a: (lambda out: (first.append(len(tree.trace)), out)[1])(turn(*a)), raising=False)
+        out = whole(tree, line, root, deal, turns, keep)
+        monkeypatch.delattr(tree, "tour")
+        seen.append((keep, bool(first and first[0])))
+        return out
+
+    monkeypatch.setattr(TurnTree, "suite", suite)
+    asyncio.run(agent.make_decision(facing_the_wurm(resolved=False)))
+    kept = [played for keep, played in seen if keep]
+    assert kept and not any(kept) and len(kept) < len(seen)
+
+
+@pytest.mark.parametrize(("ahead", "played"), [(0.0, "land"), (0.1, "pass")])
+def test_between_equal_scores_the_land_is_played(monkeypatch: pytest.MonkeyPatch, ahead: float, played: str) -> None:
+    agent = tree_agent(Stub(), BEAR, MOUNTAIN)
+    land = {"id": "land", "kind": "playLand", "cardInstanceId": "h1", "label": "Play Mountain"}
+    asked = facing_the_wurm(resolved=False, options=[PASS, land])
+    me = asked.game.raw["players"][0]
+    me.update({"battlefield": [], "hand": [{"instanceId": "h1", "definition": {**MOUNTAIN}}],
+               "landPlaysRemaining": 1, "landsPlayedThisTurn": 0})
+    monkeypatch.setattr(agent, "_explore", lambda tree, prior, *rest: {
+        k: 0.2 + (ahead if k == "pass" else 0.0) for k in prior})
+    assert asyncio.run(agent.make_decision(asked)).action_id == played

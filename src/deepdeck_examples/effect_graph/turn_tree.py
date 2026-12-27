@@ -55,6 +55,7 @@ class _Base:
         if d is not None and s.net.enabled(m,d): ordre[q]=L[i+1:]; return s.net.settle(s.net.fire(m,d))
         d=next((d for d in s.tirs if d.side==q and s.net.enabled(m,d)),None)
         if d is None: return None
+        if d.provenance.get("knownTop"): return s.net.settle(s.net.fire(m,d))   # celle du dessus, qu'il connait
         if c is not None: ordre[q]=L[i+1:]
         x=dict(s.net.fire(m,d)); s.c["pioches inconnues"]+=1
         if d.card:
@@ -174,6 +175,8 @@ def filtre(card,w):
     return matches(card,w)
 class TurnTree(_Base):
     actif=True
+    tient=False
+    """Je garde mes cartes jusqu'a la fin de ce tour: rien en phase principale avant mon tour suivant."""
     def __init__(s,e: Any,compte: Any,M: Any,O: Any) -> None:
         super().__init__(e,compte); s.cartes={"me":{c["name"]:c for c in M},"opponent":{c["name"]:c for c in O}}
         s.contres={q:{n:x for n,c in D.items() if (x:=contresort(c))} for q,D in s.cartes.items()}; s.coupes={}; s.journal=None
@@ -409,7 +412,7 @@ class TurnTree(_Base):
             r=s.coups[k]=[max(P,key=lambda p:p[0]) if P else None]; s.c["deux temps"]+=bool(P)
         return r[0]
     def tour(s,q,m,root,ordre):
-        e=s.e; joues=0; seat=e.seat(q); r=s.autre(q)
+        e=s.e; joues=9 if s.tient and q=="me" else 0; seat=e.seat(q); r=s.autre(q)
         for _ in range(80):
             e.check()
             if e.result(m,"me") is not None: return m
@@ -447,9 +450,9 @@ class TurnTree(_Base):
         if s.actif and s.e.where(m)[0]==q: m=s.fenetre(s.autre(q),m,root); m=s.fenetre(q,m,root)
         return _Base.combat(s,q,m,root,ordre)
     def depart(s,l): return l
-    def suite(s,line: Any,root: Any,tirage: Any,tours: int) -> tuple[float, int]:
+    def suite(s,line: Any,root: Any,tirage: Any,tours: int,tient: bool = False) -> tuple[float, int]:
         """Rejoue mon coup depuis la racine, avec les reponses possibles, puis les tours suivants."""
-        s.root=root; m=dict(root); cartes,ordre=tirage; ordre={k:list(v) for k,v in ordre.items()}
+        s.tient=tient; s.root=root; m=dict(root); cartes,ordre=tirage; ordre={k:list(v) for k,v in ordre.items()}
         for p,n in cartes.items(): m[p]=m.get(p,0)+n
         m=s.pioche(m,ordre); mv=[]
         for x in line.steps:
@@ -485,6 +488,6 @@ class TurnTree(_Base):
         a=s.autre(o)
         for q in(o,a)*6:
             if tours < T or s.e.where(m)[0]!=q: break
-            m=s.tour(q,m,root,ordre); T+=1
+            m=s.tour(q,m,root,ordre); T+=1; s.tient=False
             if s.e.result(m,"me") is not None: break
         return s.note(root,m,"me"),T-1

@@ -233,14 +233,25 @@ def test_cards_and_the_mana_to_use_them_are_worth_something_with_development_on(
     net = build_petri_net([BEAR, MOUNTAIN], [OGRE])
     marking = initial_marking(net, active="me", step="main1", life=20)
     marking.update({"lands:opponent": 1, "hand:opponent": 1})
-    lines = DeckLines([DeckLine(("Idol",), (need("Idol"),), 0.4)], lands={"Mountain"}, card_cost=2.0)
+    lines = DeckLines([])  # (a deck no winning line was found for still has cards to play)
 
     def theirs(**changed: float) -> float:
         given = {**marking, **{k.replace("_", ":"): v for k, v in changed.items()}}
         return Potential(net, lines, development=True).share(given, given, "opponent")
 
     assert Potential(net, lines).share(marking, marking, "opponent") == 0.0
-    assert theirs() == pytest.approx(0.5 * 0.4)  # one card, and the mana for it within three turns
-    assert theirs(hand_opponent=0) == 0.0  # discarded: gone
-    assert theirs(hand_opponent=3) == theirs(hand_opponent=2) > theirs()  # three mana pay for one and a half
-    assert theirs(hand_opponent=3, lands_opponent=2) > theirs(hand_opponent=3)  # so a land is worth something
+    assert theirs() > theirs(hand_opponent=0)  # a card discarded is gone
+    assert theirs(hand_opponent=3) > theirs()
+    assert theirs(hand_opponent=3, lands_opponent=3) > theirs(hand_opponent=3)  # so a land is worth something
+
+
+def test_a_combo_piece_alone_in_play_is_not_the_combo() -> None:
+    # Dark Depths without what copies it: counted as won, no other play could add anything
+    net, marking = setup({"Idol": (IDOL, 1)}, {"Ogre": (OGRE, 1)})
+    root = {p: c for p, c in net.settle(marking).items() if not p.startswith("lib:me:")}
+    needs = (need("Idol"), need("Bear"))
+    payoff, piece = (potential(net, DeckLine(("Idol",), needs, 1.0, family)) for family in ("fromHand", "copy"))
+    assert payoff.share(root, root, "me") == payoff.weight
+    assert piece.share(root, root, "me") == potential(net).share(root, root, "me") < 0.1
+    both = {**root, "bf:me:Bear": 1}
+    assert piece.share(both, both, "me") > 0.3

@@ -1322,7 +1322,7 @@ class TargetsBuilder(CountersBuilder):
                 reads=list(base.reads), guards=list(base.guards), outputs=list(base.outputs),
                 generic=base.generic, max_fires=base.max_fires, provenance=dict(base.provenance),
             )
-            if zone == "lib":
+            if zone == "lib" and target != "library":
                 t.outputs.append((f"libOut:{owner}", const(1)))
             controller = str(edge["to"]).split(":")[1]
             if target == "hand":
@@ -1333,6 +1333,7 @@ class TargetsBuilder(CountersBuilder):
                                  str(edge.get("provenance", {}).get("path", "")))
                 if isinstance(moved, Mapping) and (moved.get("to") or {}).get("position") == "top":
                     t.provenance["toTop"] = name  # on top: the known order (`known_library_order`)
+                    t.provenance["shuffled"] = zone == "lib"
             elif controller != owner:
                 # another player's card under my control: a creature of mine of a stolen kind, as
                 # the reader reads a creature whose owner does not control it

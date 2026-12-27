@@ -912,6 +912,11 @@ class ZonesBuilder(TargetsBuilder):
             for t in list(self.net.transitions.values()):
                 top = t.provenance.get("toTop")
                 if top in names and any(p == library for p, _ in t.outputs):
+                    if t.provenance.get("shuffled"):
+                        # found in the library, shuffled, then put on top: the one card known there
+                        t.resets += [*forget, f"libSeen:{side}"]
+                        t.outputs += [(stack[0][names.index(str(top))], const(1)), (known, const(1))]
+                        continue
                     # a card put on top of the library: the known cards one deeper, it the known top
                     t.transfers += [(place, gone) for place in stack[-1]]
                     t.transfers += [(stack[depth][i], stack[depth + 1][i]) for depth in range(depth_of - 2, -1, -1)

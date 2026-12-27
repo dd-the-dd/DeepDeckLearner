@@ -478,6 +478,11 @@ class StaticsBuilder(BuilderCore):
                         presence.append((place, const(1)))
                     elif not _gives_free_casts(modifier) or rule.get("condition"):  # those: `_free_casts`
                         self.net.unclassified[f"permission:{kind}:noArc"] += 1
+                elif kind == "retainUnspentMana":
+                    # "you don't lose unspent green mana as steps and phases end" (`mana_kept`)
+                    for s in targets:
+                        presence += [(self.net.place(f"keep:{s}:{symbol}", "permission", s, conserved=False), const(1))
+                                     for symbol in modifier.get("symbols") or []]
                 elif kind == "prohibitActivation" and _object_sources(modifier) is not None:
                     # "its activated abilities can't be activated": the abilities of an object, not
                     # every activation of a player. An Aura's enchanted creature: a guard on that

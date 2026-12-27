@@ -11,7 +11,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from .graph import other
-from .petri_build_flags import FlagsBuilder
+from .petri_build_lines import LinesBuilder
 from .petri_ir import (
     _animation,
     _damage_lifegain,
@@ -35,7 +35,7 @@ from .petri_turn import add_control_net
 from .petri_zones import COMBAT_ZONES
 
 
-class NetBuilder(FlagsBuilder):
+class NetBuilder(LinesBuilder):
     """Compiles two decklists (with their Engine `rules`) into a `PetriNet`, through the v1 graph."""
 
     def graveyards_exiled(self) -> None:
@@ -214,6 +214,8 @@ class NetBuilder(FlagsBuilder):
         self.suppressions_leave()
         self.left_this_turn()
         self.activation_gates()
+        self.mana_while()
+        self.stay_tapped()
         keepable = self.keepable_spells()
         self.held_targets()
         self.kept_spells(keepable)
@@ -270,6 +272,10 @@ class NetBuilder(FlagsBuilder):
         for guard, tally_side, tally_card, where, least in self._tally_guards:
             guard.rhs = self._tally_rhs(guard.place, tally_side, tally_card, where, least)
         self.draw_signals()
+        self.hunts_go_on()
+        self.land_names()
+        self.mana_kept()
+        self.searches_forgotten()
         self.stack_waits()
         self.draws_atomic()
         for side in self.net.players:
