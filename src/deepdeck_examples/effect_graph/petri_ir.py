@@ -59,6 +59,42 @@ def _main_deck(deck: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
     return out
 
 
+def _wished(deck: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
+    """The cards of a list's sideboard its main deck can take ("a sorcery card you own from outside
+    the game", Burning Wish), one entry per copy; those of a sideboard card one of them takes, too."""
+    from .cast_profile import _walk, matches
+
+    side = [_definition(c) for c in deck if (c.get("isSideboard") or str(c.get("section", "main")) == "sideboard")
+            and _definition(c).get("name") for _ in range(max(1, int(c.get("quantity") or 1)))]
+    if not side:
+        return []
+    taken: list[Mapping[str, Any]] = []
+    readers = _main_deck(deck)
+    while readers:
+        filters = [(node.get("candidates") or {}).get("where") for d in {str(r.get("name")): r for r in readers}.values()
+                   for node in _walk(d.get("rules")) if node.get("kind") == "chooseCards" and _outside_game(node.get("candidates"))]
+        readers = [d for d in side if any(not where or matches(d, where) for where in filters)]
+        side = [d for d in side if not any(d is r for r in readers)]
+        taken += readers
+    return taken
+
+
+def _outside_game(candidates: Any) -> bool:
+    """Do these candidates hold the cards their chooser owns outside the game?"""
+    if not isinstance(candidates, Mapping):
+        return False
+    zones = [candidates.get("zone"), *(part.get("zone") for part in candidates.get("sets") or candidates.get("operands") or []
+                                       if isinstance(part, Mapping))]
+    return any(isinstance(zone, Mapping) and zone.get("kind") == "outsideGame" for zone in zones)
+
+
+def _exiles_itself(rules: Iterable[Any]) -> bool:
+    """A spell that exiles itself as it resolves ("Exile Burning Wish"), whatever else it does."""
+    return any(isinstance(e, Mapping) and e.get("kind") == "moveCards" and (e.get("cards") or {}).get("kind") == "self"
+               and (e.get("to") or {}).get("kind") == "exile" for r in rules
+               if isinstance(r, Mapping) and r.get("kind") == "spellAbility" for e in r.get("effects") or [])
+
+
 def _power(definition: Mapping[str, Any]) -> float:
     power = str(definition.get("power") or "")
     return float(power) if power.lstrip("-").isdigit() else 0.0

@@ -269,6 +269,8 @@ class PetriNet:
         self._anchors: dict[str | None, list[tuple[int, Transition]]] = {}
         self.kernel: Any = None
         """The compiled integer net (`netkernel.attach`); None: the Python code below runs."""
+        self.wished: dict[str, float] = {}
+        """`side:<player>:<card>` -> its copies in the sideboard, for the cards a wish can take."""
         self.full: PetriNet | None = None
         """The net this one was pruned from (`prune.pruned`): a position is read through it."""
         # each `held:` place's resolutions and fizzle, in order (`held_targets`, `resolve_held`)

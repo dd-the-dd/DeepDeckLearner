@@ -1867,8 +1867,15 @@ class AdversarialPlannerAgent(NetPlannerAgent):
                    if sources & (_names(getattr(decision.card_for(a), "name", None)) | _names(source))]
         if not options:
             return None  # another card's choice (a trigger of an earlier move): not this step's
-        self._picks = None
         choice = decision.choice or {}
+        accept = [a for a in options if not _declines(a)]
+        if len(options) == 2 and len(accept) == 1 and choice.get("kind") != "cardSelection" and \
+                not _card_ids(decision, accept[0].raw.get("decisions")):
+            # "you may": taken, then the card is chosen by the next decision
+            self._explanation = {"kind": decision.kind, "choice": accept[0].label or accept[0].id,
+                                 "reason": f"The plan's step picks {shown}.", "netPlan": {"model": MODEL}}
+            return decision.choose(accept[0])
+        self._picks = None
         slot = choice.get("decisionId")
         for action in options:
             decisions = action.raw.get("decisions") or {}

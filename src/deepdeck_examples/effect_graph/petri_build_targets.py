@@ -1302,7 +1302,7 @@ class TargetsBuilder(CountersBuilder):
             return [base]
         edge, source, target = picks[0]
         owner = str(edge["from"]).split(":")[1]
-        zone = {"library": "lib", "graveyard": "gy", "hand": "hand"}[source]
+        zone = {"library": "lib", "graveyard": "gy", "hand": "hand", "sideboard": "side"}[source]
         wanted = {"lands": "Land", "creatures": "Creature", "artifacts": "Artifact"}.get(target)
         hasty = self._moved_with_haste(base, edge)
         out: list[Transition] = []
@@ -1313,9 +1313,12 @@ class TargetsBuilder(CountersBuilder):
                 continue
             if edge.get("filter") and not matches(definition, edge["filter"]):
                 continue
+            if zone == "side" and name not in self.wished[owner]:
+                continue
             t = Transition(
                 f"{base.id}:{name}", base.kind, base.side, base.card, f"{base.label} -> {name}",
-                inputs=[*base.inputs, (f"{zone}:{owner}:{name}", const(1)), (f"{zone}:{owner}", const(1))],
+                inputs=[*base.inputs, (f"{zone}:{owner}:{name}", const(1)),
+                        *([] if zone == "side" else [(f"{zone}:{owner}", const(1))])],
                 reads=list(base.reads), guards=list(base.guards), outputs=list(base.outputs),
                 generic=base.generic, max_fires=base.max_fires, provenance=dict(base.provenance),
             )
@@ -1350,6 +1353,8 @@ class TargetsBuilder(CountersBuilder):
                                  for p, w in t.outputs]
             t.provenance["picks"] = name
             out.append(t)
+        if zone == "side" and out:
+            return [*out, replace(base, provenance={**base.provenance, "picks": None})]  # "you may": it takes none
         if not out:
             self.net.unclassified[f"pick:{source}->{target}:noMatch"] += 1
             return [base]

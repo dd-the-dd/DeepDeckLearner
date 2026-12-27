@@ -45,6 +45,7 @@ from typing import Any
 from deepdeck_agent import Action, Agent, Decision, DecisionResponse, Game
 
 from .effect_graph.holdings import Holdings
+from .effect_graph.petri_ir import _wished
 from .effect_graph.petri_net import NetTooLarge
 from .effect_graph.premove import Plan, Point
 from .effect_graph.scenarios import Choice, Line
@@ -209,6 +210,7 @@ class _TreePlanner(AdversarialPlannerAgent):
         if self._deck and _names_of(main) == _names_of(self._deck):
             return  # (the next game of a match: the same cards, dealt again; their net stands)
         super()._set_deck(main)
+        self._wished = _wished([c for c in cards if isinstance(c, Mapping)])
 
     def _listed(self, raw: Mapping[str, Any], player_id: str) -> tuple[
             frozenset[str], list[Mapping[str, Any]], list[Mapping[str, Any]]]:

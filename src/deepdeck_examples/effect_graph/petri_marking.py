@@ -226,6 +226,14 @@ def marking_from_decision(net: PetriNet, decision: Mapping[str, Any], *,
             for name, copies in in_library.items():
                 if f"lib:{side}:{name}" in net.places:
                     marking[f"lib:{side}:{name}"] = float(copies)
+        if any(p.startswith(f"side:{side}:") for p in net.wished):
+            # the cards left outside the game: those shown (my own sideboard), else those of the list
+            outside = player.get("sideboard")
+            shown = Counter(faces.get(_card_name(c), _card_name(c)) for c in outside if isinstance(c, Mapping)
+                            and not _hidden_card(c)) if isinstance(outside, list) else None
+            for place, listed in net.wished.items():
+                if place.startswith(f"side:{side}:"):
+                    marking[place] = float(shown[place.split(":", 2)[2]]) if shown is not None else listed
         limit = player.get("maxHandSize", 7)
         if limit is None:
             marking[f"noMaxHand:{side}"] = max(marking[f"noMaxHand:{side}"], 1)

@@ -37,6 +37,8 @@ from .effect_graph.petri import (
     known_library_depth,
     marking_from_decision,
 )
+from .effect_graph.petri_ir import _wished
+from .effect_graph.petri_net import NetTooLarge
 from .effect_graph.relaxed import Relaxation
 from .effect_graph.search import NetSearch, SearchResult, Step
 from .phase_clock import PhaseClock
@@ -51,6 +53,8 @@ PASSES = frozenset({"pass", "resolve"})
 left waiting on the stack (`held_activations`: the top one resolves once both players pass)."""
 GRAVEYARD_SUFFIXES = ("@flashback", "@escape", "@jumpStart", "@retrace", "@graveyardCastWithDiscard")
 MODEL = "net-astar/v1"
+WISHES_FIT = 28_000
+"""The transitions a net with the sideboard's cards may have while it is built; beyond, it is built without them."""
 ALTERNATIVE = re.compile(r"@alt\d")
 """A cast transition for one of the card's alternative costs (`casts`: `@alt<i>`)."""
 
@@ -188,6 +192,8 @@ class NetPlannerAgent(Agent):
         self.max_nodes = max_nodes
         self.max_ms = max_ms
         self._deck: list[Mapping[str, Any]] = []
+        self._wished: list[Mapping[str, Any]] = []
+        """The sideboard's cards a wish of the deck can take: the net holds them, outside the library."""
         self._rules: dict[str, Mapping[str, Any]] = {}
         self._nets: dict[frozenset[str], tuple[PetriNet, NetSearch]] = {}
         self.light = False
@@ -244,6 +250,7 @@ class NetPlannerAgent(Agent):
         if deck != self._deck:
             self._deck = deck
             self._rules = {_fold(str(c.get("name"))): c for c in deck if c.get("rules")}
+            self._wished = _wished(deck)
             self._nets.clear()
             self._known_depth = 0
 
@@ -399,7 +406,15 @@ class NetPlannerAgent(Agent):
                seen: Sequence[Mapping[str, Any]], known_depth: int,
                most: int | None = None) -> tuple[PetriNet, NetSearch]:
         """The net of those cards. It reads no state of the agent's but `light`: another thread may ask."""
-        net = build_petri_net([*deck, *mine], list(seen), known_depth=known_depth, most=most)
+        outside = [{**c, "isSideboard": True, "quantity": 1} for c in self._wished]
+        main = [c for c in deck if not c.get("isSideboard") and str(c.get("section", "main")) != "sideboard"]
+        try:
+            net = build_petri_net([*main, *mine, *outside], list(seen), known_depth=known_depth,
+                                  most=min(most or WISHES_FIT, WISHES_FIT) if outside else most)
+        except NetTooLarge:
+            if not outside:
+                raise
+            net = build_petri_net([*main, *mine], list(seen), known_depth=known_depth, most=most)  # without the sideboard
         return net, NetSearch(net, "me", relaxation=Relaxation(net, "me", compiled=False) if self.light else None)
 
     def _reason(self, net: PetriNet, chosen: str, result: SearchResult) -> str:

@@ -327,6 +327,7 @@ def initial_marking(net: PetriNet, *, active: str | None = None, step: str = "ma
             marking[f"startTotal:{player}"] = life
     _set_phase(marking, net.players, active, step)
     marking[f"landDrops:{active}"] = 1
+    marking.update(net.wished)
     return marking
 
 
