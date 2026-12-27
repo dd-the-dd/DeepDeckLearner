@@ -51,6 +51,24 @@ def test_the_marking_holds_the_hand_and_every_other_card_is_in_the_library() -> 
     assert marking["life:me"] == 20
 
 
+def test_the_player_who_starts_has_no_first_draw() -> None:
+    position = {"phase:me:untap": 1.0, "hand:me": 7.0, "lib:me": 53.0}
+    assert OpeningHands(Tree(), position, DECK).marking(["Land"] * 7)["phase:me:untap"] == 1
+    starts = OpeningHands(Tree(), position, DECK, first=True).marking(["Land"] * 7)
+    assert starts["phase:me:main1"] == 1 and "phase:me:untap" not in starts
+
+
+async def test_the_agent_weighs_its_hand_for_the_seat_it_has() -> None:
+    agent = _agent()
+    agent.hands_first = hands()
+    agent.hands_first.after = {6: Worth(0.9, 0.01, 40)}
+    good = ["Land"] * 3 + ["Bear"] * 4
+    assert (await agent.make_decision(_asked(good, 0))).action_id == "again"
+    second = _asked(good, 0)
+    second.game.raw["activePlayer"] = 1
+    assert (await agent.make_decision(second)).action_id == "keep"
+
+
 def test_the_worst_card_goes_to_the_bottom_and_is_not_drawn_again() -> None:
     opening = hands()
     found = opening.weigh(["Land"] * 3 + ["Bear"] * 3 + ["Dud"], 6, seconds=60, now=Clock())
@@ -68,7 +86,7 @@ def test_a_mulligan_needs_a_clear_difference() -> None:
     assert not clearly_worse(Worth(0.4, 0.06, 6), mulligan)
     assert clearly_worse(Worth(0.2, 0.06, 6), mulligan)
     assert not clearly_worse(Worth(0.42, 0.01, 24), Worth(0.5, 0.01, 40, spread=0.2))  # (no more than those hands differ)
-    assert clearly_worse(Worth(0.35, 0.01, 24), Worth(0.5, 0.01, 40, spread=0.2))
+    assert clearly_worse(Worth(0.3, 0.01, 24), Worth(0.5, 0.01, 40, spread=0.2))
 
 
 class Baseline(Agent):

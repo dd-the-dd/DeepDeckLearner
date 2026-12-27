@@ -133,7 +133,8 @@ A card asks for more than mana, and the flow reads all of it: Force of Will take
 Daze needs an Island in play and puts it back in the hand, Archive Trap waits for a search, delve for a graveyard.
 The cards still to come are the library's own tokens.
 
-**The opening hand** is weighed on the same net (`net_mulligan.py`): its first turn is played out on several orders of
+**The opening hand** is weighed on the same net (`net_mulligan.py`): once for the player who starts,
+who has no first draw, and once for the other. its first turn is played out on several orders of
 the library, the turns after it are read from the tokens left, and a mulligan is taken when random hands of one card
 fewer are clearly worth more. No rule names a land: a hand without one is worth little because its cards wait for
 mana that the library gives late, and a deck that plays off its artifacts keeps such a hand.

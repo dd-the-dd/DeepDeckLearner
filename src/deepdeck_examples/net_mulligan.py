@@ -11,8 +11,8 @@ A mulligan is taken only when the hand is worth clearly less (`clearly_worse`), 
 mulligan gives: comparing the bare means threw half of the hands away.
 Nothing here knows what a land or a combo is.
 
-Exact: the cards left and their copies. Estimated: everything else, by sampling. Every hand is read as if I played
-first, the mulligan's hands too, so the comparison is fair but the extra card of the player who draws is left out."""
+Exact: the cards left and their copies, and the first draw, which the player who starts does not have (`first`).
+Estimated: everything else, by sampling."""
 
 from __future__ import annotations
 
@@ -26,6 +26,8 @@ from dataclasses import dataclass
 from itertools import combinations
 from typing import Any
 
+from .effect_graph.petri_turn import _set_phase
+
 HAND = 7
 SMALLEST = 5
 """A hand of this size is kept whatever it is worth: smaller ones win too rarely to tell them apart."""
@@ -34,7 +36,7 @@ TURNS = 1
 PLAYOUTS, LEAST = 24, 4
 DOUBT = 2.0
 """The standard errors by which a hand must be worse than the mulligan to be given up,"""
-CLEAR = 0.5
+CLEAR = 0.75
 """and the part of the spread of the mulligan's hands."""
 SHORTLIST = 3
 """The ways to choose the bottom that are played out; the others are only read as they stand."""
@@ -61,17 +63,24 @@ def clearly_worse(hand: Worth, mulligan: Worth) -> bool:
 
 class OpeningHands:
     """The hands of one deck, on the net of that deck alone. `position`: the marking of a first turn with any hand,
-    whose cards are replaced; `tree`: the playouts on that net (`TurnTree`)."""
+    whose cards are replaced; `tree`: the playouts on that net (`TurnTree`); `first`: I play first, so my first turn
+    starts after its draw."""
 
-    def __init__(self, tree: Any, position: Mapping[str, float], deck: Mapping[str, int], *, seed: int = 11) -> None:
+    def __init__(self, tree: Any, position: Mapping[str, float], deck: Mapping[str, int], *, seed: int = 11,
+                 first: bool = False) -> None:
         self.tree = tree
         self.deck = Counter({name: int(n) for name, n in deck.items() if n > 0})
         self.after: dict[int, Worth] = {}
         """By number of cards kept: what a mulligan to it is worth."""
         self._bare = {p: v for p, v in position.items() if not p.startswith(("hand:me", "lib:me"))}
+        if first:
+            self._bare = {p: v for p, v in self._bare.items() if not p.startswith(("phase:", "window:"))}
+            _set_phase(self._bare, ("me", "opponent"), "me", "main1")
         self._seed = seed
         self._played: tuple[str, ...] | None = None
-        """The hand the tree's tables are for."""
+        """The hand the tree's tables are for,"""
+        self._from: dict[str, float] | None = None
+        """and its position: another reader of the same tree makes its own."""
         self._cards = [name for name, n in sorted(self.deck.items()) for _ in range(n)]
 
     def marking(self, hand: Sequence[str]) -> dict[str, float]:
@@ -100,10 +109,11 @@ class OpeningHands:
 
     def _root(self, hand: Sequence[str]) -> dict[str, float]:
         root = self.marking(hand)
-        if self._played != (key := tuple(sorted(hand))):
+        if self._played != (key := tuple(sorted(hand))) or self.tree.root is not self._from:
             self.tree.notes.clear()  # (the values are counted from the first turn of one hand)
             self.tree.coups.clear()
-            self.tree.root, self._played = root, key
+            self.tree.root = self._from = root
+            self._played = key
         return root
 
     def splits(self, cards: Sequence[str], size: int, most: int = SHORTLIST) -> list[tuple[list[str], list[str]]]:
