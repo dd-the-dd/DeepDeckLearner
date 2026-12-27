@@ -1098,7 +1098,36 @@ class ForgeReferenceAgent(Agent):
                 labels["perform the optional effects"],
                 "Optional effects of our own spells help us.",
             )
+        room = self._choose_dungeon_room(decision, labels)
+        if room is not None:
+            return room
         return self._choose_target_player(decision)
+
+    def _choose_dungeon_room(self, decision: Decision, labels: Mapping[str, Action]) -> Action | None:
+        """The next room of a dungeon: the way whose rooms, down to the last, are worth the most
+        to us (Dark Pool, which drains, over Storeroom's counter)."""
+        rooms = {
+            str(rule.get("room")).casefold(): rule
+            for piece in decision.game.raw.get("gamePieces") or []
+            if isinstance(piece, Mapping)
+            for rule in piece.get("rules") or []
+            if isinstance(rule, Mapping) and rule.get("kind") == "dungeonRoom"
+        }
+        if len(labels) < 2 or not all(label in rooms for label in labels):
+            return None
+
+        def way(name: str, before: frozenset[str] = frozenset()) -> tuple[float, list[str]]:
+            rule = rooms.get(name)
+            if rule is None or name in before:
+                return 0.0, []
+            onward = [way(str(n).casefold(), before | {name}) for n in rule.get("nextRooms") or []]
+            value, path = max(onward, key=lambda w: w[0], default=(0.0, []))
+            return _room_worth(rule) + value, [str(rule.get("room")), *path]
+
+        best = max(labels, key=lambda name: way(name)[0])
+        return self._explain_option(
+            decision, labels[best], "The dungeon's best way: " + ", ".join(way(best)[1]) + "."
+        )
 
     def _choose_target_player(self, decision: Decision) -> Action | None:
         """A target player chosen for our own effect (a trigger's "target player loses 1 life"):
@@ -1508,6 +1537,24 @@ def _all_on_top_of_our_library(decision: Decision, cards: Sequence[tuple[str, Ca
 def _option_label(action: Action) -> str:
     label = action.label.casefold().strip()
     return label.removeprefix("choose ").strip()
+
+
+def _room_worth(rule: Mapping[str, Any]) -> float:
+    """What a dungeon's room gives us: life the opponent alone loses counts most, for a dungeon
+    gone through again and again wins with it."""
+    worth = 0.0
+    for effect in rule.get("effects") or []:
+        amount = effect.get("amount") or effect.get("count") or effect.get("quantity") or {}
+        amount = float(amount.get("value") or 1) if isinstance(amount, Mapping) else 1.0
+        kind = effect.get("kind")
+        if kind == "loseLife":
+            worth += 5 * amount if (effect.get("player") or {}).get("kind") == "opponentsOf" else -0.5 * amount
+        elif kind in {"sacrificePermanents", "discardCards"}:
+            worth -= 2 * amount
+        else:
+            worth += {"drawCards": 3.0, "createTokens": 2.0, "castAnyNumber": 3.0, "putCounters": 1.0,
+                      "gainLife": 0.5}.get(str(kind), 0.0) * amount
+    return worth
 
 
 def creature_types(type_line: str) -> list[str]:

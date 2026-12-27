@@ -1443,3 +1443,41 @@ async def test_never_blocks_a_menace_attacker_alone_without_a_second_able_blocke
 
     assert (await ForgeReferenceAgent().make_decision(alone)).action_id == "finish"
     assert (await ForgeReferenceAgent().make_decision(paired)).action_id != "finish"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("rooms", "taken"),
+    [(["Goblin Lair", "Mine Tunnels"], "Goblin Lair"), (["Storeroom", "Dark Pool"], "Dark Pool")],
+)
+async def test_a_dungeon_goes_through_the_room_that_drains(rooms: list[str], taken: str) -> None:
+    me = {"kind": "controllerOf", "object": {"kind": "self"}}
+    one = {"kind": "integer", "value": 1}
+
+    def room(name: str, onward: list[str], effect: dict) -> dict:
+        return {"kind": "dungeonRoom", "room": name, "nextRooms": onward, "effects": [effect]}
+
+    mine = {
+        "name": "Lost Mine",
+        "typeLine": "Dungeon",
+        "rules": [
+            room("Goblin Lair", ["Storeroom", "Dark Pool"], {"kind": "createTokens", "quantity": one}),
+            room("Mine Tunnels", ["Dark Pool"], {"kind": "gainLife", "player": me, "amount": one}),
+            room("Storeroom", [], {"kind": "putCounters", "count": one}),
+            room(
+                "Dark Pool",
+                [],
+                {"kind": "loseLife", "amount": one, "player": {"kind": "opponentsOf", "player": me}},
+            ),
+        ],
+    }
+    options = [
+        {"id": name, "kind": "chooseResolution", "label": f"Choose {name}"} for name in rooms
+    ]
+    current = Game({**game().raw, "gamePieces": [mine]}, "p1")
+
+    result = await ForgeReferenceAgent().make_decision(
+        decision("resolutionChoice", options, current)
+    )
+
+    assert result.action_id == taken
