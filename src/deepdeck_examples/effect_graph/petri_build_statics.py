@@ -20,6 +20,7 @@ from .petri_ir import (
     FLAG_KEYWORDS,
     _blocks_only_flyers,
     _creature_count_guards,
+    _gives_free_casts,
     _keyword_abilities,
     _number,
     _threshold_guards,
@@ -475,7 +476,7 @@ class StaticsBuilder(BuilderCore):
                                                conserved=False)
                         self.permissions[f"landsFromGraveyard:{side}"] = place
                         presence.append((place, const(1)))
-                    else:
+                    elif not _gives_free_casts(modifier) or rule.get("condition"):  # those: `_free_casts`
                         self.net.unclassified[f"permission:{kind}:noArc"] += 1
                 elif kind == "prohibitActivation" and _object_sources(modifier) is not None:
                     # "its activated abilities can't be activated": the abilities of an object, not

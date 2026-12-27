@@ -10,8 +10,10 @@ import re
 from collections import Counter, defaultdict
 from collections.abc import Iterable, Mapping
 from dataclasses import replace
+from itertools import combinations_with_replacement
 from typing import Any
 
+from .graph import other
 from .petri_build_effects import EffectsBuilder
 from .petri_ir import (
     COLOR_LETTERS,
@@ -38,6 +40,12 @@ def _chosen_color_amount(rule: Mapping[str, Any]) -> Any:
         if isinstance(mana, Mapping) and mana.get("kind") == "chooseColor" and isinstance(mana.get("amount"), Mapping):
             return mana["amount"]
     return None
+
+
+def _plus(a: Lin | None, b: Lin | None) -> Lin:
+    """The sum of two amounts of mana."""
+    a, b = a or Lin(), b or Lin()
+    return Lin(a.const + b.const, (*a.terms, *b.terms))
 
 
 def _to_controller(player: Any) -> bool:
@@ -290,8 +298,6 @@ class ManaBuilder(EffectsBuilder):
         artifacts you control"): `tap` costs on the chosen objects of a `chooseObjects`. One
         variant per choice of that many ready permanents (the same card may be chosen more than
         once) that the choice's filter accepts, each tapped. No permanent to choose: no activation."""
-        from itertools import combinations_with_replacement
-
         decisions = {str(d.get("id")): d for d in ((rule.get("declaration") or {}).get("decisions") or [])
                      if isinstance(d, Mapping) and d.get("kind") == "chooseObjects"}
         counts: Counter[str] = Counter()
@@ -380,44 +386,78 @@ class ManaBuilder(EffectsBuilder):
                 generic=t.generic, max_fires=t.max_fires, provenance={**t.provenance, "from": zone}))
         return out
 
-    def spell_mana(self, side: str, effects: Any) -> dict[str, tuple[float, float]]:
-        """The mana a spell adds to its controller's pool as it resolves (Dark Ritual), by colour: the fixed
-        amount, and how much more per card of its own name in its controller's graveyard (Rite of Flame).
-        A branch of a condition the net does not read counts for the least of its two sides (Cabal Ritual
-        without threshold). Mana of a colour to choose, or of an amount not read, is counted as unread."""
-        out: dict[str, tuple[float, float]] = {}
-
-        def add(color: str, amount: float, each: float = 0.0) -> None:
-            had = out.get(color, (0.0, 0.0))
-            out[color] = (had[0] + amount, had[1] + each)
-
+    def spell_mana(self, side: str, card: str, effects: Any) -> list[dict[str, Lin]]:
+        """The mana a spell adds to its controller's pool as it resolves (Dark Ritual), by colour,
+        one entry per choice of colours ("two mana in any combination of colours", among those the
+        side's cards ask for). The amount is fixed, or counts the cards of its own name in its
+        controller's graveyard (Rite of Flame) or the opponent's hand (Jeska's Will). A mode gives
+        its mana in the cast that chooses it; a condition the net does not read counts for the least
+        of its two sides (Cabal Ritual without threshold). An amount not read is counted as unread."""
+        out: list[dict[str, Lin]] = [{}]
         for effect in effects or []:
             if not isinstance(effect, Mapping):
                 continue
+            ways: list[dict[str, Lin]] = []
             if effect.get("kind") == "conditional":
-                sides = [self.spell_mana(side, effect.get(branch)) for branch in ("then", "else")]
-                for color in sides[0].keys() & sides[1].keys():
-                    low = min(sides[0][color], sides[1][color])
-                    add(color, *low)
-            elif effect.get("kind") == "addMana" and _to_controller(effect.get("player")):
-                mana = effect.get("mana")
-                if isinstance(mana, str) and re.fullmatch(r"(\{[WUBRGC]\})+", mana):
-                    for color, n in Counter(re.findall(r"[WUBRGC]", mana)).items():
-                        add(color, float(n))
-                elif isinstance(mana, Mapping) and mana.get("kind") == "fixedMana" and str(mana.get("symbol")) in COLORS \
-                        and _own_graveyard_name(mana.get("amount")):
-                    add(str(mana["symbol"]), 0.0, 1.0)
+                chosen = self._mode_taken(effect.get("condition"))
+                if chosen is not None:
+                    ways = self.spell_mana(side, card, effect.get("then" if chosen else "else"))
                 else:
+                    then, other_side = (self.spell_mana(side, card, effect.get(branch)) for branch in ("then", "else"))
+                    if len(then) == len(other_side) == 1:
+                        ways = [{c: min(then[0][c], other_side[0][c], key=lambda w: (w.const, len(w.terms)))
+                                 for c in then[0].keys() & other_side[0].keys()}]
+            elif effect.get("kind") == "addMana" and _to_controller(effect.get("player")):
+                ways = self._added_ways(side, card, effect.get("mana"))
+                if not ways:
                     self.net.unclassified["spellMana:unread"] += 1
+            if ways and ways != [{}]:
+                out = [{c: _plus(had.get(c), way.get(c)) for c in sorted(had.keys() | way.keys())} for had in out for way in ways]
         return out
 
-    def spell_mana_arcs(self, side: str, card: str, rule: Mapping[str, Any]) -> list[tuple[str, Expr]]:
-        """`spell_mana` as arcs of the cast."""
-        out: list[tuple[str, Expr]] = []
-        for color, (fixed, each) in self.spell_mana(side, rule.get("effects")).items():
-            weight = Lin(fixed, ((each, f"gy:{side}:{card}", False),)) if each else const(fixed)
-            out += [(f"mana:{side}:{color}", weight), (f"mana:{side}", weight)]
-        return out
+    def _mode_taken(self, condition: Any) -> bool | None:
+        """Whether the cast being built chooses the mode this condition asks for; None for another condition."""
+        if self._only_mode is None or not isinstance(condition, Mapping) or condition.get("kind") != "selectionContains" \
+                or (condition.get("selection") or {}).get("decisionId") != self._only_mode[0]:
+            return None
+        return str(condition.get("value")) in self._only_mode[1]
+
+    def _added_ways(self, side: str, card: str, mana: Any) -> list[dict[str, Lin]]:
+        """An `addMana` of a spell, one entry per choice of colours; none when it is not read."""
+        if isinstance(mana, str) and re.fullmatch(r"(\{[WUBRGC]\})+", mana):
+            return [{c: Lin(float(n)) for c, n in Counter(re.findall(r"[WUBRGC]", mana)).items()}]
+        if not isinstance(mana, Mapping):
+            return []
+        kind, amount = mana.get("kind"), mana.get("amount")
+        if kind == "fixedMana" and str(mana.get("symbol")) in COLORS:
+            if _own_graveyard_name(amount):
+                return [{str(mana["symbol"]): Lin(0.0, ((1.0, f"gy:{side}:{card}", False),))}]
+            zone = (amount.get("zone") or {}) if isinstance(amount, Mapping) and amount.get("kind") == "countCards" else {}
+            if zone.get("kind") == "hand" and isinstance(amount, Mapping) and not amount.get("where") and (zone.get("player") or {}).get("kind") == "chosenTarget":
+                return [{str(mana["symbol"]): Lin(0.0, ((1.0, f"hand:{other(side)}", False),))}]
+        if isinstance(amount, Mapping) and amount.get("kind") == "integer":
+            amount = amount.get("value")
+        if kind in {"chooseColor", "chooseColors"} and isinstance(amount, int) and not isinstance(amount, bool) and 0 < amount <= 5:
+            colors = self._asked_colors(side)
+            picks = combinations_with_replacement(colors, amount) if kind == "chooseColors" else ((c,) * amount for c in colors)
+            return [{c: Lin(float(n)) for c, n in Counter(pick).items()} for pick in picks]
+        return []
+
+    def _asked_colors(self, side: str) -> str:
+        """The colours the cards of a side ask for in a cost; all five when they ask for none. Mana
+        of a colour nothing asks for pays no more than one of these does."""
+        from .cast_profile import _walk
+
+        asked = {c for d in self.definitions[side].values() for cost in
+                 [d.get("manaCost"), *(v for node in _walk(d.get("rules")) for k, v in node.items() if k != "mana")]
+                 if isinstance(cost, str) for symbol in re.findall(r"\{([^{}]+)\}", cost) for c in symbol if c in "WUBRG"}
+        return "".join(c for c in "WUBRG" if c in asked) or "WUBRG"
+
+    def spell_mana_arcs(self, side: str, card: str, rules: Iterable[Mapping[str, Any]]) -> list[tuple[str, list[tuple[str, Expr]]]]:
+        """`spell_mana` of a spell's abilities as arcs of its cast: (the colours chosen, the arcs), one per choice."""
+        ways = self.spell_mana(side, card, [e for rule in rules for e in rule.get("effects") or []])
+        return [("" if len(ways) == 1 else ":" + "".join(c * int(w.const) for c, w in way.items()),
+                 [(place, w) for c, w in way.items() for place in (f"mana:{side}:{c}", f"mana:{side}")]) for way in ways]
 
     def land_untaps(self, side: str, rule: Mapping[str, Any]) -> list[tuple[str, Expr]]:
         """A spell that untaps up to N lands its controller chooses: N tokens of `untapLands`, each

@@ -128,8 +128,13 @@ def _alternative_cost(t: Transition, actions: list[Action]) -> list[Action]:
     def used(a: Action) -> bool:
         return bool((a.raw.get("decisions") or {}).get("useAlternativeCost"))
 
+    def free(a: Action) -> bool:  # a permanent lets it be cast for no mana (Omniscience)
+        return bool((a.raw.get("decisions") or {}).get("withoutPayingManaCost"))
+
+    if t.provenance.get("free"):
+        return [a for a in actions if free(a)]
     if not (ALTERNATIVE.search(t.id) or t.provenance.get("evoke")):
-        return [a for a in actions if not used(a)] or actions
+        return [a for a in actions if not used(a) and not free(a)] or [a for a in actions if not used(a)] or actions
     mode = "evoke" if t.provenance.get("evoke") else t.provenance.get("alternativeCostMode")
     picked = [a for a in actions if used(a)]
     if isinstance(mode, str):

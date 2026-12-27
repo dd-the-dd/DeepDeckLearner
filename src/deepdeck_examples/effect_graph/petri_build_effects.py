@@ -563,7 +563,9 @@ class EffectsBuilder(StaticsBuilder):
                 _, owner_to, target = str(edge["to"]).split(":", 2)
                 if source == "exile" and _read_in_flicker(ability_card, str(edge.get("provenance", {}).get("path", ""))):
                     continue  # the exiled target comes back: read on each of its variants (`expand_targets`)
-                every = source == "graveyard" and target == "exile" and (q or {}).get("kind") == "all"
+                whole_hand = source == "hand" and target == "graveyard" and (q or {}).get("kind") == "all" and \
+                    ".costs[" in str(edge.get("provenance", {}).get("path", ""))
+                every = whole_hand or source == "graveyard" and target == "exile" and (q or {}).get("kind") == "all"
                 # (a whole graveyard exiled: `graveyards_exiled` takes every card of it)
                 amount = self.quantity(q, owner) if q is not None and not every else const(1)
                 if source == "graveyard" and target == "hand" and _returns_itself(own_rules, index):
@@ -609,6 +611,16 @@ class EffectsBuilder(StaticsBuilder):
                     # additional cost), the whole count, or it cannot be paid (CR 601.2h)
                     at = str(edge.get("provenance", {}).get("path", ""))
                     paid = ".costs[" in at or at.endswith(".cost") or ".cost." in at or ".additionalCosts[" in at
+                    if whole_hand:
+                        # "discard your hand" as the cost of a permanent's ability (Lion's Eye
+                        # Diamond): every card there, by name; an empty hand pays it too
+                        inputs.append((f"hand:{owner}", tokens(f"hand:{owner}")))
+                        outputs += [(place, tokens(f"hand:{owner}")) for place in (f"gy:{owner}", f"discarded:{owner}")]
+                        for held in sorted(self.definitions[owner]):
+                            if held not in self.pieces[owner] and held not in self.faces[owner]:
+                                inputs.append((f"hand:{owner}:{held}", tokens(f"hand:{owner}:{held}")))
+                                outputs.append((f"gy:{owner}:{held}", tokens(f"hand:{owner}:{held}")))
+                        continue
                     discard: Expr = amount if paid else Least(amount, tokens(f"hand:{owner}"))
                     inputs.append((f"hand:{owner}", discard))
                     outputs += [(f"gy:{owner}", discard), (f"discarded:{owner}", discard)]
