@@ -21,6 +21,7 @@ from .petri_ir import (
     _animation,
     _copied_keywords,
     _effect_paths,
+    _exiles_itself,
     _graveyard_keyword,
     _is_type,
     _keywords,
@@ -573,6 +574,11 @@ class EffectsBuilder(StaticsBuilder):
                     inputs += [(f"gy:{side}:{name}", const(1)), (f"gy:{side}", const(1))]
                     outputs += [(f"hand:{side}:{name}", const(1)), (f"hand:{side}", const(1))]
                     continue
+                if source == "graveyard" and target == "exile" and index < len(own_rules) and \
+                        _exiles_itself([own_rules[index]]) and \
+                        ((_node_at(own_rules, str(edge.get("provenance", {}).get("path", ""))) or {})
+                         .get("cards") or {}).get("kind") == "self":
+                    continue  # the spell exiles itself instead of going to the graveyard (`cast`)
                 if edge.get("chooser") not in {None, side} and owner == owner_to == edge.get("chooser") and \
                         source == "graveyard" and target in {"creatures", "permanents"}:
                     # the other player's own pick ("each player returns a creature card from their
@@ -586,6 +592,9 @@ class EffectsBuilder(StaticsBuilder):
                     taken = Least(amount, tokens(f"lib:{owner}"))
                     inputs.append((f"lib:{owner}", taken))
                     outputs += [(f"libOut:{owner}", taken), (f"gy:{owner}", taken)]
+                elif source == "sideboard" and target == "hand" and owner == owner_to:
+                    if self.wished[owner]:  # a wish; with nothing to take, the spell does the rest
+                        picks.append((edge, source, target))
                 elif source in {"library", "graveyard", "hand"} and \
                         target in {"hand", "lands", "creatures", "permanents", "artifacts"} and owner == owner_to:
                     picks.append((edge, source, target))

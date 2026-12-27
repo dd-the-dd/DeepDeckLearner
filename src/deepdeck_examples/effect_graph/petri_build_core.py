@@ -37,6 +37,7 @@ from .petri_ir import (
     _target_power_life,
     _token_key,
     _toughness,
+    _wished,
     _x_in_costs,
 )
 from .petri_kinds import (
@@ -290,7 +291,14 @@ class BuilderCore:
         given = {"me": _main_deck(deck_a), "opponent": _main_deck(deck_b)}
         # a token given with the lists (one in play): a kind of its own, in no library
         tokens = {side: [d for d in deck if d.get("isToken")] for side, deck in given.items()}
-        self.decks = {side: [d for d in deck if not d.get("isToken")] for side, deck in given.items()}
+        main = {side: [d for d in deck if not d.get("isToken")] for side, deck in given.items()}
+        # the sideboard's cards a wish of the main deck can take: cards of the net like the others,
+        # in no library (`side:` counts the copies left outside the game)
+        wished = {"me": _wished(deck_a), "opponent": _wished(deck_b)}
+        self.main = main
+        self.wished = {side: Counter(str(d.get("name", "")) for d in cards) for side, cards in wished.items()}
+        self.decks = {side: [*deck, *({str(d.get("name", "")): d for d in wished[side] if str(d.get("name", "")) not in
+                                      {str(m.get("name", "")) for m in deck}}).values()] for side, deck in main.items()}
         self.definitions: dict[str, dict[str, Mapping[str, Any]]] = {
             side: {str(d.get("name", "")): d for d in deck} for side, deck in self.decks.items()
         }
@@ -481,11 +489,12 @@ class BuilderCore:
                 self.pieces[side].add(name + RETURNED_AS)
         self.recasts: dict[str, tuple[str, str, str]] = {}
         """Per `recast:` place: the owner, the card and the cost it may be cast for from exile."""
+        added = {side: self.decks[side][len(main[side]):] for side in main}
         self.graph = graph if graph is not None else build_effect_graph(  # (an earlier pass's: the same lists)
-            [*deck_a, *(self.definitions["me"][t] for t in sorted({*self.pieces["me"], *self.faces["me"]}))],
-            [*deck_b, *(self.definitions["opponent"][t]
+            [*deck_a, *({**d, "isSideboard": False, "section": "main"} for d in added["me"]), *(self.definitions["me"][t] for t in sorted({*self.pieces["me"], *self.faces["me"]}))],
+            [*deck_b, *({**d, "isSideboard": False, "section": "main"} for d in added["opponent"]), *(self.definitions["opponent"][t]
                         for t in sorted({*self.pieces["opponent"], *self.faces["opponent"]}))])
-        self.counts = {side: Counter(str(d.get("name", "")) for d in deck) for side, deck in self.decks.items()}
+        self.counts = {side: Counter(str(d.get("name", "")) for d in deck) for side, deck in main.items()}
         self._face: dict[tuple[str, str], tuple[str, Expr]] = {}
         self._fuse_choices: set[str] = set()
         """The places of the waiting target choices of fused spells' later halves (`_fused_half`)."""
@@ -620,6 +629,8 @@ class BuilderCore:
     def card_places(self, side: str, name: str) -> None:
         for zone in ("hand", "lib", "bf", "tapped", "new", "gy"):
             self.net.place(f"{zone}:{side}:{name}", "card", side)
+        if copies := self.wished[side].get(name):
+            self.net.wished[self.net.place(f"side:{side}:{name}", "card", side, "outside the game")] = float(copies)
 
     def quantity(self, quantity: Any, side: str) -> Expr:
         """An IR quantity as an arc weight: counts of what the net tracks read its places;
@@ -697,7 +708,7 @@ class BuilderCore:
                     return const(0)
                 return Lin(0.0, tuple((1.0, p, False) for p in sorted(self.net.places)
                                       if p == f"ctr:{owner}:{name}" or p.startswith(f"pctr:{owner}:{name}:")))
-            value = evaluate_quantity(quantity, self.decks.get(side, ()))
+            value = evaluate_quantity(quantity, self.main.get(side, ()))
             if value is not None:
                 return const(round(value, 3))
             self.net.unclassified[f"quantity:{kind}"] += 1

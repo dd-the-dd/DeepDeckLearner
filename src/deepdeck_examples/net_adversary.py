@@ -77,6 +77,7 @@ from .effect_graph.adversarial import (
     Node,
     loop_body,
 )
+from .effect_graph.cast_profile import _walk
 from .effect_graph.comparator import (
     Divergence,
     _keys_of_place,
@@ -89,6 +90,7 @@ from .effect_graph.comparator import (
 )
 from .effect_graph.components import VetoMarginArbiter
 from .effect_graph.petri import APPROX_PREFIX, PetriNet, Transition, marking_from_decision
+from .effect_graph.petri_ir import _outside_game
 from .effect_graph.prune import Pruned, prune
 from .effect_graph.relaxed import Relaxation
 from .effect_graph.search import SearchResult, Step
@@ -1853,6 +1855,21 @@ class AdversarialPlannerAgent(NetPlannerAgent):
                                           f"{action.label or action.id}: the plan dredges {card}.")
         return None
 
+    @staticmethod
+    def _before_the_pick(decision: Decision, options: Sequence[Action]) -> Action | None:
+        """The answer that leads to the card a wish picks, asked before it: "you may" is taken, and
+        "from outside the game or in exile" is the sideboard, the only one the net takes from."""
+        if any(_card_name(decision, i) for a in options for i in _card_ids(decision, a.raw.get("decisions"))):
+            return None  # the options name cards: this is the pick
+        accept = [a for a in options if not _declines(a)]
+        if len(options) == 2 and len(accept) == 1:
+            return accept[0]
+        definition = (decision.raw.get("sourceCard") or {}).get("definition") or {}
+        outside = {str(o.get("label")).casefold() for node in _walk(definition.get("rules")) if node.get("kind") == "chooseOneEffect"
+                   for o in node.get("options") or [] for e in o.get("effects") or []
+                   if e.get("kind") == "chooseCards" and _outside_game(e.get("candidates"))}
+        return next((a for a in options if (a.label or "").casefold().removeprefix("choose ") in outside), None)
+
     def _planned_picks(self, decision: Decision) -> DecisionResponse | None:
         """The targets the planned card chooses once it is cast or activated (`castingTargets`,
         `activationTargets`): the cards the plan's step picks by name, as a multiset. Any instance
@@ -1867,8 +1884,13 @@ class AdversarialPlannerAgent(NetPlannerAgent):
                    if sources & (_names(getattr(decision.card_for(a), "name", None)) | _names(source))]
         if not options:
             return None  # another card's choice (a trigger of an earlier move): not this step's
-        self._picks = None
         choice = decision.choice or {}
+        first = self._before_the_pick(decision, options) if choice.get("kind") != "cardSelection" else None
+        if first is not None:
+            self._explanation = {"kind": decision.kind, "choice": first.label or first.id,
+                                 "reason": f"The plan's step picks {shown}.", "netPlan": {"model": MODEL}}
+            return decision.choose(first)
+        self._picks = None
         slot = choice.get("decisionId")
         for action in options:
             decisions = action.raw.get("decisions") or {}
@@ -2672,7 +2694,8 @@ def _asked(decision: Decision) -> str:
 
 
 def _declines(action: Action) -> bool:
-    return action.kind == "declinePayment" or (action.label or "").casefold().startswith(("decline", "don't", "do not"))
+    asked = (action.label or "").casefold().removeprefix("choose ")  # ("Choose Do not perform the optional effects")
+    return action.kind == "declinePayment" or asked.startswith(("decline", "don't", "do not"))
 
 
 def _named_ids(value: Any, *, players: bool = False) -> set[str]:

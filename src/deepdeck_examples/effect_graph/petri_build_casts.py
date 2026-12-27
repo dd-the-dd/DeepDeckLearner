@@ -16,6 +16,7 @@ from .petri_ir import (
     GRAVEYARD_CASTS,
     X_DECISION,
     _controller_of_self,
+    _exiles_itself,
     _gives_free_casts,
     _is_type,
     _keyword_abilities,
@@ -443,6 +444,8 @@ class CastsBuilder(AttachmentsBuilder):
                 self._kicked = False
             return
         rules = [r for r in definition.get("rules") or [] if isinstance(r, Mapping)]
+        if after == "graveyard" and _exiles_itself(rules):
+            after = "exile"
         choice = _mode_choice(rules) if self._only_mode is None else None
         if choice is not None:
             self.modal_casts(side, name, definition, suffix, reads, extra, mana_cost, choice,

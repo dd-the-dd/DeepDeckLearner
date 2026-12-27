@@ -761,9 +761,22 @@ class CardWalker:
             self.effects(effect.get("else") or [], f"{path}.else", optional=optional)
         elif kind == "chooseOneEffect":
             # Modal: each option may be the one chosen (Pestermite: tap or untap).
+            named: dict[str, list[dict[str, Any]]] = {}
             for o, option in enumerate(effect.get("options") or []):
                 if isinstance(option, Mapping):
                     self.effects(option.get("effects") or [], f"{path}.options[{o}].effects", optional=True)
+                    for inner in option.get("effects") or []:
+                        bound = self.bindings.get(str(inner.get("id"))) if isinstance(inner, Mapping) and \
+                            inner.get("kind") == "chooseCards" else None
+                        if bound and bound.get("zone"):
+                            named.setdefault(str(inner["id"]), []).append(bound)
+            for name, ways in named.items():
+                if len(ways) > 1:
+                    # "from outside the game or in exile" (Karn): one choice, each option its own zone
+                    wheres = [w["where"] for w in ways if w.get("where")]
+                    self.bindings[name] = {
+                        **ways[0], "zones": [{"zone": w["zone"], "where": w.get("where")} for w in ways],
+                        "where": {"kind": "or", "operands": wheres} if len(wheres) == len(ways) else None}
         elif kind == "forEachPlayer":
             self.players[str(effect.get("bind", ""))] = effect.get("players")
             self.effects(effect.get("effects") or [], f"{path}.effects", optional=optional)
