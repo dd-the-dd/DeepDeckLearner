@@ -9,6 +9,7 @@ import pytest
 
 from deepdeck_examples.effect_graph.deck_lines import DeckLine, DeckLines, Seen
 from deepdeck_examples.effect_graph.petri import PetriNet, build_petri_net, initial_marking
+from deepdeck_examples.effect_graph.petri_marking import marking_from_decision
 from deepdeck_examples.effect_graph.resources import Resources
 
 ME = {"kind": "controllerOf", "object": {"kind": "self"}}
@@ -183,3 +184,12 @@ def test_a_hand_of_lands_put_into_play_is_a_line_of_two_cards() -> None:
     hand = Counter({"Bond": 1, "Hunt": 1, "Island": 1, "Forest": 1})
     with_both = lines.assembled(bursts[0], Seen({}, hand, {}, library - hand, 56))
     assert with_both[2] == 1.0 > lines.assembled(bursts[0], Seen({}, {}, {}, library, 60, 7))[2] > 0
+
+
+def test_the_names_of_the_lands_already_in_play_are_counted_at_a_real_position() -> None:
+    lands = [{"instanceId": f"l{i}", "controller": "A", "owner": "A", "tapped": i == 0, "definition": land}
+             for i, land in enumerate((SWAMP, SWAMP, ISLAND, FIELD))]
+    seat = {"life": 20, "libraryCount": 40, "hand": [], "graveyard": []}
+    observation = {"turnNumber": 3, "step": "precombatMain", "activePlayer": 0, "stack": [], "players": [
+        {**seat, "id": "A", "battlefield": lands}, {**seat, "id": "B", "battlefield": []}]}
+    assert marking_from_decision(LANDS, {"playerId": "A", "observation": observation})["landNames:me"] == 3
