@@ -620,7 +620,15 @@ def _base_card_tags(value: Card | Mapping[str, Any]) -> set[str]:
     return tags
 
 
+def _searches_to_exile(definition: Mapping[str, Any]) -> bool:
+    """Does the card search only to exile what it finds, every copy of one card? It finds its caster nothing."""
+    from .effect_graph.petri_build_zones import _named_search, _same_name_exiled
+
+    return _same_name_exiled(definition) is not None or _named_search(definition) is not None
+
+
 def _read_base_card_tags(value: Card | Mapping[str, Any]) -> set[str]:
+    definition = _definition(value)
     type_line = card_type_line(value).casefold()
     text = card_text(value)
     tags: set[str] = set()
@@ -650,7 +658,7 @@ def _read_base_card_tags(value: Card | Mapping[str, Any]) -> set[str]:
         tags.add("card_draw")
     if any(token in text for token in ("scry", "surveil", "look at the top", "cardselection")):
         tags.add("card_selection")
-    if "search" in text and "library" in text:
+    if "search" in text and "library" in text and not _searches_to_exile(definition):
         tags.update(("tutor", "card_selection"))
     if any(
         token in text
