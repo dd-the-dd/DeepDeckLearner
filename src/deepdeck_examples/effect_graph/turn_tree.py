@@ -400,7 +400,7 @@ class TurnTree(_Base):
         """La note de q s'il ne joue plus rien ce tour-ci. `note` compte ce qu'il peut encore jouer: les deux ne se
         comparent pas, et ne rien faire y vaudrait autant que poser son terrain."""
         return s.note(root,s.ferme(m,q),q)
-    def liste(s,seat,m,q,root):
+    def liste(s,seat: Any,m: Any,q: str,root: Any) -> Any:
         """Les coups de q a cette position: [note acquise, transition, etapes, position apres, note si le tour continue]."""
         k=marking_key(m); L=s.coups.get(k)
         if L is None:
