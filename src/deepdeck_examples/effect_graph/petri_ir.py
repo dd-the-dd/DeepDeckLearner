@@ -1050,6 +1050,24 @@ def _creature_count_guards(condition: Any, side: str) -> tuple[list[Guard], list
     return _threshold_guards(f"creatures:{other(side)}", op, _number(right.get("value")))
 
 
+def _imprint(rule: Mapping[str, Any]) -> Mapping[str, Any] | None:
+    """The filter of the card of my hand this permanent may exile with it as it enters ("imprint": Chrome Mox), {} for
+    any card; None for another ability."""
+    asked = (rule.get("effects") or [None])[0]
+    if len(rule.get("effects") or []) != 1 or not isinstance(asked, Mapping) or asked.get("kind") != "optionalEffects":
+        return None
+    done = [e for e in asked.get("effects") or [] if isinstance(e, Mapping)]
+    if [e.get("kind") for e in done] != ["chooseCards", "moveCards"] or not done[1].get("linkToSource") or \
+            (done[1].get("to") or {}).get("kind") != "exile" or (done[1].get("cards") or {}).get("decisionId") != done[0].get("id"):
+        return None
+    source, count = done[0].get("from") or {}, done[0].get("count") or {}
+    ones = [o for o in (count.get("operands") or [count]) if isinstance(o, Mapping) and o.get("kind") == "integer" and o.get("value") == 1]
+    zone = source.get("zone") or {}
+    if not ones or source.get("kind") != "cardsInZone" or zone.get("kind") != "hand" or not _controller_of_self(zone.get("player")):
+        return None
+    return source.get("where") or {}
+
+
 def _own_entry(definition: Mapping[str, Any]) -> tuple[str, Any] | None:
     """What a permanent that may enter tapped asks: ("life", N), "you may pay N life; if you don't, it enters tapped";
     ("tapped if", condition), "it enters tapped unless ..."; None when it asks nothing, or always enters tapped."""

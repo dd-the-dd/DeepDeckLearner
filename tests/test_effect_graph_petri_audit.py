@@ -771,3 +771,25 @@ def test_a_land_enters_untapped_beside_three_islands_and_only_then_triggers() ->
     assert entered["bf:me:Sanctuary"] == 1
     move = next(t.id for t in net.transitions.values() if t.kind == "trigger" and t.card == "Sanctuary" and t.provenance.get("picks") == "Shock")
     assert _do(net, entered, move)["lib:me:Shock"] == 1
+
+
+def test_a_mox_gives_the_colours_of_the_card_exiled_with_it() -> None:
+    held = {"kind": "cardsInZone", "where": {"kind": "not", "operand": {"kind": "cardTypeContains", "value": "Land"}},
+            "zone": {"kind": "hand", "player": ME}}
+    mox = _card("Mox", "Artifact", "{0}", {
+        "kind": "triggeredAbility", "source": SELF, "event": {"kind": "enterBattlefield", "object": SELF},
+        "effects": [{"kind": "optionalEffects", "player": ME, "effects": [
+            {"kind": "chooseCards", "id": "chosen", "from": held, "player": ME,
+             "count": {"kind": "minimum", "operands": [_n(1), {"kind": "countObjects", "objects": held}]}},
+            {"kind": "moveCards", "cards": {"kind": "decisionResult", "decisionId": "chosen"}, "linkToSource": True,
+             "to": {"kind": "exile", "player": {"kind": "ownerOf", "object": {"kind": "candidate"}}}}]}]},
+        _makes({"kind": "linkedExiledCardColors", "amount": 1, "object": {"kind": "cardExiledWithSource", "link": "pair"}}))
+    gold = _spell("Gold", "{R}{G}", {"kind": "drawCards", "count": _n(1), "player": ME})
+    net = build_petri_net([mox, gold, ISLAND], [ISLAND])
+    entered = _do(net, _with(net, {"hand": ["Mox", "Gold", "Island"]}), "cast:me:Mox")
+    assert entered["hand:me"] == 2 and "trigger:me:Mox:0:Island" not in net.transitions
+    lent = _do(net, entered, "trigger:me:Mox:0:Gold")
+    assert (lent["hand:me"], lent["exile:me"]) == (1, 1)
+    assert _do(net, lent, "mana:me:Mox:1:R")["mana:me:R"] == 1 and _do(net, lent, "mana:me:Mox:1:G")["mana:me:G"] == 1
+    bare = _do(net, entered, "trigger:me:Mox:0:declined")
+    assert not any(t.kind == "mana" and t.card == "Mox" and net.enabled(bare, t) for t in net.transitions.values())

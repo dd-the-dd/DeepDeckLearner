@@ -29,6 +29,7 @@ from .petri_ir import (
     _destroys_damaged,
     _entry_discards,
     _events_this_turn,
+    _imprint,
     _is_type,
     _keyword_abilities,
     _keywords,
@@ -279,6 +280,25 @@ def _attached_departure(event: Any) -> tuple[str, ...] | None:
 
 class AbilitiesBuilder(CastsBuilder):
     """Activated and triggered abilities, and the signals that feed triggers."""
+
+    def _imprints(self, side: str, name: str, index: int, where: Mapping[str, Any]) -> None:
+        """"When this enters, you may exile a card from your hand" (`_imprint`): the trigger waits, then names the card
+        exiled (`held:`, which its mana reads: `imprinted_mana`), or exiles none."""
+        from .cast_profile import matches
+
+        waits = self.net.place(f"trig:{side}:{name}:{index}", "event", side, "enters")
+        self.etb[f"{side}:{name}"].append(([], [(waits, const(1))], []))
+        provenance = {"card": name, "ability": index, "path": f"rules[{index}].effects"}
+        self.net.add(Transition(f"trigger:{side}:{name}:{index}:declined", "trigger", side, name, f"{name} trigger declined",
+                                inputs=[(waits, const(1))], provenance={**provenance, "declined": True}))
+        for card, definition in sorted(self.definitions[side].items()):
+            if card in self.pieces[side] or card in self.faces[side] or where and not matches(definition, where):
+                continue
+            self.net.add(Transition(
+                f"trigger:{side}:{name}:{index}:{card}", "trigger", side, name, f"{name} exiles {card}",
+                inputs=[(waits, const(1)), (f"hand:{side}:{card}", const(1)), (f"hand:{side}", const(1))],
+                outputs=[(f"exile:{side}", const(1)), (self.net.place(f"held:{side}:{name}:{side}:{card}", "rule", side), const(1))],
+                provenance={**provenance, "imprints": card}))
 
     def activated(self, side: str, name: str, index: int, rule: Mapping[str, Any]) -> None:
         inputs, outputs, reads, generic, _ = self.costs(side, name, rule)
@@ -596,6 +616,9 @@ class AbilitiesBuilder(CastsBuilder):
             if kind == "enterBattlefield" and obj == "self":
                 if (item.get("entryState") or {}).get("tapped") is False and _own_entry(self.definitions[side][name]) is not None:
                     self.ready_etb[f"{side}:{name}"].append((index, arcs, _optional(rule)))
+                    continue
+                if (imprinted := _imprint(rule)) is not None and rule.get("condition") is None:
+                    self._imprints(side, name, index, imprinted)
                     continue
                 added = _mana_added(rule)
                 if self.ability_counters and rule.get("condition") is None and modes is None and copied is None:
