@@ -205,6 +205,50 @@ def test_an_untap_ability_readies_a_land_and_a_self_pump_stays_on_its_creature()
     assert parse_cost("{1}{S}")["total"] == 2
 
 
+def test_an_untap_ability_reaches_what_it_names_and_nothing_else() -> None:
+    tap: dict[str, Any] = {"kind": "tap", "object": SELF}
+    artifact: dict[str, Any] = {"kind": "cardTypeContains", "value": "Artifact"}
+    rock = {"name": "Rock", "typeLine": "Artifact", "manaCost": "{2}", "rules": [
+        {"kind": "manaAbility", "source": SELF, "costs": [tap],
+         "effects": [{"kind": "addMana", "mana": "{C}{C}{C}", "player": CONTROLLER}]},
+        activated([{"kind": "payMana", "manaCost": "{4}"}], [{"kind": "untapPermanent", "permanent": SELF}])]}
+    key = {"name": "Key", "typeLine": "Artifact", "manaCost": "{1}", "rules": [activated(
+        [{"kind": "payMana", "manaCost": "{1}"}, tap],
+        [{"kind": "untapPermanent", "permanent": {"kind": "chosenTarget", "id": "other"}}],
+        choose("other", {"kind": "permanents", "where": artifact, "excludeSource": True}, kind="chooseTargets"))]}
+    net = build_petri_net([rock, key, BEAR, MOUNTAIN], [BEAR])
+    untaps = {t.id: t.provenance["untaps"] for t in net.transitions.values()
+              if "untaps" in t.provenance and "@gen" not in t.id}
+    # the rock untaps itself, never a land; the key another artifact, never a creature or a land
+    assert untaps == {"act:me:Rock:1": "Rock", "act:me:Key:0^Rock": "Rock", "act:me:Key:0^Key": "Key"}
+    ready = main_phase(net, **{"bf:me:Key": 1, "tapped:me:Rock": 1, "mana:me:R": 1, "mana:me": 1})
+    after = net.fire(ready, "act:me:Key:0^Rock")
+    assert after["bf:me:Rock"] == 1 and after["tapped:me:Key"] == 1 and not after.get("tapped:me:Rock")
+    assert not net.enabled(ready, net.transitions["act:me:Key:0^Key"])  # it does not untap itself
+
+
+def test_counters_and_an_untap_on_one_target_take_the_same_permanent() -> None:
+    target: dict[str, Any] = {"kind": "chosenTarget", "id": "one"}
+    artifact: dict[str, Any] = {"kind": "cardTypeContains", "value": "Artifact"}
+    captain = {"name": "Captain", "typeLine": "Artifact", "manaCost": "{3}", "rules": [activated(
+        [{"kind": "payMana", "manaCost": "{0}"}],
+        [{"kind": "untapPermanent", "permanent": target},
+         {"kind": "conditional", "else": [], "condition": {"kind": "objectMatchesFilter", "object": target, "where": {
+             "kind": "and", "operands": [artifact, CREATURE]}},
+          "then": [{"kind": "putCounters", "counter": "+1/+1", "count": number(1), "permanent": target}]}],
+        choose("one", {"kind": "permanents", "where": {"kind": "or", "operands": [artifact, CREATURE]}},
+               kind="chooseTargets"))]}
+    golem = {**creature("Golem", 2, 2), "typeLine": "Artifact Creature — Golem"}
+    net = build_petri_net([captain, golem, BEAR, MOUNTAIN], [BEAR])
+    marking = main_phase(net, **{"bf:me:Captain": 1, "tapped:me:Golem": 1, "tapped:me:Bear": 1})
+    grown = net.fire(marking, "act:me:Captain:0#me:Golem@tapped")
+    assert grown["bf:me:Golem"] == 1 and grown["boost:me:Golem"] == 1 and grown["tapped:me:Bear"] == 1
+    plain = net.fire(marking, "act:me:Captain:0#unmet^Bear")
+    assert plain["bf:me:Bear"] == 1 and not plain.get("boost:me:Bear") and plain["tapped:me:Golem"] == 1
+    assert "act:me:Captain:0#unmet^Golem" not in net.transitions  # it would take the counter
+    assert not any("#me:Golem" in t and "^" in t for t in net.transitions)
+
+
 def test_counters_on_a_target_change_that_creatures_power_and_toughness() -> None:
     god = creature("Scorpion", 6, 5, activated(
         [{"kind": "payMana", "manaCost": "{1}"}],
