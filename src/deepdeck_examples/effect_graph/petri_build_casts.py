@@ -8,12 +8,13 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import replace
-from itertools import combinations
+from itertools import combinations, combinations_with_replacement
 from typing import Any
 
 from .game_pieces import in_order
 from .graph import other
 from .petri_build_attachments import AttachmentsBuilder
+from .petri_build_statics import _conjuncts
 from .petri_ir import (
     GRAVEYARD_CASTS,
     WAS_CAST,
@@ -21,6 +22,7 @@ from .petri_ir import (
     _cascade,
     _controller_of_self,
     _event_cost,
+    _exiled_to_play,
     _exiles_itself,
     _gives_free_casts,
     _is_type,
@@ -31,6 +33,7 @@ from .petri_ir import (
     _mentions_x,
     _modal_effects,
     _number,
+    _of_opponent,
     _selection_mode,
     _spell_x,
     _split_faces,
@@ -47,6 +50,7 @@ from .petri_zones import IDLE_ZONES, PRIORITY_MOVES, instant_window, sorcery_win
 
 EXILING = "~exiling:"
 RETURNING = "~returning:"
+SACRIFICING = "~sacrificing:"
 """In a cast's name: the card of my hand its alternative cost exiles."""
 
 MAX_CHOSEN = 10
@@ -179,9 +183,12 @@ def _toughness_printed(definition: Mapping[str, Any]) -> float:
     toughness = str(definition.get("toughness", ""))
     return float(toughness) if toughness.lstrip("-").isdigit() else _toughness(definition)
 
+PLAYED_FROM = {"hand": "", "gy": "@gy", "playable": "@exiled"}
+"""What the name of a land play says of the zone it comes from."""
+
 
 class CastsBuilder(AttachmentsBuilder):
-    _flashback_sacrifice: tuple[Any] | None = None
+    _cost_sacrifice: tuple[Any] | None = None
     """The filter of the creature the graveyard cast being built sacrifices, when its cost does."""
 
     """Casts and land plays."""
@@ -230,6 +237,23 @@ class CastsBuilder(AttachmentsBuilder):
                              [*extra, *([(f"hand:{side}:{c}", const(1))] if c else [])], cost or "{0}") for c in paying]
                     if alt.get("returnLand"):
                         ways = self._returning(side, alt["returnLand"], ways)
+                    if alt.get("sacrifice"):
+                        given = alt["sacrifice"]
+                        if any(self._matches(d, given["where"]) for d in self.definitions[side].values() if _is_type(d, "Land")):
+                            ways = self._sacrificing(side, given["where"], given["count"], ways)
+                        elif given["count"] == 1:
+                            self._cost_sacrifice = (given["where"],)
+                            try:
+                                for way in ways:
+                                    self.cast(side, name, definition, *way)
+                            finally:
+                                self._cost_sacrifice = None
+                            continue
+                        else:
+                            self.net.unclassified["alternativeCost:sacrifices"] += 1
+                            continue
+                    if isinstance(alt.get("when"), Mapping) and not asked:
+                        self.free_when.append((side, name, f"cast:{side}:{name}@alt{alt_index}", alt["when"]))
                     variants += ways
                 kicker = _kicker(definition)
                 for suffix, reads, extra, mana_cost in variants:
@@ -248,6 +272,44 @@ class CastsBuilder(AttachmentsBuilder):
             for face, card in sorted(self.faces[side].items()):
                 if face not in self.adventures[side]:
                     self.face_play(side, face, card)
+
+    def _sacrificing(self, side: str, where: Any, count: int, ways: list[Any]) -> list[Any]:
+        """The casts that sacrifice `count` lands (Fireblast: two Mountains): one per set of lands the filter accepts,
+        untapped or tapped, the tapped ones first of two sets that differ by nothing else."""
+        lands = [f"{zone}:{side}:{c}" for c, d in sorted(self.definitions[side].items()) if _is_type(d, "Land") and self._matches(d, where)
+                 for zone in ("tapped", "bf")]
+        return [(f"{suffix}{SACRIFICING}{'+'.join(p.split(':', 2)[2] + ('' if p.startswith('bf:') else '@tapped') for p in chosen)}", reads,
+                 [*extra, *((p, const(1)) for p in chosen), (f"lands:{side}", const(count)), (f"perms:{side}", const(count))], cost)
+                for suffix, reads, extra, cost in ways for chosen in combinations_with_replacement(lands, count)]
+
+    def free_cost_gates(self) -> None:
+        """An alternative cost with a condition ("if it's not your turn", "if you control a Swamp", "if this is the first spell
+        you've cast this game") is only there while it holds. Run once every kind is registered. A condition the net does not
+        read is counted, and left open."""
+        for side, name, prefix, condition in self.free_when:
+            guards: list[Guard] = []
+            for part in _conjuncts(condition):
+                if part.get("kind") == "spellCastOrdinal" and part.get("period") == "game":
+                    cast_before = self.net.place(f"castThisGame:{side}", "counter", side, conserved=False)
+                    guards.append(Guard(cast_before, "<=", const(_number(part.get("ordinal")) - 1)))
+                    continue
+                if part.get("kind") == "playerQuantifier" and part.get("quantifier") == "some" and \
+                        (part.get("players") or {}).get("kind") == "opponentsOf":
+                    part = _of_opponent(part.get("condition") or {})
+                guard = self._activation_gate(side, name, -1, part)
+                read = ([guard], []) if guard is not None else self.condition_read(part, side, name, -1)
+                if read is None:
+                    self.net.unclassified[f"alternativeCost:{part.get('kind')}"] += 1
+                else:
+                    guards += read[0]
+            for t in self.net.transitions.values():
+                if t.kind == "cast" and t.id.startswith(prefix):
+                    t.guards.extend(guards)
+        for side in self.net.players:
+            if f"castThisGame:{side}" in self.net.places:
+                for t in self.net.transitions.values():
+                    if t.kind == "cast" and t.side == side:
+                        t.outputs.append((f"castThisGame:{side}", const(1)))
 
     def _returning(self, side: str, where: Any, ways: list[Any]) -> list[Any]:
         """The casts that return a permanent of `side`'s to its hand (Daze: an Island): one per land the filter
@@ -334,6 +396,64 @@ class CastsBuilder(AttachmentsBuilder):
                 provenance={"card": card, "declined": True}))
         self.given_waits = [Guard(p, "<=", const(0), ORDER) for p in waits]
 
+    def play_exiled(self) -> None:
+        """Cards exiled that their owner may play from there (`_exiled_to_play`: "exile the top two cards of your library, until
+        the end of your next turn you may play those cards"): not in hand, they are played at their cost and their timing
+        from exile (`playable:side:card`), or stay there once the turn is over (`pass_transition`; `playableNext:` those that
+        have one more turn). The cards of the top are named by chance, as draws are, but are no draws."""
+        from .cast_profile import cast_profile
+
+        for side in self.net.players:
+            rules = [r for d in self.definitions[side].values() for r in d.get("rules") or []]
+            if not any(_exiled_to_play(r) is not None for r in rules):
+                continue
+            built = set(self.net.transitions)
+            cards = [c for c, d in sorted(self.definitions[side].items()) if c not in self.pieces[side]
+                     and c not in self.faces[side] and c not in self.borrowed[side] and not _split_faces(d)]
+            for card in cards:
+                definition = self.definitions[side][card]
+                self.net.place(f"playable:{side}:{card}", "rule", side)
+                self.net.place(f"playableNext:{side}:{card}", "rule", side)
+                if _is_type(definition, "Land"):
+                    self.land_play(side, card, definition, zone="playable")
+                elif definition.get("manaCost"):
+                    window = instant_window(side) if cast_profile(definition)["timing"] == "instant" else sorcery_window(side)
+                    self.cast(side, card, definition, "@exiled", [(window, const(1))], [], definition["manaCost"], zone="playable")
+            for t in self.net.transitions.values():
+                if t.id not in built:  # exile counts them
+                    t.inputs = [(f"exile:{side}" if p == f"playable:{side}" else p, w) for p, w in t.inputs]
+            for when in ("now", "next"):
+                kept = [("playableNext", when == "next"), ("playable", True)]
+                request = self.net.place(f"exileReq:{side}:top:{when}", "rule", side)
+                library, prov = f"lib:{side}", {"exiles": request}
+                self.net.add(Transition(
+                    f"exile:{side}:top:{when}:none", "clear", side, None, f"{side} has no card left to exile", urgent=True,
+                    inputs=[(request, tokens(request))], guards=[Guard(request, ">=", const(1)), Guard(library, "<=", const(0))],
+                    provenance=dict(prov)))
+                for card in cards:
+                    if f"{library}:{card}" in self.net.places:
+                        self.net.add(Transition(
+                            f"exile:{side}:top:{when}:{card}", "draw", side, card, f"{side} exiles {card}, to be played from there",
+                            inputs=[(request, const(1)), (library, const(1)), (f"{library}:{card}", const(1))],
+                            outputs=[(f"exile:{side}", const(1)), (f"libOut:{side}", const(1)),
+                                     *((f"{zone}:{side}:{card}", const(1)) for zone, yes in kept if yes)], provenance=dict(prov)))
+                request = self.net.place(f"exileReq:{side}:hand:{when}", "rule", side)
+                hand = f"hand:{side}"
+                held = [c for c in cards if f"{hand}:{c}" in self.net.places]
+                self.net.add(Transition(
+                    f"exile:{side}:hand:{when}", "clear", side, None, f"{side} exiles their hand, to be played from there, and draws",
+                    urgent=True, inputs=[(request, const(1)), (hand, tokens(hand)), *((f"{hand}:{c}", tokens(f"{hand}:{c}")) for c in held)],
+                    outputs=[(f"exile:{side}", tokens(hand)), (self.net.place(f"drawReq:{side}", "rule", side), tokens(hand)),
+                             *((f"{zone}:{side}:{c}", tokens(f"{hand}:{c}")) for zone, yes in kept if yes for c in held)],
+                    provenance={"exiles": request}))
+
+    def exiled_first(self) -> None:
+        """Nobody does anything else while cards are being exiled (CR 608.2). Run once every move is built."""
+        waits = [Guard(p, "<=", const(0), ORDER) for p in sorted(self.net.places) if p.startswith("exileReq:")]
+        for t in self.net.transitions.values() if waits else ():
+            if t.kind == "pass" or t.kind in PRIORITY_MOVES and t.side is not None:
+                t.guards.extend(waits)
+
     def _given_by(self, request: str) -> list[str]:
         """The cards a request may give: those its filter accepts, or those its source may hold (an imprint names them)."""
         side, name, give = self.gives[request]
@@ -406,7 +526,7 @@ class CastsBuilder(AttachmentsBuilder):
         """Flashback and kin: cast from the graveyard for the keyword's cost; the spell is exiled
         after (back to the graveyard with retrace). Escape's "exile N other cards" and a discard
         are extra inputs on the graveyard or hand counts; a creature it sacrifices has a variant per
-        creature (`_flashback_sacrifice`). A cost of several sacrifices is not read: no cast then,
+        creature (`_cost_sacrifice`). A cost of several sacrifices is not read: no cast then,
         rather than one that pays nothing."""
         single = ability.get("cost")
         costs: list[Mapping[str, Any]] = [single] if isinstance(single, Mapping) else []
@@ -438,12 +558,12 @@ class CastsBuilder(AttachmentsBuilder):
             extra.append((f"hand:{side}", const(1)))
         if given and not any(c.get("kind") == "payMana" for c in costs):
             mana_cost = "{0}"  # the sacrifice is the whole cost
-        self._flashback_sacrifice = (given[0].get("where"),) if given else None
+        self._cost_sacrifice = (given[0].get("where"),) if given else None
         try:
             self.cast(side, name, definition, f"@{kind}", [(window, const(1))], extra, mana_cost, zone="gy",
                       after=GRAVEYARD_CASTS[kind])
         finally:
-            self._flashback_sacrifice = None
+            self._cost_sacrifice = None
 
     def modal_casts(self, side: str, name: str, definition: Mapping[str, Any], suffix: str,
                     reads: list[tuple[str, Expr]], extra: list[tuple[str, Expr]], mana_cost: Any,
@@ -568,6 +688,8 @@ class CastsBuilder(AttachmentsBuilder):
         extra = [a for a in extra if a[0] != "life"]
         returned = [p.split(":", 2)[2] for p, _ in extra if RETURNING in suffix and p.startswith((f"bf:{side}:", f"tapped:{side}:"))]
         paid_out = [*paid_out, *((p, const(1)) for land in returned for p in (f"hand:{side}:{land}", f"hand:{side}"))]
+        lands_given = [p.split(":", 2)[2] for p, _ in extra if SACRIFICING in suffix and p.startswith((f"bf:{side}:", f"tapped:{side}:"))]
+        paid_out = [*paid_out, *((p, const(1)) for land in lands_given for p in (f"gy:{side}:{land}", f"gy:{side}"))]
         # the player each chosen mode is aimed at, when it chooses one (`_mode_player`)
         players = {m: p for m in sorted(self._only_mode[1]) if (p := _mode_player(rules, m)) is not None} \
             if self._only_mode else {}
@@ -586,6 +708,7 @@ class CastsBuilder(AttachmentsBuilder):
                         **({"free": suffix.split("@free:", 1)[1].split("#")[0]} if "@free:" in suffix else {}),
                         **({"pitches": suffix.split(EXILING, 1)[1]} if EXILING in suffix else {}),
                         **({"returns": returned} if returned else {}),
+                        **({"landsGiven": lands_given} if lands_given else {}),
                         **({"convoke": True} if convoke else {}),
                         **({"fused": definition["fusedFrom"]} if definition.get("fusedFrom") else {})},
             resets=self.convoke_resets(side) if convoke else [],
@@ -657,7 +780,7 @@ class CastsBuilder(AttachmentsBuilder):
                         for aimed in (edict for player in self.player_variants(variant, side, name)
                                       for edict in self.target_player_edict(player, side, name, spell_rules)):
                             for paid in (self.cost_sacrifices(aimed, side, name, *sacrificed) if sacrificed else [aimed]):
-                                given = self._flashback_sacrifice
+                                given = self._cost_sacrifice
                                 for kicked in (self.own_sacrifices(paid, side, name, given[0], False, counted=False)
                                                if given else self.kicker_sacrifices(paid, side, name, kicker)):
                                     for countered in self._spell_counters(kicked, side, definition):
@@ -901,16 +1024,17 @@ class CastsBuilder(AttachmentsBuilder):
             cases = split
         return cases
 
-    def land_play(self, side: str, name: str, definition: Mapping[str, Any], *, card: str | None = None) -> None:
-        sources: list[tuple[str, list[tuple[str, Expr]]]] = [("hand", [])]
-        if self.permissions.get(f"landsFromGraveyard:{side}"):
+    def land_play(self, side: str, name: str, definition: Mapping[str, Any], *, card: str | None = None,
+                  zone: str = "hand") -> None:
+        sources: list[tuple[str, list[tuple[str, Expr]]]] = [(zone, [])]
+        if zone == "hand" and self.permissions.get(f"landsFromGraveyard:{side}"):
             sources.append(("gy", [(self.permissions[f"landsFromGraveyard:{side}"], const(1))]))
         quiet, always = self._quiet_places(side, name, side, land=True) if \
             self.etb.get(f"{side}:{name}") or self.etb_if.get(f"{side}:{name}") else ([], False)
         for zone, extra_reads in sources:
             for silent in (False, True) if quiet and not always else (always,):
                 t = Transition(
-                    f"play:{side}:{name}{'' if zone == 'hand' else '@gy'}{'~quiet' if silent and not always else ''}",
+                    f"play:{side}:{name}{PLAYED_FROM[zone]}{'~quiet' if silent and not always else ''}",
                     "land", side, name, f"{side} plays {name}",
                     inputs=[(f"{zone}:{side}:{card or name}", const(1)), (f"{zone}:{side}", const(1)),
                             (f"landDrops:{side}", const(1))],

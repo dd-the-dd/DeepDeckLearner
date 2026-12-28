@@ -153,6 +153,7 @@ def _step_pass(net: PetriNet, player: str, step: str, nxt_player: str, nxt_step:
         t.resets.append(f"landDrops:{p}")
         t.resets += [f"attacked:{q}" for q in players]  # "this turn" counts start again
         t.resets += [f"leftThisTurn:{q}" for q in players]
+        t.resets += [place for place in net.places if place.startswith(f"playableNext:{p}:")]  # their last turn (`play_exiled`)
         t.resets += [f"creaturesDied:{q}" for q in players]
         t.resets += [p for p in ("exiledThisTurn", *(f"{count}:{q}" for count in ("creaturesLeft", "drawnThisTurn", "damaged") for q in players)) if p in net.places]
         for q in players:
@@ -191,6 +192,9 @@ def _step_pass(net: PetriNet, player: str, step: str, nxt_player: str, nxt_step:
                         Lin(0.0, ((1.0, hand, False), (-1.0, f"handLimit:{player}", False))))
         t.inputs.append((hand, excess))
         t.outputs.append((f"gy:{player}", excess))
+        # the cards that may no longer be played from exile (`play_exiled`)
+        t.inputs += [(place, Lin(0.0, ((1.0, place, False), (-1.0, place.replace("playable:", "playableNext:", 1), False)), floor=0.0))
+                     for place in net.places if place.startswith("playable:")]
         t.resets += [f"powerEot:{q}" for q in players] + [f"storm:{q}" for q in players]
         # damage wears off, like the mana pool
         t.resets += [f"{zone}:{side}:{kind}" for side, kind in net.kinds for zone in ("dmg", "dmgEach")]

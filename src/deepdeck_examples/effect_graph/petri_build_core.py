@@ -477,6 +477,8 @@ class BuilderCore:
         """The requests of the cards given to cast for free (`giveReq:side:card:...`): whose, the source, which (`given_casts`)."""
         self.nth_draws: dict[str, tuple[str, int]] = {}
         """Triggers on a player's Nth card drawn in a turn: their place, (whose draws, N) (`draw_signals`)."""
+        self.free_when: list[tuple[str, str, str, Mapping[str, Any]]] = []
+        """Alternative costs with a condition (`free_cost_gates`): side, card, how their casts' names start, the condition."""
         self.cast_origins: dict[str, tuple[bool, str]] = {}
         """Triggers on casts from a zone, or from any other (`from_elsewhere`): their place, (from it, the zone)."""
         self.graveyard_etb: dict[str, list[tuple[int, Any, bool]]] = defaultdict(list)
@@ -590,6 +592,8 @@ class BuilderCore:
                     break
         self.listeners: dict[str, list[tuple[str, str, str]]] = defaultdict(list)
         self.enter_suppressions: list[tuple[str, str, str, str, Any]] = []
+        self.abilities_lost: set[str] = set()
+        """The places of the statics by which every creature loses its abilities (`_lose_abilities`)."""
         self._putting: dict[int, tuple[Mapping[str, Any], bool]] = {}
         """Whether each spell rule read so far puts counters or a shield, by its id (`_puts_on_creatures`)."""
         self._quiet = False
@@ -1224,15 +1228,24 @@ class BuilderCore:
                     self.definitions.get(side, {}).get(entering)
                 if body is not None and not self._matches(body, where):
                     continue
-            if entering is not None:
-                quiet, always = self._quiet_places(side, entering, s, land="Land" in kinds and "Creature" not in kinds)
-                if always:
-                    continue
-                weight = arc[1]
-                if quiet and isinstance(weight, Lin):
-                    arc = (arc[0], Lin(weight.const, (*weight.terms, *((-BIG_GUARD, q, False) for q in quiet))))
+            quiet, always = self._quiet_places(side, entering, s, land="Land" in kinds and "Creature" not in kinds) \
+                if entering is not None else ([], False)
+            if always:
+                continue
+            # a creature without abilities notices nothing; what enters without its own still sets off the others'
+            lost = sorted(self.abilities_lost) if self._is_creature(s, card) else []
+            quiet = [*(q for q in quiet if q not in self.abilities_lost), *lost]
+            weight = arc[1]
+            if quiet and isinstance(weight, Lin):
+                arc = (arc[0], Lin(weight.const, (*weight.terms, *((-BIG_GUARD, q, False) for q in quiet))))
             out.append(arc)
         return out
+
+    def _is_creature(self, side: str, card: str) -> bool:
+        if (side, card) in self.net.kinds:
+            return True
+        definition = self.definitions.get(side, {}).get(card)
+        return definition is not None and _is_type(definition, "Creature")
 
     def _fed(self, place: str, side: str, card: str, entering: str | None) -> tuple[str, Expr] | None:
         """The arc a signal puts on trigger `place` of `side`'s `card` (`signal`): its per-kind

@@ -503,6 +503,56 @@ def _gives(rule: Any) -> Give | None:
     return None
 
 
+class Exiled(NamedTuple):
+    """Cards an ability exiles that its controller may play from there, at their cost and their timing, until the end of
+    this turn or of their next one (`lasts`): the top `count` of the library, or the whole hand (`count` None)."""
+
+    count: Any
+    lasts: bool
+    grant: int
+    nodes: frozenset[int]
+
+
+def _exiled_to_play(rule: Any) -> Exiled | None:
+    """The cards a rule exiles for its controller to play (`Exiled`); None when it exiles none, or some the net does not read."""
+    if not isinstance(rule, Mapping):
+        return None
+    nodes = list(_walk_effects(rule.get("effects")))
+    for grant in nodes:
+        action = grant["action"] if isinstance(grant.get("action"), Mapping) else {}
+        lasts = {"untilEndOfCurrentTurn": False, "untilEndOfNextTurn": True}.get(str((grant.get("duration") or {}).get("kind")))
+        named = (action.get("card") or {}).get("binding")
+        if grant.get("kind") != "grantPermission" or action.get("kind") not in {"play", "cast"} or named is None or lasts is None or \
+                action.get("withoutPayingManaCost") or action.get("normalCostsApply") is False or \
+                action.get("alternativeManaCost") or not _controller_of_self(grant.get("player")):
+            continue
+        seen = next((e for e in nodes if e.get("kind") == "bind" and e.get("id") == named and
+                     (e.get("value") or {}).get("kind") == "libraryTopCards"), None)
+        away = next((e for e in nodes if e.get("kind") == "moveCards" and (e.get("to") or {}).get("kind") == "exile" and
+                     ((e.get("cards") or {}).get("binding") == named if seen is not None else e.get("bind") == named)), None)
+        if away is None:
+            continue
+        done = {id(grant), id(away)}
+        if seen is not None and _controller_of_self((seen["value"].get("zone") or {}).get("player")):
+            return Exiled(seen["value"].get("count"), lasts, id(grant), frozenset(done | {id(seen)}))
+        cards = away.get("cards") or {}
+        if cards.get("kind") == "cardsInZone" and not cards.get("where") and (cards.get("zone") or {}).get("kind") == "hand" and \
+                _controller_of_self(cards["zone"].get("player")):
+            again = {id(e) for e in nodes if e.get("kind") == "drawCards" and "countObjects" in repr(e.get("count")) and
+                     f"'{named}'" in repr(e.get("count"))}
+            return Exiled(None, lasts, id(grant), frozenset(done | again))
+    return None
+
+
+def _of_opponent(condition: Any) -> Any:
+    """A condition some opponent meets, about `quantifiedPlayer`: the same about the opponent (there is one)."""
+    if isinstance(condition, Mapping):
+        if condition.get("kind") == "quantifiedPlayer":
+            return {"kind": "opponentsOf", "player": {"kind": "controllerOf", "object": {"kind": "self"}}}
+        return {key: _of_opponent(value) for key, value in condition.items()}
+    return [_of_opponent(x) for x in condition] if isinstance(condition, list) else condition
+
+
 def _dig_count(given: Any) -> tuple[int | None, tuple[int, Any] | None]:
     """How many cards a dig takes: (always, (how many more, under which condition))."""
     if isinstance(given, int):

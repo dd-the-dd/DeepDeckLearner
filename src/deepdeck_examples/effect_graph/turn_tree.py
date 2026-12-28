@@ -23,7 +23,7 @@ from .win_share import ATTACKS, NO_LANDMARKS, put_off
 
 
 class _Base:
-    def __init__(s,e,compte): s.e=e; s.net=e.net; s.c=compte; s.notes={}; s.coups={}; s.trace=None; s.coince=None; s.base=None; s.dus=[t for t in s.net.transitions.values() if (t.kind in('delve','discard','putBack') or t.provenance.get('owes')) and not t.urgent]; s.tirs=[t for t in s.net.transitions.values() if t.kind=='draw' and not t.provenance.get('digs') and not t.provenance.get('gives')]; s.fouilles=s.carte_fouilles(); s.dons,s.offertes=s.carte_dons()
+    def __init__(s,e,compte): s.e=e; s.net=e.net; s.c=compte; s.notes={}; s.coups={}; s.trace=None; s.coince=None; s.base=None; s.dus=[t for t in s.net.transitions.values() if (t.kind in('delve','discard','putBack') or t.provenance.get('owes')) and not t.urgent]; s.tirs=[t for t in s.net.transitions.values() if t.kind=='draw' and not {'digs','gives','exiles'}&set(t.provenance)]; s.exils=s.carte_exils(); s.fouilles=s.carte_fouilles(); s.dons,s.offertes=s.carte_dons()
     def note(s,root: Any,m: Any,q: str) -> float:
         k=marking_key(m)
         if k not in s.notes: s.notes[k]=s.e.signed(s.racine(root,m),m,"me")
@@ -190,6 +190,23 @@ class _Base:
             for p,d in((f"lib:{q}",-1),(f"lib:{q}:{c}",-1),(f"exile:{q}",1),(f"libOut:{q}",1)): n[p]=n.get(p,0)+d
         ordre[q]=[c for i,c in enumerate(L) if i not in pris]+(passees if fond else [])
         return s.net.settle({k:v for k,v in n.items() if v and k!=f"known:{q}" and not k.startswith(f"top:{q}:")})
+    def carte_exils(s) -> Any:
+        """Les demandes d'exiler le dessus de la bibliotheque pour y jouer (`play_exiled`): place -> ses transitions."""
+        D: Any={}
+        for t in s.net.transitions.values():
+            if t.kind=="draw" and t.provenance.get("exiles"): D.setdefault(t.provenance["exiles"],[]).append(t)
+        return D
+    def exile(s,m,ordre):
+        """La carte du dessus exilee, jouable de la. None: rien de tel n'est demande."""
+        r=next((r for r in s.exils if m.get(r,0)>=1),None)
+        if r is None: return None
+        q=r.split(":")[1]; L=ordre[q]; T=[t for t in s.exils[r] if s.net.enabled(m,t)]
+        d=next((t for t in T if t.provenance.get("knownTop")),None)
+        if d is not None: return s.net.settle(s.net.fire(m,d))
+        i=next((i for i,c in enumerate(L) if m.get(f"lib:{q}:{c}",0)>=1),None)
+        if i is None: return s.net.settle({**m,r:0})
+        c=L[i]; ordre[q]=L[i+1:]; d=next((t for t in T if t.card==c),None); s.c["cartes exilees"]+=1
+        return s.net.settle(s.net.fire(m,d) if d is not None else {**m,r:m[r]-1})
     def carte_dons(s) -> Any:
         """(les demandes tirees au sort: place -> carte -> transition; les cartes offertes: place -> ses transitions)."""
         D: Any={}; O: Any={}
@@ -234,6 +251,7 @@ class _Base:
                 if n is not None: m=n; continue
             n=s.fouille(m,ordre)
             if n is None and (s.dons or s.offertes): n=s.donne(m,ordre)
+            if n is None and s.exils: n=s.exile(m,ordre)
             if n is not None: m=n; continue
             q=next((q for q in("me","opponent") if m.get(f"drawReq:{q}",0)>=1),None)
             if q:
@@ -379,7 +397,7 @@ class TurnTree(_Base):
     # -- un sort en deux morceaux
     def coupe(s,t: Any) -> tuple[Any, Any]:
         if t.id not in s.coupes:
-            q=t.side; mien=lambda p:p.split(":")[1:2]==[q] and p.split(":")[0] in("hand","mana","gy","window","storm","once","fired","adventure","exile","landDrops","given","givenAway","copied")
+            q=t.side; mien=lambda p:p.split(":")[1:2]==[q] and p.split(":")[0] in("hand","mana","gy","window","storm","once","fired","adventure","exile","landDrops","given","givenAway","copied","playable")
             rend=t.provenance.get("returns") or (); terre={f"lands:{q}",f"perms:{q}",*(f"{z}:{q}:{c}" for z in("bf","tapped") for c in rend)} if rend else set()
             ci=[(p,w) for p,w in t.inputs if mien(p) or p in terre]; ei=[(p,w) for p,w in t.inputs if not mien(p) and p not in terre]
             vie=[(p,w) for p,w in t.outputs if p in(f"lifeLost:{q}",f"lostAtTurn:{q}") and "@alt" in t.id]; storm=[(p,w) for p,w in t.outputs if p.startswith("storm:") or p.startswith("giveReq:") and p.endswith(":cascade")]

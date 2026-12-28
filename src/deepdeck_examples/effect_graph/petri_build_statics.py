@@ -101,6 +101,13 @@ def _own_grant(modifier: Any) -> bool:
         GRANTED.get(str(modifier.get("keyword")), str(modifier.get("keyword"))) in COMBAT_KEYWORDS
 
 
+def _every_creature(modifier: Mapping[str, Any]) -> bool:
+    """A modifier of every creature in play, of both players and with no other test."""
+    objects = modifier.get("objects") or {}
+    return objects.get("kind") == "permanents" and not objects.get("controller") and not objects.get("excludeSource") and \
+        objects.get("where") == {"kind": "cardTypeContains", "value": "Creature"}
+
+
 def _smaller_cant_block(modifier: Mapping[str, Any]) -> bool:
     """A `blockRestriction` on its own creature whose blockers are the creatures with power less
     than its power ("creatures with power less than this creature's power can't block it")."""
@@ -636,6 +643,15 @@ class StaticsBuilder(BuilderCore):
                         if scope == "attack":
                             objects = modifier.get("objects") or {}
                             self.attack_filters[place] = objects.get("where") if isinstance(objects, Mapping) else None
+                elif kind == "loseAllAbilities" and _every_creature(modifier):
+                    # "creatures lose all abilities": their enter triggers stay silent (`_quiet_places`,
+                    # `enters_signal`); their keywords and activated abilities are not read as lost
+                    self.net.families["prohibition:abilities"] += 1
+                    self.net.unclassified["lost:keywordsAndActivated"] += 1
+                    place = self.net.place(f"prohibit:abilities:{side}:{name}", "prohibition", side, conserved=False)
+                    self.abilities_lost.add(place)
+                    presence.append((place, const(1)))
+                    self.enter_suppressions += [(place, s, side, name, modifier["objects"]["where"]) for s in (side, other(side))]
                 elif kind == "attackTax":
                     # each creature attacking the source's controller costs its controller this much
                     # (CR 508.1h): a generic cost on its attack, not on any spell

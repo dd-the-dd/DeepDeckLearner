@@ -988,3 +988,114 @@ def test_a_copy_of_the_card_a_permanent_holds_is_cast_each_time() -> None:
     m = net.settle(net.fire(m, "cast:me:Bolt@copied"))
     assert m["lifeGained:me"] == 3 and m["storm:me"] == 1
     assert m["held:me:Scepter:me:Bolt"] == 1 and m["exile:me"] == 1 and not m.get("gy:me")
+
+
+def _exiles(count: int, until: str) -> dict[str, Any]:
+    top = {"kind": "boundObjects", "binding": "top"}
+    return {"kind": "spellAbility", "source": SELF, "effects": [
+        {"kind": "bind", "id": "top", "value": {"kind": "libraryTopCards", "count": _n(count), "zone": _zone("library")}},
+        {"kind": "moveCards", "cards": top, "to": {"kind": "exile", "player": {"kind": "ownerOf", "object": {"kind": "candidate"}}}},
+        {"kind": "grantPermission", "player": ME, "duration": {"kind": until}, "action": {
+            "kind": "play", "card": top, "normalCostsApply": True, "normalTimingApplies": True}}]}
+
+
+def _to_step(net: Any, m: dict[str, float], side: str, step: str) -> dict[str, float]:
+    while m.get(f"phase:{side}:{step}", 0) < 1:
+        for request in [p for p in m if p.startswith("drawReq:") and m[p] > 0]:
+            m = {**m, request: 0.0}  # (which card is drawn does not matter here)
+        m = net.settle(net.fire(m, next(t for t in net.transitions.values() if t.kind == "pass" and net.enabled(m, t))))
+    return m
+
+
+def test_cards_exiled_from_the_top_are_played_from_exile_while_they_may_be() -> None:
+    for until, turns in (("untilEndOfCurrentTurn", 0), ("untilEndOfNextTurn", 1)):
+        impulse = _card("Impulse", "Sorcery", "{1}{R}", _exiles(2, until))
+        net = build_petri_net([impulse] * 4 + [BOLT] * 8 + [_card("Hill", "Land")] * 8, [BOLT] * 20)
+        m = net.settle(net.fire(_me_first(net, hand__me=1, hand__me__Impulse=1, mana__me=3, mana__me__R=3, landDrops__me=1,
+                                          lib__me=9, lib__me__Bolt=5, lib__me__Hill=4), "cast:me:Impulse"))
+        assert not any(net.enabled(m, t) for t in net.transitions.values() if t.kind == "pass")
+        for card in ("Bolt", "Hill"):
+            m = net.settle(net.fire(m, next(t for t in net.transitions.values() if t.kind == "draw" and t.card == card
+                                            and t.provenance.get("exiles") and net.enabled(m, t))))
+        assert (m["exile:me"], m.get("hand:me", 0), m["lib:me"], m["playable:me:Bolt"], m["playable:me:Hill"]) == (2, 0, 7, 1, 1)
+        played = net.settle(net.fire(net.settle(net.fire(m, "play:me:Hill@exiled")), "cast:me:Bolt@exiled"))
+        assert (played["lifeGained:me"], played["lands:me"], played["gy:me:Bolt"], played.get("exile:me", 0)) == (3, 1, 1, 0)
+        mine = _to_step(net, _to_step(net, m, "opponent", "main1"), "me", "main1")
+        assert mine.get("playable:me:Bolt", 0) == turns and mine["exile:me"] == 2  # still in exile, playable or not
+        assert not _to_step(net, mine, "opponent", "main1").get("playable:me:Bolt")
+
+
+def test_a_hand_exiled_to_be_played_draws_as_many() -> None:
+    hex_magic = _card("Hex", "Sorcery", "{R}", {"kind": "spellAbility", "source": SELF, "effects": [
+        {"kind": "moveCards", "bind": "gone", "cards": {"kind": "cardsInZone", "zone": _zone("hand")},
+         "to": {"kind": "exile", "player": ME}},
+        {"kind": "drawCards", "player": ME, "count": {"kind": "countObjects", "objects": {"kind": "boundObjects", "binding": "gone"}}},
+        {"kind": "grantPermission", "player": ME, "duration": {"kind": "untilEndOfNextTurn"}, "action": {
+            "kind": "play", "card": {"kind": "boundObjects", "binding": "gone"}, "normalCostsApply": True}}]})
+    net = build_petri_net([hex_magic] * 4 + [BOLT] * 16, [BOLT] * 20)
+    m = net.settle(net.fire(_me_first(net, hand__me=3, hand__me__Hex=1, hand__me__Bolt=2, mana__me=1, mana__me__R=1, lib__me=9,
+                                      lib__me__Bolt=9), "cast:me:Hex"))
+    assert (m["playable:me:Bolt"], m["exile:me"], m["drawReq:me"], m.get("hand:me", 0)) == (2, 2, 2, 0)
+
+
+def _instead(costs: list[Any], condition: Any = None) -> dict[str, Any]:
+    return {"kind": "keywordAbility", "source": SELF, "ability": {
+        "kind": "alternativeCost", "costs": costs, **({"condition": condition} if condition else {})}}
+
+
+def test_a_free_cost_waits_for_its_condition() -> None:
+    """Free only on the other player's turn, with a Swamp, or as the first spell of the game."""
+    draws = {"kind": "spellAbility", "source": SELF, "effects": [DRAW]}
+    swamp = _card("Swamp", "Basic Land — Swamp", "", _makes("{B}"))
+    negation = _card("Negation", "Instant", "{1}{U}{U}", _instead(
+        [{"kind": "exileCard", "where": {"kind": "colorContains", "value": "Blue"}, "zone": _zone("hand")}],
+        {"kind": "notYourTurn"}), draws)
+    snuff = _card("Snuff", "Instant", "{3}{B}", _instead(
+        [{"kind": "payLife", "amount": _n(4), "player": ME}],
+        {"kind": "compare", "operator": ">=", "right": _n(1), "left": {
+            "kind": "countPermanents", "excludeSource": False, "player": ME,
+            "where": {"kind": "subtypeContains", "value": "Swamp"}}}), draws)
+    once = _card("Once", "Instant", "{1}{G}", _instead([], {
+        "kind": "spellCastOrdinal", "ordinal": 1, "period": "game", "spell": SELF}), draws)
+    net = build_petri_net([negation, snuff, once] * 4 + [swamp] * 8, [BEAR] * 20)
+
+    def free(marking: dict[str, float], name: str) -> bool:
+        return any(net.enabled(marking, t) for t in net.transitions.values() if t.id.startswith(f"cast:me:{name}@alt0"))
+
+    hand = {"hand": ["Negation", "Negation", "Snuff", "Once"]}
+    mine = _with(net, hand)
+    assert not free(mine, "Negation") and not free(mine, "Snuff") and free(mine, "Once")
+    theirs = {p: n for p, n in _with(net, hand).items() if not p.startswith("phase:me:")}
+    assert free({**theirs, "phase:opponent:main1": 1.0}, "Negation")
+    assert free(_with(net, {**hand, "bf": ["Swamp"]}), "Snuff")
+    assert not free(_with(net, hand, castThisGame__me=1), "Once")
+
+
+def test_a_spell_paid_with_two_lands_sacrifices_them() -> None:
+    mountain = _card("Mountain", "Basic Land — Mountain", "", _makes("{R}"))
+    blast = _card("Blast", "Instant", "{4}{R}{R}", _instead([
+        {"kind": "sacrificePermanent", "count": _n(2), "where": {"kind": "subtypeContains", "value": "Mountain"}}]),
+        {"kind": "spellAbility", "source": SELF, "effects": [DRAW]})
+    net = build_petri_net([blast] * 4 + [mountain] * 16, [BEAR] * 20)
+    ways = [t for t in net.transitions.values() if t.id.startswith("cast:me:Blast@alt0")]
+    assert not any(net.enabled(_with(net, {"hand": ["Blast"], "bf": ["Mountain"]}, perms__me=1, lands__me=1), t) for t in ways)
+    two = _with(net, {"hand": ["Blast"], "bf": ["Mountain"], "tapped": ["Mountain"]}, perms__me=2, lands__me=2)
+    done = _do(net, two, next(t.id for t in ways if net.enabled(two, t)))
+    assert (done["gy:me:Mountain"], done.get("perms:me", 0)) == (2, 0)
+
+
+def test_a_creature_that_lost_its_abilities_triggers_nothing() -> None:
+    enters = {"kind": "enterBattlefield", "object": SELF}
+    drain = {"kind": "loseLife", "player": {"kind": "opponent", "of": ME}, "amount": _n(3)}
+    herald = _card("Herald", "Creature — Human", "{0}", {
+        "kind": "triggeredAbility", "source": SELF, "event": enters, "effects": [drain]}, power="1", toughness="1")
+    dress = _card("Dress", "Enchantment", "{0}", {
+        "kind": "staticAbility", "source": SELF, "modifiers": [{"kind": "loseAllAbilities", "objects": {
+            "kind": "permanents", "where": CREATURE}}]})
+    net = build_petri_net([herald, dress] * 10, [BEAR] * 20)
+    alone = _do(net, _with(net, {"hand": ["Herald"]}), "cast:me:Herald")
+    assert alone["lifeLost:opponent"] == 3
+    dressed = _do(net, _with(net, {"hand": ["Herald", "Dress"]}), "cast:me:Dress")
+    assert not net.enabled(dressed, net.transitions["cast:me:Herald"])
+    quiet = _do(net, dressed, "cast:me:Herald~quiet")
+    assert quiet["new:me:Herald"] == 1 and not quiet.get("lifeLost:opponent")
