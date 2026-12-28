@@ -26,8 +26,8 @@ from .petri_ir import (
     _number,
     _own_counter,
 )
-from .petri_kinds import UNKNOWN_KINDS, counted_kind
-from .petri_net import ORDER, Expr, Guard, Least, Lin, Transition, const, tokens
+from .petri_kinds import UNKNOWN_KINDS, counted_kind, in_play_places
+from .petri_net import BIG_GUARD, ORDER, Expr, Guard, Least, Lin, Transition, const, tokens
 from .petri_turn import life_payable
 from .petri_zones import COLORS, IDLE_ZONES, SACRIFICE_ZONES, phase_place
 
@@ -103,6 +103,17 @@ def _symbol_choices(mana_cost: Any) -> list[tuple[str, list[str]]]:
 
 OUT_OF_PLAY = frozenset({"hand", "gy", "lib", "libSeen", "exile", "known", "discarded"})
 """Places of a card that is not on the battlefield."""
+
+
+def _delve_counted(definition: Mapping[str, Any]) -> Any:
+    """The filter of the cards exiled with delve that a creature enters with a +1/+1 counter for, or None."""
+    from .cast_profile import _walk
+
+    return next((n["count"].get("where") or {} for r in definition.get("rules") or [] if isinstance(r, Mapping)
+                 and r.get("kind") == "replacementEffect" for n in _walk(r.get("replacement"))
+                 if n.get("kind") == "putEnteringCounters" and n.get("counter") == "+1/+1" and
+                 (n.get("count") or {}).get("kind") == "countDecisionCardsMatching" and
+                 n["count"].get("decisionId") == "delveCards"), None)
 
 
 class ManaBuilder(EffectsBuilder):
@@ -845,6 +856,7 @@ class ManaBuilder(EffectsBuilder):
                              for r in definition.get("rules") or [])
                       or {str(a.get("kind")) for a in _keyword_abilities(definition)} & {*GRAVEYARD_CASTS, "dredge"}}
             used[side] = sorted(n for n in names if f"{gy}{n}" in self.net.places)
+        counting: dict[str, list[str]] = {}
         for t in casts:
             generic = t.generic[1] if t.generic else None
             if not isinstance(generic, Lin) or generic.terms:
@@ -852,6 +864,13 @@ class ManaBuilder(EffectsBuilder):
                 continue
             side = str(t.side)
             request = self.net.place(f"delveReq:{side}", "rule", side)
+            counted = _delve_counted(self.definitions.get(side, {}).get(str(t.card)) or {})
+            if counted is not None:
+                # what it exiles counts ("a +1/+1 counter for each instant and sorcery card exiled with it"): a request
+                # of its own, in which each of those cards is named
+                request = self.net.place(f"delveReq:{side}@{t.card}", "rule", side)
+                counting[request] = [c for c, d in sorted(self.definitions[side].items())
+                                     if self._matches(d, counted) and f"gy:{side}:{c}" in self.net.places]
             for k in range(1, int(generic.const) + 1):
                 left = generic.const - k
                 self.net.add(replace(
@@ -861,10 +880,18 @@ class ManaBuilder(EffectsBuilder):
                     guards=[*t.guards, Guard(f"gy:{side}", ">=", const(float(k)))],
                     generic=(side, Lin(left, (), floor=0.0)) if left > 0 else None,
                     provenance={**t.provenance, "delve": k}))
-        for side in sides:
-            request, graveyard = f"delveReq:{side}", f"gy:{side}"
+        for request in [*(f"delveReq:{side}" for side in sides), *counting]:
+            side, _, spell = request.split(":", 1)[1].partition("@")
+            graveyard, counts = f"gy:{side}", counting.get(request, [])
+            base = f"delve:{side}{'@' + spell if spell else ''}"
             if request not in self.net.places:
                 continue
+
+            def grown(card: str, spell: str = spell, side: str = side, counts: list[str] = counts) -> list[tuple[str, Expr]]:
+                """The +1/+1 counter the spell enters with for `card`, exiled as it is cast."""
+                return [(f"{on}:{side}:{spell}", const(1)) for on in ("boost", "tough", "ctr")
+                        if on != "ctr" or f"ctr:{side}:{spell}" in self.net.places] if card in counts else []
+
             exile = self.net.place(f"exile:{side}", "zone", side)
             waits = Guard(request, "<=", const(0), ORDER)
             for t in self.net.transitions.values():
@@ -875,24 +902,62 @@ class ManaBuilder(EffectsBuilder):
             unnamed = dict(inputs=[(request, const(1)), (graveyard, const(1))], outputs=[(exile, const(1))],
                            provenance={"request": request})
             if side != "me":
-                self.net.add(Transition(f"delve:{side}", "delve", side, None, f"{side} exiles a card (delve)",
-                                        urgent=True, **unnamed))  # type: ignore[arg-type]
+                self.net.add(Transition(base, "delve", side, None, f"{side} exiles a card (delve)", urgent=True,
+                                        guards=[Guard(f"{graveyard}:{c}", "<=", const(0)) for c in counts],
+                                        **unnamed))  # type: ignore[arg-type]
+                for c in counts:  # (those that count first: their creature is the bigger)
+                    self.net.add(Transition(
+                        f"{base}:{c}", "delve", side, c, f"{side} exiles {c} (delve)", urgent=True,
+                        inputs=[(request, const(1)), (graveyard, const(1)), (f"{graveyard}:{c}", const(1))],
+                        outputs=[(exile, const(1)), *grown(c)], provenance={"delves": c, "request": request}))
                 continue
-            kept = tuple((1.0, f"{graveyard}:{c}", False) for c in used[side])
+            shown = sorted({*used[side], *counts})
+            kept = tuple((1.0, f"{graveyard}:{c}", False) for c in shown)
             spare = Guard(graveyard, ">=", Lin(1.0, kept))
             self.net.add(Transition(  # no card with a use there: no choice
-                f"delve:{side}:spare", "delve", side, None, f"{side} exiles a card with no use there (delve)",
+                f"{base}:spare", "delve", side, None, f"{side} exiles a card with no use there (delve)",
                 guards=[spare, *(Guard(p, "<=", const(0)) for _, p, _ in kept)], urgent=True,
                 **unnamed))  # type: ignore[arg-type]
             if kept:
                 self.net.add(Transition(
-                    f"delve:{side}:spare?", "delve", side, None, f"{side} exiles a card with no use there (delve)",
+                    f"{base}:spare?", "delve", side, None, f"{side} exiles a card with no use there (delve)",
                     guards=[spare], **unnamed))  # type: ignore[arg-type]
-            for c in used[side]:
+            for c in shown:
                 self.net.add(Transition(
-                    f"delve:{side}:{c}", "delve", side, c, f"{side} exiles {c} (delve)",
+                    f"{base}:{c}", "delve", side, c, f"{side} exiles {c} (delve)",
                     inputs=[(request, const(1)), (graveyard, const(1)), (f"{graveyard}:{c}", const(1))],
-                    outputs=[(exile, const(1))], provenance={"delves": c, "request": request}))
+                    outputs=[(exile, const(1)), *grown(c)], provenance={"delves": c, "request": request}))
+
+    def graveyard_leave_counters(self) -> None:
+        """"Whenever a <filter> card leaves your graveyard, put a +1/+1 counter on this creature": every move that takes
+        such a card out of that graveyard, by name or with the whole of it, makes the creatures of its kind there as
+        much bigger. Those exiled to pay for the creature itself left before it was there."""
+        for side in self.net.players:
+            for name, definition in self.definitions.get(side, {}).items():
+                for rule in definition.get("rules") or []:
+                    event = rule.get("event") or {} if isinstance(rule, Mapping) else {}
+                    effects = rule.get("effects") or [] if event.get("kind") == "cardsLeftGraveyard" else []
+                    if len(effects) != 1 or effects[0].get("kind") != "putCounters" or effects[0].get("counter") != "+1/+1" or \
+                            (effects[0].get("permanent") or {}).get("kind") != "self" or rule.get("condition") or \
+                            not _to_controller(event.get("player")) or (side, name) not in self.net.kinds:
+                        continue
+                    each = _number((effects[0].get("count") or {}).get("value"))
+                    cards = {f"gy:{side}:{c}" for c, d in self.definitions[side].items()
+                             if f"gy:{side}:{c}" in self.net.places and self._matches(d, event.get("where"))}
+                    kinds = [k for (q, k), info in self.net.kinds.items() if q == side and info.get("card", k) == name]
+                    self.net.unclassified["trigger:cardsLeftGraveyard"] -= 1
+                    for t in self.net.transitions.values():
+                        if t.provenance.get("request") == f"delveReq:{side}@{name}":
+                            continue
+                        left = [w for p, w in t.inputs if p in cards] + [tokens(p) for p in t.resets if p in cards]
+                        for kind in kinds if left else []:
+                            there = Lin(0.0, tuple((BIG_GUARD, p, False) for p in in_play_places(self.net, side, kind)))
+                            for on in ("boost", "tough", "ctr"):
+                                place = f"{on}:{side}:{kind}"
+                                if on == "ctr" and place not in self.net.places:
+                                    continue
+                                t.outputs += [(place, Least(w, there)) for w in left for _ in range(int(each))]
+        self.net.unclassified += Counter()  # (drops what is read after all)
 
     def untaps_at_once(self) -> None:
         """"Untap up to N lands" is chosen in full as the spell resolves (CR 608.2): while its

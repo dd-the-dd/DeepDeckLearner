@@ -5,6 +5,7 @@ the Engine's compiled definitions (`game_pieces.json`, its source named inside),
 from __future__ import annotations
 
 import json
+from collections.abc import Iterable, Mapping
 from functools import cache
 from pathlib import Path
 from typing import Any
@@ -14,6 +15,46 @@ from typing import Any
 def _definitions() -> dict[str, dict[str, Any]]:
     data = json.loads((Path(__file__).with_name("game_pieces.json")).read_text("utf-8"))
     return {str(key).lower(): value for key, value in data["definitions"].items()}
+
+
+def separate_modes(definition: Mapping[str, Any]) -> Mapping[str, Any]:
+    """A card whose caster "may choose the same mode more than once" (CR 700.2d), each time a mode may be chosen
+    made a mode of its own (`mode1`, `mode1*2`, `mode1*3`): its effects are then conditioned on one choice, as
+    those of any modal card. Any other card is returned as it is."""
+    def repeats(rule: Any) -> dict[str, int]:
+        decisions = (rule.get("declaration") or {}).get("decisions") or [] if isinstance(rule, Mapping) else []
+        return {str(d.get("id")): int(top.get("value", 0) if isinstance(top := d.get("maximum") or 0, Mapping) else top)
+                for d in decisions if isinstance(d, Mapping) and d.get("kind") == "chooseModes" and d.get("allowRepeated")}
+
+    def read(node: Any, most: Mapping[str, int]) -> Any:
+        if isinstance(node, list):
+            return [read(item, most) for item in node]
+        if not isinstance(node, Mapping):
+            return node
+        if node.get("kind") == "selectionCountAtLeast" and (node.get("selection") or {}).get("decisionId") in most:
+            nth = node.get("minimum")
+            nth = int(nth.get("value", 1) if isinstance(nth, Mapping) else nth or 1)
+            return {"kind": "selectionContains", "selection": node["selection"], "value": _nth_mode(node.get("value"), nth)}
+        if node.get("kind") == "chooseModes" and str(node.get("id")) in most:
+            return {**node, "options": [_nth_mode(o, n + 1) for o in node.get("options") or []
+                                        for n in range(most[str(node["id"])])]}
+        return {key: read(value, most) for key, value in node.items()}
+
+    rules = definition.get("rules") or []
+    if not any(repeats(rule) for rule in rules):
+        return definition
+    return {**definition, "rules": [read(rule, most) if (most := repeats(rule)) else rule for rule in rules]}
+
+
+def _nth_mode(mode: Any, nth: int) -> str:
+    return f"{mode}*{nth}" if nth > 1 else str(mode)
+
+
+def in_order(modes: Iterable[str]) -> bool:
+    """Whether a set of `separate_modes` names a choice once: the second time a mode is chosen comes with the first."""
+    chosen = set(modes)
+    return all(nth == "2" and mode in chosen or f"{mode}*{int(nth) - 1}" in chosen
+               for mode, _, nth in (m.partition("*") for m in chosen) if nth)
 
 
 def game_piece(name: str) -> dict[str, Any] | None:
