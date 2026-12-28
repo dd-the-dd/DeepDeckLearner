@@ -1335,14 +1335,29 @@ class ZonesBuilder(TargetsBuilder):
     def artifacts_leave(self) -> None:
         """An artifact or a land that leaves the battlefield (a creature or not: destroyed, sacrificed,
         exiled or bounced) leaves its controller's artifact or land count too, as it entered it
-        (`enter_arcs`). Run once every move that takes a permanent away is built."""
+        (`enter_arcs`); one that changes control goes from one count to the other. Run once every move that
+        takes a permanent away is built."""
+        def counts(side: str, kind: str) -> list[tuple[str, str]]:
+            """The counts a permanent is in, and their names for the other player."""
+            card = str((self.net.kinds.get((side, kind)) or {}).get("card") or kind)
+            definition = self.definitions.get(_other(side) if kind.startswith("stolen:") else side, {}).get(card) or {}
+            return [(f"{count}:{side}", f"{count}:{_other(side)}") for card_type, count in (
+                ("Artifact", "artifacts"), ("Land", "lands")) if _is_type(definition, card_type)]
+
         for t in self.net.transitions.values():
             gone: Counter[str] = Counter()
             for side, kind, _ in self._leaving(t):
-                info = self.net.kinds.get((side, kind))
-                definition = self.definitions.get(side, {}).get(str((info or {}).get("card") or kind)) or {}
-                gone.update(count for card_type, count in (("Artifact", f"artifacts:{side}"), ("Land", f"lands:{side}"))
-                            if _is_type(definition, card_type) and count in self.net.places)
+                gone.update(count for count, _ in counts(side, kind) if count in self.net.places)
+            for place, w in list(t.inputs):
+                zone, _, rest = place.partition(":")
+                seat = (rest.partition(":")[0], rest.partition(":")[2]) if zone in BATTLEFIELD_ZONES else self._in_combat(place)
+                if seat is None or not seat[1] or (w.constant() or 0) <= 0 or not self._changes_control(t, *seat):
+                    continue
+                for count, theirs in counts(*seat):
+                    if count in self.net.places:
+                        gone[count] += 1
+                    if theirs in self.net.places:
+                        t.outputs.append((theirs, const(1)))
             for count, leaving in gone.items():
                 taken = [w.constant() for p, w in t.inputs if p == count]
                 missing = 0.0 if None in taken else leaving - sum(w for w in taken if w is not None)

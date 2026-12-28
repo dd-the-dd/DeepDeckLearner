@@ -60,3 +60,29 @@ def test_a_stolen_creature_keeps_its_attack_trigger() -> None:
     marking = _attack(net, "me", "stolen:Sentry")
     assert marking.get("lifeLost:opponent") == 1 and not marking.get("lifeLost:me")
     assert not _attack(net, "me", "stolen:Sentry", **{"bf:opponent:Sentry": 1}).get("lifeLost:opponent")
+
+
+def test_a_stolen_earthbent_land_comes_back_to_its_owner() -> None:
+    land = {"kind": "chosenTarget", "id": "earthbendLand"}
+    island = {"name": "Island", "typeLine": "Basic Land — Island", "manaCost": "", "rules": []}
+    cub = {"name": "Cub", "typeLine": "Creature — Badger", "manaCost": "{G}", "power": "2", "toughness": "2", "rules": [{
+        "kind": "triggeredAbility", "source": SELF, "event": {"kind": "enterBattlefield", "object": SELF},
+        "effects": [{"kind": "putCounters", "counter": "+1/+1", "count": {"kind": "integer", "value": 1}, "permanent": land},
+                    {"kind": "emitAbilitySignal", "abilityId": "earthbend", "player": CONTROLLER}],
+        "declaration": {"kind": "castingDeclaration", "decisions": [{
+            "kind": "chooseTargets", "id": "earthbendLand", "minimum": 1, "maximum": 1,
+            "candidates": {"kind": "permanents", "controller": CONTROLLER,
+                           "where": {"kind": "cardTypeContains", "value": "Land"}}}]}}]}
+    net = build_petri_net([SEIZE], [cub, island])  # (the land's card is the opponent's only)
+    kind = "Island+earth"
+    start = initial_marking(net, active="me", step="main1")
+    start.update({f"bf:opponent:{kind}": 1, f"boost:opponent:{kind}": 1, f"tough:opponent:{kind}": 1,
+                  "lands:opponent": 1, "creatures:opponent": 1, "perms:opponent": 1,
+                  "hand:me": 1, "hand:me:Seize": 1, "mana:me": 3, "mana:me:R": 3})
+    stolen = net.settle(net.fire(start, f"cast:me:Seize@{kind}"))
+    assert (stolen[f"bf:me:stolen:{kind}"], stolen["lands:me"], stolen.get("lands:opponent", 0)) == (1, 1, 0)
+    blocking = {**stolen, f"blocking:me:stolen:{kind}": 1, f"dmg:me:stolen:{kind}": 5}
+    del blocking[f"bf:me:stolen:{kind}"]
+    back = net.settle(blocking)
+    assert (back["tapped:opponent:Island"], back["lands:opponent"], back["perms:opponent"]) == (1, 1, 1)
+    assert not any(back.get(p) for p in ("lands:me", "creatures:me", "perms:me", "gy:me:Island", "gy:opponent:Island"))
