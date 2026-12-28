@@ -13,7 +13,8 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
-from .petri import Expr, Least, Transition, Unless
+from .petri import Expr, Transition
+from .petri_net import expr_reads
 from .relaxed import INF, HResult, Relaxation
 
 
@@ -38,13 +39,9 @@ class Landmarks:
 
 
 def expr_places(e: Expr) -> set[str]:
-    """Every place a weight reads. `Expr.places` gives the places whose growth moves it; an
-    `Unless` also reads its own place (the weight drops to 0 once it holds a token)."""
-    if isinstance(e, Unless):
-        return {e.place} | expr_places(e.inner)
-    if isinstance(e, Least):
-        return expr_places(e.a) | expr_places(e.b)
-    return e.places()
+    """Every place a weight reads (`expr_reads`). `Expr.places` gives the places a relaxation looks at: neither
+    a tax nor the place of an `Unless`, which both change what is paid."""
+    return expr_reads(e)
 
 
 def arcs_of(t: Transition) -> tuple[frozenset[str], frozenset[str]]:

@@ -10,7 +10,9 @@ import pytest
 
 from deepdeck_examples.effect_graph import mover as mover_module
 from deepdeck_examples.effect_graph.adversarial import AndOrSearch
+from deepdeck_examples.effect_graph.landmarks import expr_places
 from deepdeck_examples.effect_graph.petri import build_petri_net, initial_marking
+from deepdeck_examples.effect_graph.petri_net import Least, Lin, Unless, tokens
 
 SELF = {"kind": "self"}
 ME = {"kind": "controllerOf", "object": SELF}
@@ -94,3 +96,52 @@ def test_moves_of_one_cost_are_paid_once_and_again_from_memory() -> None:
     # a land less: paid anew
     mover.moves({**marking, "bf:me:Lake": 2}, greedy_only=True)
     assert len(mover._ways) > ways
+
+
+def _toll(name: str, kind: str, **modifier: Any) -> dict[str, Any]:
+    """A creature that changes what spells cost while it is in play."""
+    return {"name": name, "typeLine": "Creature — Human", "manaCost": "{W}", "power": "1", "toughness": "1", "rules": [{
+        "kind": "staticAbility", "source": SELF, "modifiers": [{"kind": kind, **modifier}],
+        "activeWhile": {"kind": "inZone", "object": SELF, "zone": {"kind": "battlefield"}}}]}
+
+
+EVERYONE = {"players": {"kind": "eachPlayer"}, "where": None}
+WARDEN = _toll("Warden", "additionalCastingCost", cost={"kind": "payMana", "manaCost": "{1}"}, **EVERYONE)
+FLOOR = _toll("Floor", "minimumCastingMana", amount={"kind": "integer", "value": 3}, **EVERYONE)
+HELPER = _toll("Helper", "reduceCastingCost", amount={"kind": "integer", "value": 1}, player=ME, where=None)
+
+
+@pytest.mark.parametrize("seed", range(3))
+def test_what_changes_a_cost_changes_the_payment_remembered(seed: int, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The same lands and hand with and without a tax, a least cost and a reduction, one memory for all."""
+    monkeypatch.setattr(mover_module, "PAYMENTS", 10**9)
+    net, rng = build_petri_net([*LANDS, *SPELLS, HELPER], [LANDS[0], WARDEN, FLOOR]), random.Random(seed)
+    mover = AndOrSearch(net, "me").all_my_moves
+    tolls = ["bf:opponent:Warden", "bf:opponent:Floor", "bf:me:Helper"]
+    changed: set[str] = set()
+    for _ in range(12):
+        plain = _board(net, [str(c["name"]) for c in rng.choices(LANDS, k=rng.randint(2, 5))],
+                       [str(c["name"]) for c in rng.sample(SPELLS, 3)])
+        taps: dict[str, int | None] = {}
+        for toll in (None, *tolls, None):
+            marking = plain if toll is None else {**plain, toll: 1}
+            mover._sources_now = None  # (`moves` does it for each position it lists)
+            for t in mover.choices:
+                if t.kind != "cast" or marking.get(f"hand:me:{t.card}", 0) <= 0:
+                    continue
+                best, _ = mover.best_payment(marking, t)
+                every = mover.payments(marking, t)
+                assert (best is None) == (not every)
+                after = dict(marking)
+                for step in best or ():
+                    after = net.fire(after, step.transition)
+                assert best is None or net.enabled(after, t)
+                n = None if best is None else len(best)
+                if taps.setdefault(t.id, n) != n and toll is not None:
+                    changed.add(toll)
+    assert changed == set(tolls)  # each of them changed some payment
+
+
+def test_every_place_a_weight_reads_is_told() -> None:
+    taxed = Lin(1.0, ((1.0, "bf:opponent:Warden", True), (-1.0, "bf:me:Helper", False)))
+    assert expr_places(Unless("off", Least(taxed, tokens("pool")))) == {"off", "bf:opponent:Warden", "bf:me:Helper", "pool"}

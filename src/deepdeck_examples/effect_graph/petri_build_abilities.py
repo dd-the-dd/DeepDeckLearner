@@ -79,6 +79,7 @@ from .petri_zones import (
     IN_PLAY_ZONES,
     PRIORITY_MOVES,
     SACRIFICE_ZONES,
+    _other,
     instant_window,
     sorcery_window,
 )
@@ -1234,17 +1235,21 @@ class AbilitiesBuilder(CastsBuilder):
                 land = str((self.net.kinds.get((side, kind)) or {}).get("card"))
                 if not kind.endswith(EARTH) or zone not in {"gy", "exile"}:
                     continue
-                back = self.net.place(f"earthBack:{side}:{land}:{zone}", "rule", side)
+                # the lands bent are their player's own (`earthbends`): one another player took comes back
+                # to that player, from where the net put it (its controller's graveyard)
+                stolen = kind.startswith("stolen:")
+                owner = _other(side) if stolen else side
+                back = self.net.place(f"earthBack:{side}:{'stolen:' if stolen else ''}{land}:{zone}", "rule", side)
                 t.outputs.append((back, const(1)))
                 if f"{back}:return" in self.net.transitions:
                     continue
-                entered = self.enter_arcs(side, land, self.definitions[side][land])
+                entered = self.enter_arcs(owner, land, self.definitions[owner][land])
                 from_zone = [(f"gy:{side}:{land}", const(1)), (f"gy:{side}", const(1))] if zone == "gy" else \
                     [(f"exile:{side}", Least(const(1), tokens(f"exile:{side}")))]
                 self._picked_enter(self.net.add(Transition(
-                    f"{back}:return", "return", side, land, f"{land} returns tapped", urgent=True,
+                    f"{back}:return", "return", owner, land, f"{land} returns tapped", urgent=True,
                     inputs=[(back, const(1)), *from_zone],
-                    outputs=[(f"tapped:{side}:{land}" if p == f"bf:{side}:{land}" else p, w) for p, w in entered],
+                    outputs=[(f"tapped:{owner}:{land}" if p == f"bf:{owner}:{land}" else p, w) for p, w in entered],
                     provenance={"card": land, "returns": land, "picks": land})))
 
     def tapped_creature_mana(self) -> None:

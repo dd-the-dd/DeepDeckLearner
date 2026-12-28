@@ -645,7 +645,7 @@ def _form(t: Transition, a: str = "", b: str = "") -> tuple[Any, ...]:
 
     def weight(w: Any) -> str:
         text = repr(w)
-        moved = [(q, _swap(q, a, b)) for q in sorted(w.places()) if _swap(q, a, b) != q]
+        moved = [(q, _swap(q, a, b)) for q in sorted(expr_places(w)) if _swap(q, a, b) != q]
         for i, (q, _) in enumerate(moved):
             text = text.replace(repr(q), f"<{i}>")
         for i, (_, r) in enumerate(moved):
