@@ -18,9 +18,11 @@ from typing import Any
 from .petri_build_core import STATIC_FLAGS, TOKEN_TIMES, BuilderCore
 from .petri_ir import (
     FLAG_KEYWORDS,
+    OWN_COUNTERS_ELSEWHERE,
     PROTECTED,
     _blocks_only_flyers,
     _creature_count_guards,
+    _events_this_turn,
     _gives_free_casts,
     _keyword_abilities,
     _number,
@@ -291,6 +293,30 @@ class StaticsBuilder(BuilderCore):
         if life is not None:
             return [life[0]], [life[1]]
         return _creature_count_guards(condition, player) or _own_card_count_guards(condition, player)
+
+    def condition_read(self, condition: Any, side: str, name: str, index: int) -> tuple[list[Guard], list[Guard]] | None:
+        """An effect's own condition, read as it resolves: the guards that hold while it does and while it does
+        not (events counted this turn, cards in a zone, creatures or life, permanents a filter accepts, the
+        counters on the source); None for a condition the net does not read."""
+        if not isinstance(condition, Mapping):
+            return None
+        if condition.get("kind") == "not" and isinstance(condition.get("operand"), Mapping):
+            inner = self.condition_read(condition["operand"], side, name, index)
+            return None if inner is None else (inner[1], inner[0])
+        if (check := _events_this_turn(condition, side)) is not None:
+            place = self.net.place(check[0], "counter", None, conserved=False) if check[0] not in self.net.places else check[0]
+            return _threshold_guards(place, ">=", check[1])
+        if (found := self._controller_condition(condition, side)) is not None:
+            return found
+        where = condition.get("where") or {}
+        if condition.get("kind") == "objectMatchesFilter" and (condition.get("object") or {}).get("kind") == "self" and \
+                where.get("kind") == "hasCounter" and where.get("counter") not in OWN_COUNTERS_ELSEWHERE:
+            place = self.net.place(f"pctr:{side}:{name}:{where.get('counter')}", "counter", side)
+            return _threshold_guards(place, ">=", _number(where.get("minimum", 1)))
+        gate = self._count_gate(side, name, index, condition)
+        if gate is None or not isinstance(gate.rhs, Lin):
+            return None
+        return [gate], [Guard(gate.place, "<=", Lin(gate.rhs.const - 1.0, gate.rhs.terms, floor=-BIG_GUARD))]
 
     def untargetable_targets(self) -> None:
         """Hexproof and shroud (CR 702.11b, 702.18a): a move that targets another player's creature

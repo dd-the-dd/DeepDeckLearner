@@ -30,7 +30,7 @@ def _spell(name: str, cost: str, *effects: Any, kind: str = "Instant", **rule: A
     return _card(name, kind, cost, {"kind": "spellAbility", "source": SELF, "effects": list(effects), **rule})
 
 
-def _makes(mana: str, **more: Any) -> dict[str, Any]:
+def _makes(mana: Any, **more: Any) -> dict[str, Any]:
     return {"kind": "manaAbility", "source": SELF, "costs": [TAP],
             "effects": [{"kind": "addMana", "mana": mana, "player": ME, **more}]}
 
@@ -298,3 +298,76 @@ def test_a_creature_grows_for_the_spells_it_delves_and_those_that_leave_the_grav
     another = _do(net, {**one, "hand:me": 1.0, "hand:me:Drake": 1.0, "mana:me": 2.0, "mana:me:U": 2.0},
                   "cast:me:Drake+delve1", "delve:me@Drake:Bolt")
     assert another.get("gy:me", 0) == 0
+
+
+def _counted(mana: str, **amount: Any) -> dict[str, Any]:
+    return _makes({"kind": "fixedMana", "symbol": mana, "amount": {"kind": "countPermanents", **amount}})
+
+
+def test_mana_for_each_permanent_and_for_seven_cards_in_the_graveyard() -> None:
+    grove = _card("Grove", "Legendary Land", "", _counted("G", player=ME, where=CREATURE))
+    post = _card("Post", "Land — Locus", "", _counted("C", allPlayers=True, where={"kind": "subtypeContains", "value": "Locus"}))
+    rite = _spell("Rite", "{1}{B}", {
+        "kind": "conditional", "condition": {"kind": "compare", "operator": ">=", "right": _n(7), "left": {
+            "kind": "countCards", "where": None, "zone": _zone("graveyard")}},
+        "then": [{"kind": "addMana", "mana": "{B}{B}{B}{B}{B}", "player": ME}],
+        "else": [{"kind": "addMana", "mana": "{B}{B}{B}", "player": ME}]})
+    net = build_petri_net([grove, post, rite, BEAR], [post])
+    marking = _at(net, bf__me__Grove=1, bf__me__Bear=2, tapped__me__Bear=1, bf__me__Post=2, tapped__opponent__Post=1)
+    assert _do(net, marking, "mana:me:Grove:0")["mana:me:G"] == 3
+    assert _do(net, marking, "mana:me:Post:0", "mana:me:Post:0")["mana:me:C"] == 6
+    for cards, made in ((6, 3), (7, 5)):
+        cast = _with(net, {"hand": ["Rite"], "gy": ["Bear"] * cards}, **_mana(B=2))
+        ways = [t for t in net.transitions.values() if t.card == "Rite" and t.side == "me" and net.enabled(cast, t)]
+        assert {net.fire(cast, t.id)["mana:me:B"] for t in ways} == {made}, [t.id for t in ways]
+
+
+def test_a_land_that_enters_with_counters_goes_with_the_last_one() -> None:
+    where = {"kind": "hasCounter", "counter": "depletion", "minimum": 0, "maximum": 0}
+    lot = _card("Lot", "Land", "", {
+        "kind": "replacementEffect", "source": SELF, "event": {"kind": "wouldEnterBattlefield", "object": SELF},
+        "replacement": [{"kind": "putEnteringCounters", "counter": "depletion", "count": _n(2)}]}, {
+        "kind": "manaAbility", "source": SELF, "costs": [TAP, {
+            "kind": "removeCounters", "counter": "depletion", "count": _n(1), "permanent": SELF}],
+        "effects": [{"kind": "addMana", "mana": "{G}{G}", "player": ME}, {
+            "kind": "conditional", "else": [], "condition": {"kind": "objectMatchesFilter", "object": SELF, "where": where},
+            "then": [{"kind": "sacrificePermanent", "permanent": SELF}]}]})
+    net = build_petri_net([lot], [ISLAND])
+    once = _do(net, _with(net, {"hand": ["Lot"]}, landDrops__me=1), "play:me:Lot", "mana:me:Lot:1")
+    assert (once["mana:me:G"], once["tapped:me:Lot"], once["lands:me"]) == (2, 1, 1)
+    twice = _do(net, {**once, "tapped:me:Lot": 0, "bf:me:Lot": 1}, "mana:me:Lot:1:emptied")
+    assert (twice["mana:me:G"], twice.get("lands:me", 0), twice.get("tapped:me:Lot", 0), twice["gy:me:Lot"]) == (4, 0, 0, 1)
+    pair = {**once, "tapped:me:Lot": 0, "bf:me:Lot": 2, "lands:me": 2, "perms:me": 2, "pctr:me:Lot:depletion": 3}
+    assert net.enabled(pair, net.transitions["mana:me:Lot:1"]) and not net.enabled(pair, net.transitions["mana:me:Lot:1:emptied"])
+
+
+def test_a_removal_that_asks_the_mana_value_of_its_target_or_the_colours_spent() -> None:
+    aim = {"kind": "chosenTarget", "id": "it"}
+    aims = {"kind": "castingDeclaration", "decisions": [{"kind": "chooseTargets", "id": "it", "minimum": 1, "maximum": 1,
+                                                         "candidates": {"kind": "permanents", "where": CREATURE}}]}
+
+    def least(right: Any, effect: str) -> dict[str, Any]:
+        return {"kind": "conditionalEffect", "else": [], "then": [{"kind": effect, "permanent": aim}], "condition": {
+            "kind": "objectMatchesFilter", "object": aim, "where": {
+                "kind": "compare", "operator": "<=", "left": {"kind": "manaValueOf", "object": {"kind": "candidate"}}, "right": right}}}
+
+    left = {"kind": "countEventsThisTurn", "event": "permanentLeftBattlefield", "player": ME, "where": None}
+    push = _card("Push", "Instant", "{B}", {
+        "kind": "spellAbility", "source": SELF, "declaration": aims, "effects": [least(_n(2), "destroyPermanent")]}, {
+        "kind": "spellAbility", "source": SELF, "effects": [{
+            "kind": "conditionalEffect", "else": [], "then": [least(_n(5), "destroyPermanent")],
+            "condition": {"kind": "compare", "operator": ">=", "left": left, "right": _n(1)}}]})
+    ending = _spell("Ending", "{X}{W}", least({"kind": "colorsOfManaSpentToCastSource"}, "exilePermanent"),
+                    kind="Sorcery", declaration=aims)
+    net = build_petri_net([push, ending, ISLAND], [BEAR, GIANT])
+
+    def reached(card: str, **more: float) -> set[str]:
+        marking = _with(net, {"hand": [card]}, **{"bf__opponent__Bear": 1, "bf__opponent__Giant": 1, "creatures__opponent": 2,
+                                                  "perms__opponent": 2, **more})
+        return {str(t.provenance["target"]) for t in net.transitions.values()
+                if t.card == card and t.side == "me" and t.provenance.get("target") and net.enabled(marking, t)}
+
+    assert reached("Push", **_mana(B=1)) == {"Bear"}
+    assert reached("Push", **_mana(B=1), leftThisTurn__me=1) == {"Bear", "Giant"}
+    assert reached("Ending", **_mana(W=1)) == set() == reached("Ending", **_mana(W=2))
+    assert reached("Ending", **_mana(W=1, U=1)) == {"Bear"}

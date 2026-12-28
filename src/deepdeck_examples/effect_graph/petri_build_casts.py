@@ -555,10 +555,11 @@ class CastsBuilder(AttachmentsBuilder):
         x_in_cost = str(definition.get("manaCost") or "").count("{X}") \
             if _spell_x(definition) and not any(_mentions_x(edge.get("quantity")) for edge, _, _ in picks) else 0
         # the mana it adds: one cast per choice of its colours
-        made_mana = [(tag, [(p, _with_copies(w, side)) for p, w in arcs] if storm else arcs)
-                     for tag, arcs in self.spell_mana_arcs(side, card or name, spell_rules)]
-        bases = [replace(t, id=t.id + tag, outputs=[*t.outputs, *arcs]) for tag, arcs in made_mana]
-        aimless = aimless and not any(arcs for _, arcs in made_mana)
+        made_mana = [(tag, [(p, _with_copies(w, side)) for p, w in arcs] if storm else arcs, guards)
+                     for tag, arcs, guards in self.spell_mana_arcs(side, card or name, spell_rules)]
+        bases = [replace(t, id=t.id + tag, outputs=[*t.outputs, *arcs], guards=[*t.guards, *guards])
+                 for tag, arcs, guards in made_mana]
+        aimless = aimless and not any(arcs for _, arcs, _ in made_mana)
         for chosen, numbers in [case for base in bases
                                 for case in self.chosen_variants(base, side, spell_rules, x_in_cost=x_in_cost)]:
             self._chosen = numbers  # the targets' damage reads the chosen number too

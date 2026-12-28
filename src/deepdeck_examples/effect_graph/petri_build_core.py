@@ -21,6 +21,7 @@ from typing import Any
 from .petri_ir import (
     COLOR_LETTERS,
     EVENT_AMOUNTS,
+    OWN_COUNTERS_ELSEWHERE,
     RETURNED_AS,
     X_DECISION,
     _event_cost,
@@ -280,6 +281,23 @@ def _token_extra(weight: Expr) -> bool:
     """The part of an arc that is there only with a token multiplier (`BuilderCore.times_tokens`)."""
     return isinstance(weight, Least) and isinstance(weight.b, Lin) and \
         any(place.startswith(TOKEN_TIMES) for _, place, _ in weight.b.terms)
+
+
+def _counters_entered_with(definition: Mapping[str, Any]) -> list[tuple[str, float]]:
+    """The counters a permanent enters with whatever happens (two depletion counters, three mining counters):
+    (kind, number), but the kinds the net keeps elsewhere."""
+    out = []
+    for rule in definition.get("rules") or []:
+        event = (rule.get("event") or {}) if isinstance(rule, Mapping) and rule.get("kind") == "replacementEffect" else {}
+        if event.get("kind") != "wouldEnterBattlefield" or (event.get("object") or {}).get("kind") != "self" or \
+                rule.get("condition"):
+            continue
+        for effect in rule.get("replacement") or []:
+            if isinstance(effect, Mapping) and effect.get("kind") == "putEnteringCounters" and \
+                    effect.get("counter") not in OWN_COUNTERS_ELSEWHERE and \
+                    (effect.get("count") or {}).get("kind") == "integer":
+                out.append((str(effect.get("counter")), _number(effect["count"].get("value"))))
+    return out
 
 
 class BuilderCore:
@@ -1040,6 +1058,8 @@ class BuilderCore:
             if _is_type(definition, card_type):
                 arcs.append((f"{place}:{side}", const(1)))
         arcs += self.net.cards.get(f"{side}:{name}", {}).get("presence", [])
+        arcs += [(self.net.place(f"pctr:{side}:{name}:{counter}", "counter", side), const(n))
+                 for counter, n in _counters_entered_with(definition)]
         printed = _starting_loyalty(definition)
         if _is_type(definition, "Planeswalker") and printed is not None:
             arcs += [(self.net.place(f"loyalty:{side}:{name}", "counter", side), const(float(printed))),
