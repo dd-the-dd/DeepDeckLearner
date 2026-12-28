@@ -252,7 +252,8 @@ def test_beside_a_board_that_wins_alone_another_threat_still_counts() -> None:
         root = {**net.settle(marking), "startLife:opponent": 2}
         return Potential(net, DeckLines([]), development=development).share(root, root, "me")
 
-    assert worth(1, True) == pytest.approx(0.5) and worth(2, True) == pytest.approx(0.75)
+    # half for one, three quarters for two, and a little for having paid for them
+    assert 0.5 < worth(1, True) < 0.55 and 0.75 < worth(2, True) < 0.8
     assert worth(1, False) == worth(2, False) == pytest.approx(0.5)  # (Playbook v3.2)
 
 
