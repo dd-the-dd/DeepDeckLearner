@@ -13,6 +13,7 @@ from typing import Any
 
 from .game_pieces import in_order
 from .graph import other
+from .numbers import OPEN, WRITTEN, compared
 from .petri_build_attachments import AttachmentsBuilder
 from .petri_build_statics import _conjuncts
 from .petri_ir import (
@@ -21,6 +22,7 @@ from .petri_ir import (
     X_DECISION,
     _cascade,
     _controller_of_self,
+    _counter_lock,
     _event_cost,
     _exiled_to_play,
     _exiles_itself,
@@ -52,10 +54,6 @@ EXILING = "~exiling:"
 RETURNING = "~returning:"
 SACRIFICING = "~sacrificing:"
 """In a cast's name: the card of my hand its alternative cost exiles."""
-
-MAX_CHOSEN = 10
-"""The largest number a variant chooses when only its controller's counters bound it."""
-
 
 ON_STACK = frozenset({"spells", "stackItems"})
 """Targets that are on the stack: a position of the net has none there."""
@@ -809,7 +807,7 @@ class CastsBuilder(AttachmentsBuilder):
                 # with mana of one colour only when the ability says so
                 low = declared[0].get("minimum")
                 least = int(_number(low.get("value") if isinstance(low, Mapping) else low))
-                choices.append((X_DECISION, least, MAX_CHOSEN, None))
+                choices.append((X_DECISION, least, self.written(rules), None))
                 x_cost = (per_x, (rule.get("xManaRestriction") or {}).get("mana"))
             for at, effect in enumerate(effects):
                 if effect.get("kind") != "chooseNumber" or not effect.get("bind"):
@@ -825,14 +823,14 @@ class CastsBuilder(AttachmentsBuilder):
                                 for e in effects[:at] if e.get("kind") == "addPlayerCounters"
                                 and e.get("counter") == high.get("counter") and _controller_of_self(e.get("player"))
                                 and (e.get("count") or {}).get("kind") == "integer")
-                    choices.append((str(effect["bind"]), least, MAX_CHOSEN, (f"counters:{side}", given)))
+                    choices.append((str(effect["bind"]), least, self.written(rules), (f"counters:{side}", given)))
                 else:
                     self.net.unclassified[f"chooseNumber:maximum:{high.get('kind')}"] += 1
                     choices.append((str(effect["bind"]), 1, 1, None))
         if x_in_cost and not choices:
             # a spell's X, announced as it is cast and paid with its mana cost (CR 107.3, 601.2b):
             # one cast per X
-            choices.append((X_DECISION, 0, MAX_CHOSEN, None))
+            choices.append((X_DECISION, 0, self.written(rules), None))
             x_cost = (x_in_cost, None)
         if not choices:
             return [(base, {})]
@@ -840,6 +838,7 @@ class CastsBuilder(AttachmentsBuilder):
             self.net.unclassified["chooseNumber:several"] += 1
             choices = choices[:1]
         binding, least, most, offset = choices[0]
+        free = x_cost is not None or offset is not None  # no maximum but what pays for it (`numbers`)
         placeholder = f"bound:chosen:{binding}"
         out: list[tuple[Transition, dict[str, float]]] = []
         idle: list[tuple[Transition, dict[str, float]]] = []
@@ -872,12 +871,6 @@ class CastsBuilder(AttachmentsBuilder):
             # a "destroy each" under an X condition the X does not meet is not done
             outputs = [(p, w) for p, w in outputs
                        if not (p in self.each_destroys and not w.places() and w.value({}) <= 0)]
-            approximate: dict[str, str] = {}
-            if binding == X_DECISION and n == most == MAX_CHOSEN and side != "me":
-                # the opponent's X stops at MAX_CHOSEN: a larger X it could pay is a reply the
-                # net does not have, so a proof through its largest X is flagged (`approx` places)
-                outputs = [*outputs, (self.net.place("approxXCap", "rule", None, conserved=False), const(1))]
-                approximate = {"approximate": f"X stops at {MAX_CHOSEN}"}
             noop = generic is None and not base.resets and not base.transfers and \
                 all(w.constant() == 0 for _, w in [*inputs, *outputs])
             (idle if noop else out).append((Transition(
@@ -886,10 +879,26 @@ class CastsBuilder(AttachmentsBuilder):
                 guards=[Guard(g.place, g.op, _bind_expr(g.rhs, stats), g.family) for g in base.guards],
                 outputs=outputs, generic=generic, max_fires=base.max_fires,
                 # an X paid in the cost is the `xValue` the Engine shows on each activation option
-                provenance={**base.provenance, "chosen": n, **approximate,
+                provenance={**base.provenance, "chosen": n, **({OPEN: "n"} if free else {}),
                             **({"x": n} if binding == X_DECISION and x_cost is not None else {})},
             ), {binding: float(n)}))
         return out or idle
+
+    def written(self, rules: Any) -> int:
+        """The largest number written out for a choice with no maximum: past every number of the cards it is
+        compared with, from where its moves grow evenly (`numbers`)."""
+        from .cast_profile import _walk
+
+        cards = [d for side in self.definitions.values() for d in side.values()]
+        if self._locked is None:  # a permanent that counters the spells of one mana value
+            self._locked = any(_counter_lock(r) is not None for d in cards for r in d.get("rules") or [] if isinstance(r, Mapping))
+        if not self._locked and not compared(rules):
+            return WRITTEN
+        if self._highest is None:
+            values = [_number(d.get(key)) for d in cards for key in ("power", "toughness")]
+            self._highest = int(max([*map(_mana_value, cards), *values], default=0.0))
+        printed = [int(n["value"]) for n in _walk(rules) if n.get("kind") == "integer" and isinstance(n.get("value"), int)]
+        return max(WRITTEN, 3 + max([self._highest, *printed]))
 
     def x_variants(self, base: Transition, side: str, name: str, definition: Mapping[str, Any]) -> list[Transition]:
         """A creature that enters with counters for the X paid (CR 107.3): one cast per useful X
@@ -899,7 +908,7 @@ class CastsBuilder(AttachmentsBuilder):
         are counters too: its side's count (a cost that removes one) and its kind's (`ctr`, `mctr`).
         Its toughness is read over its kind's (at least 1), as the Engine's live toughness is
         (`zero_toughness_dies`)."""
-        options = _x_entering(definition)
+        options = _x_entering(definition, self.written(definition.get("rules")))
         if not options:
             return [base]
         info = self.net.kinds.get((side, name))
@@ -937,7 +946,7 @@ class CastsBuilder(AttachmentsBuilder):
                 f"{base.id}:x{x}", base.kind, base.side, base.card, f"{base.label} (X={x})",
                 inputs=list(base.inputs), reads=list(base.reads), guards=list(base.guards),
                 outputs=outputs, generic=generic, max_fires=base.max_fires,
-                provenance={**base.provenance, "x": x},
+                provenance={**base.provenance, "x": x, **({OPEN: "x"} if option.get("open") else {})},
             ))
         return out
 

@@ -47,10 +47,11 @@ def test_at_the_threshold_each_creature_is_destroyed() -> None:
     assert not after.get("bf:opponent:Wolf") and after["gy:opponent"] == 2
 
 
-def test_the_opponents_largest_x_is_flagged_approximate() -> None:
+def test_the_opponents_x_has_no_largest_number() -> None:
     net = build_petri_net([WOLF] * 20, [DUSK] * 10 + [WOLF] * 10)
-    # X is read before any later variant tag (`...:n10@gen:W`): each cast at the largest X is flagged
-    x_of = {t: int(t.rsplit(":n", 1)[1].split("@", 1)[0]) for t in net.transitions if t.startswith("cast:opponent:Dusk:n")}
-    most = max(x_of.values())
-    flagged = {t for t in x_of if any(p == "approxXCap" for p, _ in net.transitions[t].outputs)}
-    assert flagged and flagged == {t for t, x in x_of.items() if x == most}
+    assert not any(p == "approxXCap" for t in net.transitions.values() for p, _ in t.outputs)
+    marking = initial_marking(net, active="opponent", step="main1")
+    marking.update({"hand:opponent": 1, "hand:opponent:Dusk": 1, "mana:opponent": 25, "mana:opponent:W": 25,
+                    "bf:me:Wolf": 1, "creatures:me": 1, "perms:me": 1})
+    after = net.settle(net.fire(marking, "cast:opponent:Dusk:n23"))
+    assert after["lifeGained:opponent"] == 23 and not after.get("bf:me:Wolf")

@@ -10,6 +10,7 @@ from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from typing import Any
 
+from . import numbers
 from .graph import other
 from .petri_build_core import _counters_entered_with
 from .petri_build_lines import LinesBuilder
@@ -346,6 +347,7 @@ class NetBuilder(LinesBuilder):
         self.combat_is_over()
         self.whole_zones_left()
         merge_duplicates(self.net)
+        numbers.attach(self.net)
         self.net.builder_base_kinds = self.base_kinds
         return self.net
 

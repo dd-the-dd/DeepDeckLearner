@@ -131,8 +131,9 @@ def _untapped_with(condition: Any) -> dict[str, Any] | None:
     return {"where": left.get("where"), "atLeast": int(right.get("value", 0))}
 
 
-MAX_X = 6
-"""Highest X tried for a card whose entering counters depend on X (lines look six turns ahead)."""
+TURNS_AHEAD = 6
+"""The largest X an estimate of a line reads for a card whose entering counters depend on X (a line looks six
+turns ahead). The net has no largest X (`numbers`)."""
 X_DECISION = "xValue"
 COMPARE = {
     "<=": lambda a, b: a <= b, "<": lambda a, b: a < b, ">=": lambda a, b: a >= b,
@@ -194,14 +195,14 @@ def _entering_state(effects: Any, x: int, state: dict[str, Any]) -> None:
             _entering_state(effect.get("then") if holds else effect.get("else"), x, state)
 
 
-def entering_options(definition: Mapping[str, Any]) -> list[dict[str, Any]]:
+def entering_options(definition: Mapping[str, Any], most: int = TURNS_AHEAD) -> list[dict[str, Any]]:
     """How the permanent enters, from its own "enters with counters / tapped" replacement.
 
     One option per useful X (the cheapest X for each outcome): the X paid, the counters it enters with,
     whether it enters tapped, its power change (+1/+1 and -1/-1 counters) and its `delay`, the turns
     before it is a clock: each stun counter is removed instead of untapping, so a tapped creature with
     n stun counters attacks n turns later (an untapped one is counted the same: it stays tapped n
-    turns after its first attack). Empty when the card has no such replacement. A permanent put onto
+    turns after its first attack). Empty when the card has no such replacement. The largest X read is `most`; `open` says a larger one is better still. A permanent put onto
     the battlefield without being cast has X = 0, the first option.
     """
     rules = [r for r in definition.get("rules") or [] if isinstance(r, Mapping)]
@@ -214,7 +215,7 @@ def entering_options(definition: Mapping[str, Any]) -> list[dict[str, Any]]:
     if not replacements or not kinds & {"putEnteringCounters", "setEnteringState"}:
         return []
     has_x = "{X}" in str(definition.get("manaCost") or "")
-    xs = range(MAX_X + 1) if has_x and _uses_x(replacements) else range(1)
+    xs = range(most + 1) if has_x and _uses_x(replacements) else range(1)
     options: list[dict[str, Any]] = []
     for x in xs:
         state: dict[str, Any] = {"counters": {}, "tapped": False}
@@ -231,6 +232,9 @@ def entering_options(definition: Mapping[str, Any]) -> list[dict[str, Any]]:
         if any(o["power"] >= option["power"] and o["delay"] <= option["delay"] for o in options):
             continue
         options.append(option)
+    if len(xs) > 1 and options[-1]["x"] == most:
+        for option in options:
+            option["open"] = True  # a larger X would still be better
     return options
 
 

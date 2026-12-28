@@ -24,6 +24,7 @@ import warnings
 from collections.abc import Mapping
 from typing import Any
 
+from .numbers import optimistic_weights
 from .pace import breathe
 from .petri import COLORS, Expr, Least, Lin, PetriNet, Unless
 
@@ -196,6 +197,8 @@ def build_net_kernel(net: PetriNet) -> Any:
             arcs["always"].append(u)
         else:
             anchored.setdefault(prog.place(anchor), []).append(u)
+    for weight in optimistic_weights(net):
+        prog.expr(weight)
     if not prog.ex["kind"]:
         prog.expr(Lin(0.0))
     arcs["anc_head"], arcs["anc_items"] = _csr(anchored, len(prog.names))

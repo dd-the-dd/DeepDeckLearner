@@ -120,6 +120,10 @@ class NetSearch:
                     continue
             if not self.net.enabled(marking, t):
                 continue
+            numbers = self.net.transitions.numbers
+            if numbers is not None:  # each larger X the mana pays for
+                for more in itertools.takewhile(lambda x: self.net.enabled(marking, x), numbers.larger(t)):
+                    out.append((Step(more.id, 1), self.net.settle(self.net.fire(marking, more))))
             for paid in self.net.transitions.payments(t):  # its generic paid with one colour first
                 if self.net.enabled(marking, paid):
                     out.append((Step(paid.id, 1), self.net.settle(self.net.fire(marking, paid))))

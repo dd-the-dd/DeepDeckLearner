@@ -271,12 +271,19 @@ class Moves(dict[str, Transition]):
     """A net's moves by id. A move's other payments (`paid_first`) are not listed: like the player who
     first asks whether a card can be cast, a reader sees the move once. Asked for by its id
     (`<move>@gen:<colour>`), a payment is made, and kept. So is the name a permanent chooses as it enters
-    (`<move>#naming:<card>`): as listed, the move has named none that matters."""
+    (`<move>#naming:<card>`): as listed, the move has named none that matters. And so is a move with a number
+    (an X) larger than those written (`numbers.Numbers`)."""
 
     def __init__(self, moves: Mapping[str, Transition] | None = None) -> None:
         super().__init__(moves or {})
         self._paid: dict[str, tuple[Transition, Transition | None]] = {}
         """Each payment (or name) asked for, with the move it was made from."""
+        self.numbers: Any = None
+        """The moves whose chosen number has no maximum (`numbers.attach`)."""
+
+    def _larger(self, tid: str) -> Transition | None:
+        made: Transition | None = self.numbers.make(tid) if self.numbers is not None else None
+        return made
 
     def payment(self, tid: str) -> Transition | None:
         plain, tag, name = tid.partition(NAMING)
@@ -289,7 +296,7 @@ class Moves(dict[str, Transition]):
                 kept = self._paid[tid] = (entering, entered_naming(entering, name))
             return kept[1]
         base, tag, color = tid.rpartition(GENERIC_FIRST)
-        t = super().get(base) if tag else None
+        t = super().get(base) or self._larger(base) if tag else None
         if t is None or color not in COLORS:
             return None
         made = self._paid.get(tid)
@@ -304,17 +311,18 @@ class Moves(dict[str, Transition]):
         return [paid for color in COLORS if (paid := self.payment(f"{t.id}{GENERIC_FIRST}{color}")) is not None]
 
     def __missing__(self, tid: str) -> Transition:
-        paid = self.payment(tid)
+        paid = self.payment(tid) or self._larger(tid)
         if paid is None:
             raise KeyError(tid)
         return paid
 
     def __contains__(self, tid: object) -> bool:
-        return super().__contains__(tid) or isinstance(tid, str) and self.payment(tid) is not None
+        return super().__contains__(tid) or isinstance(tid, str) and (
+            self.payment(tid) is not None or self._larger(tid) is not None)
 
     def get(self, tid: str, default: Any = None) -> Any:
         found = super().get(tid)
-        return found if found is not None else self.payment(tid) or default
+        return found if found is not None else self.payment(tid) or self._larger(tid) or default
 
 
 class NetTooLarge(Exception):
@@ -486,7 +494,15 @@ class PetriNet:
         """The moves waiting on the stack (`held:` places that `resolvers` resolve), the last one
         first. Not a card a permanent holds in exile until it leaves (`held:side:card:owner:card`,
         `exile_returns`): that one waits on nothing, it has no resolution."""
-        return sorted((p for p, v in marking.items() if v > 0 and p in self.resolvers), reverse=True)
+        return sorted((p for p, v in marking.items() if v > 0 and (p in self.resolvers or p.startswith("held:") and self.resolving(p))),
+                      reverse=True)
+
+    def resolving(self, place: str) -> Sequence[Transition]:
+        """The moves that resolve what waits at `place`: those of the net, or of a number larger than it writes."""
+        found = self.resolvers.get(place)
+        if found is None and self.transitions.numbers is not None and place.startswith("held:"):
+            return [t for _, t in self.transitions.numbers.at(place) if t.provenance.get("held")]
+        return found or ()
 
     def resolve_held(self, marking: Mapping[str, float]) -> dict[str, float]:
         """The marking once every move waiting on the stack (`held:` places, `held_targets`) has
@@ -497,7 +513,7 @@ class PetriNet:
             waiting = self.waiting(current)
             if not waiting:
                 break
-            step = next((t for t in self.resolvers.get(waiting[0], ()) if self.enabled(current, t)), None)
+            step = next((t for t in self.resolving(waiting[0]) if self.enabled(current, t)), None)
             if step is None:
                 break
             current = self.settle(self.fire(current, step))
