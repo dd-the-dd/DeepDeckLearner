@@ -16,14 +16,57 @@ from typing import Any
 from zlib import crc32
 
 from .cast_profile import matches, parse_cost
+from .mover import GENERIC_FIRST
 from .petri import STEPS, Transition, const, phase_place
 from .scenarios import PLAYS
 from .search import marking_key
 from .win_share import ATTACKS, NO_LANDMARKS, put_off
 
 
+class Possibles:
+    """Ce qu'un joueur peut jouer a une position, lu coup par coup: ce qui est lu le reste quand le temps s'arrete, et la suite
+    reprend la. Seules les transitions jouables (`PLAYS`) dont les jetons sont la sont essayees; une facon de chaque carte
+    d'abord (`premiers` coups), puis ses autres facons."""
+    def __init__(s,net,mover,m):
+        s.net=net; s.mover=mover; s.m=m; s.lus=[]; pool,ici=mover._pool(m,None,True); ids={t.id for t in pool}; rang={}; L=[]
+        for t in pool:
+            if t.kind not in PLAYS or t.id in net.aimless or not mover.needs.get(t.id,frozenset())<=ici: continue
+            if t.provenance.get("genericFirst") and str(t.id).rsplit(GENERIC_FIRST,1)[0] in ids: continue   # un autre paiement du meme coup
+            k=(t.kind,t.card or t.id); rang[k]=rang.get(k,-1)+1; L.append((rang[k],len(L),t))
+        L.sort(key=lambda x:x[:2]); s.suite=[t for _,_,t in L]; s.premiers=sum(n==0 for n,_,_ in L)
+    def __len__(s): return len(s.suite)
+    def lire(s,i):
+        """Les coups de la i-eme transition: [(etapes, position apres)]."""
+        while len(s.lus)<=i:
+            s.lus.append([(mv,s.net.resolve_held(c) if s.net.waiting(c) else c) for mv,c in s.mover.moves(s.m,choices=[s.suite[len(s.lus)]],forced=False,greedy_only=True)])
+        return s.lus[i]
+
+
+class Partie:
+    """Une partie jouee tour par tour. Un tour coupe par le temps (`OutOfTime`) se rejoue depuis son debut (les tables gardent ce
+    qui est lu); les tours finis restent. `ouvre()`: la position ou mon coup est joue, et l'ordre des bibliotheques."""
+    def __init__(s,arbre: Any,root: Any,ouvre: Any,tours: int,tient: bool=False) -> None:
+        s.arbre=arbre; s.root=root; s.ouvre=ouvre; s.tours=tours; s.tient=tient; s.m=None; s.ordre={}; s.base=None; s.qui=(); s.bouts=[]; s.finie=False; s.etapes=[]
+    def avance(s) -> bool:
+        """Joue un tour de plus. Rend si la partie continue."""
+        if s.finie: return False
+        a=s.arbre; a.root=s.root; a.tient=s.tient and not s.bouts
+        if s.m is None:
+            a.base=None; m,ordre=s.ouvre(); base=a.base or a.anonymes(m)
+            a.base=base; m,ordre=a.entre(m,s.root,ordre); s.m,s.ordre,s.base=m,ordre,base; q=a.e.where(m)[0]; s.qui=(q,a.autre(q))*6
+        a.base=s.base; q=s.qui[len(s.bouts)]
+        if a.e.where(s.m)[0]!=q: s.finie=True; s.bouts=s.bouts or [s.m]; return False
+        ordre={k:list(v) for k,v in s.ordre.items()}; m=a.tour(q,s.m,s.root,ordre)
+        a.note(s.root,m,"me"); s.m,s.ordre=m,ordre; s.bouts.append(m); k=len(s.bouts)
+        s.finie=k>=s.tours or k>=len(s.qui) or a.e.result(m,"me") is not None or a.e.where(m)[0]!=s.qui[k]
+        return not s.finie
+    def valeurs(s) -> list[float]:
+        """Ce que vaut la partie apres chaque tour fini."""
+        return [put_off(s.arbre.note(s.root,m,"me"),j) for j,m in enumerate(s.bouts)]
+
+
 class _Base:
-    def __init__(s,e,compte): s.e=e; s.net=e.net; s.c=compte; s.notes={}; s.coups={}; s.trace=None; s.coince=None; s.base=None; s.dus=[t for t in s.net.transitions.values() if (t.kind in('delve','discard','putBack') or t.provenance.get('owes')) and not t.urgent]; s.tirs=[t for t in s.net.transitions.values() if t.kind=='draw' and not {'digs','gives','exiles'}&set(t.provenance)]; s.exils=s.carte_exils(); s.fouilles=s.carte_fouilles(); s.dons,s.offertes=s.carte_dons()
+    def __init__(s,e,compte): s.e=e; s.vus={}; s.compte_de=None; s.tient=False; s.net=e.net; s.c=compte; s.notes={}; s.coups={}; s.trace=None; s.coince=None; s.base=None; s.dus=[t for t in s.net.transitions.values() if (t.kind in('delve','discard','putBack') or t.provenance.get('owes')) and not t.urgent]; s.tirs=[t for t in s.net.transitions.values() if t.kind=='draw' and not {'digs','gives','exiles'}&set(t.provenance)]; s.exils=s.carte_exils(); s.fouilles=s.carte_fouilles(); s.dons,s.offertes=s.carte_dons()
     def note(s,root: Any,m: Any,q: str) -> float:
         k=marking_key(m)
         if k not in s.notes: s.notes[k]=s.e.signed(s.racine(root,m),m,"me")
@@ -590,18 +633,39 @@ class TurnTree(_Base):
         """La note de q s'il ne joue plus rien ce tour-ci. `note` compte ce qu'il peut encore jouer: les deux ne se
         comparent pas, et ne rien faire y vaudrait autant que poser son terrain."""
         return s.note(root,s.ferme(m,q),q)
+    def compte(s,root: Any) -> None:
+        """Les parts se comptent depuis `root`: les notes deja lues ne valent que pour une racine qui les compte pareil. Les
+        coups possibles d'une position (`vus`) ne dependent d'aucune racine: ils restent d'une decision a l'autre."""
+        refuses=tuple(frozenset(s.e.seat(q).all_my_moves.banned) for q in s.net.players)
+        if s.compte_de is None or s.compte_de[1]!=refuses: s.vus.clear(); s.coups.clear()
+        k=(s.e._root_key(root),refuses)
+        if k!=s.compte_de: s.notes.clear(); s.coups.clear(); s.compte_de=k
+    def possibles(s,seat: Any,m: Any,k: Any) -> Any:
+        P=s.vus.get(k)
+        if P is None:
+            if len(s.vus)>10000: s.vus.clear()
+            seat.all_my_moves.tick=s.e.check; P=s.vus[k]=Possibles(s.net,seat.all_my_moves,m)
+        return P
+    def au_fur(s,seat: Any,m: Any,q: str,root: Any) -> Any:
+        """`liste`, coup par coup: rend (ce que la transition suivante ajoute, s'il reste des cartes sans aucune note). S'arrete
+        avec le temps (`OutOfTime`) sans rien perdre: rappele, il rend ce qui est lu puis continue."""
+        k=marking_key(m); X=s.coups.get(k)
+        if X is None: X=s.coups[k]=[[],0,s.possibles(seat,m,k)]; s.c["positions"]+=1
+        L,n,P=X
+        if L: yield list(L),n<P.premiers
+        while X[1]<len(P):
+            plus=[]
+            for mv,c in P.lire(X[1]):
+                c=s.sien(q,m,c); plus.append([s.acquis(root,c,q),mv[-1].transition,mv,c,s.note(root,c,q)])
+            L+=plus; X[1]+=1; s.c["coups"]+=len(plus)
+            yield plus,X[1]<P.premiers
     def liste(s,seat: Any,m: Any,q: str,root: Any) -> Any:
         """Les coups de q a cette position: [note acquise, transition, etapes, position apres, note si le tour continue]."""
-        k=marking_key(m); L=s.coups.get(k)
-        if L is None:
-            L=[]
-            for mv,c in seat.all_my_moves.moves(m,greedy_only=True):
-                t=s.net.transitions[mv[-1].transition]
-                if t.kind not in PLAYS or t.id in s.net.aimless: continue
-                if s.net.waiting(c): c=s.net.resolve_held(c)
-                c=s.sien(q,m,c); L.append([s.acquis(root,c,q),t.id,mv,c,s.note(root,c,q)])
-            s.coups[k]=L; s.c["positions"]+=1; s.c["coups"]+=len(L)
-        return L
+        X=s.coups.get(marking_key(m))
+        if X is None or X[1]<len(X[2]):
+            for _ in s.au_fur(seat,m,q,root): pass
+            X=s.coups[marking_key(m)]
+        return X[0]
     def deux_temps(s,seat,m,q,root,L,v0):
         """Aucun coup ne rapporte seul: le premier de la meilleure paire (se defausser, puis reanimer), ou None."""
         k=("2",marking_key(m)); r=s.coups.get(k)
@@ -652,10 +716,12 @@ class TurnTree(_Base):
         if s.actif and s.e.where(m)[0]==q: m=s.fenetre(s.autre(q),m,root); m=s.fenetre(q,m,root)
         return _Base.combat(s,q,m,root,ordre)
     def depart(s,l): return l
-    def suite(s,line: Any,root: Any,tirage: Any,tours: int,tient: bool = False) -> tuple[float, int]:
-        """Rejoue mon coup depuis la racine, avec les reponses possibles, puis les tours suivants."""
-        s.tient=tient; s.root=root; m=dict(root); cartes,ordre=tirage; ordre={k:list(v) for k,v in ordre.items()}
-        for p,n in cartes.items(): m[p]=m.get(p,0)+n
+    def suite(s,line: Any,root: Any,tirage: Any,tours: int,tient: bool = False) -> Partie:
+        """La partie ou mon coup est rejoue depuis la racine, avec les reponses possibles, puis les tours suivants."""
+        P=Partie(s,root,lambda: s.rejoue(line,root,tirage,P.etapes),tours,tient); return P
+    def rejoue(s,line: Any,root: Any,tirage: Any,etapes: Any) -> Any:
+        """Mon coup depuis la racine, les reponses comprises. `etapes`: la position apres chaque transition jouee."""
+        m,ordre=s.melange(root,tirage); etapes.clear()
         m=s.pioche(m,ordre); mv=[]
         for x in line.steps:
             t=s.net.transitions[x.transition]
@@ -667,7 +733,7 @@ class TurnTree(_Base):
                     if not s.net.enabled(y,s.net.transitions[z.transition]): bon=False; break
                     y=s.net.fire(y,z.transition)
                 if not bon or not s.net.enabled(y,t): break
-                m=s.pioche(s.sien("me",m,s.annonce("me",m,(*mv,x),root)),ordre); mv=[]; continue
+                m=s.pioche(s.sien("me",m,s.annonce("me",m,(*mv,x),root)),ordre); mv=[]; etapes.append(m); continue
             bon=True
             for z in(*mv,*[x]*max(1,getattr(x,"times",1) or 1)):
                 if not s.net.enabled(m,s.net.transitions[z.transition]): bon=False; break
@@ -675,23 +741,23 @@ class TurnTree(_Base):
             mv=[]
             if not bon: break
             if t.kind!="attack": m=s.pioche(s.net.settle(m),ordre)
-        return s.tours(m,root,ordre,tours)
+            etapes.append(m)
+        return m,ordre
     def melange(s,m: Any,tirage: Any) -> tuple[dict[str, float], dict[str, list[str]]]:
         """La position avec les cartes cachees de ce tirage."""
         cartes,ordre=tirage; m=dict(m)
         for p,n in cartes.items(): m[p]=m.get(p,0)+n
         s.base=s.anonymes(m)
         return m,{k:list(v) for k,v in ordre.items()}
-    def tours(s,m: Any,root: Any,ordre: Any,tours: int) -> tuple[float, int]:
-        """Joue la fin de ce tour, puis les suivants: `tours` en tout."""
-        if s.base is None: s.base=s.anonymes(m)
-        m=s.pioche(s.net.settle(m),ordre); o,i=s.e.where(m); T=1
+    def entre(s,m: Any,root: Any,ordre: Any) -> Any:
+        """La position d'ou les tours se jouent: ce qui attend est resolu, un combat declare va jusqu'a sa fin."""
+        ordre={k:list(v) for k,v in ordre.items()}; m=s.pioche(s.net.settle(m),ordre); o,i=s.e.where(m)
         if len(s.notes)>20000: s.notes.clear()
         if len(s.coups)>10000: s.coups.clear()
         if i>ATTACKS and i<=ATTACKS+1: m=s.combat(o,m,root,ordre)
-        a=s.autre(o)
-        for q in(o,a)*6:
-            if tours < T or s.e.where(m)[0]!=q: break
-            m=s.tour(q,m,root,ordre); T+=1; s.tient=False
-            if s.e.result(m,"me") is not None: break
-        return put_off(s.note(root,m,"me"),max(0,T-2)),T-1
+        return m,ordre
+    def tours(s,m: Any,root: Any,ordre: Any,tours: int) -> tuple[float, int]:
+        """Joue la fin de ce tour, puis les suivants: `tours` en tout."""
+        P=Partie(s,root,lambda: (m,ordre),tours)
+        while P.avance(): pass
+        return P.valeurs()[-1],len(P.bouts)

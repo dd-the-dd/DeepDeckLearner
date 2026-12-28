@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 from collections import Counter
 from dataclasses import replace
 from types import SimpleNamespace
@@ -14,17 +15,19 @@ from test_net_adversary import BEAR, ME, MOUNTAIN, THEM, WURM, Stub
 from test_net_value import PASS, facing_the_wurm
 
 from deepdeck_examples.effect_graph.petri_net import NetTooLarge, PetriNet, Transition
-from deepdeck_examples.effect_graph.turn_tree import TurnTree
+from deepdeck_examples.effect_graph.scenarios import PLAYS, Line
+from deepdeck_examples.effect_graph.turn_tree import Partie
+from deepdeck_examples.effect_graph.win_share import OutOfTime
 from deepdeck_examples.local_batch import _tree_variant, number_copies, runner_key, seat_variant
 from deepdeck_examples.net_adversary import AdversarialPlannerAgent
+from deepdeck_examples.net_playouts import PRIOR, trust
 from deepdeck_examples.net_tree import (
     KEPT_NETS,
     KEPT_TRANSITIONS,
     LARGE,
-    PRIOR,
     TurnTreeAgent,
     _settled,
-    _trust,
+    _Tried,
     cards_seen,
     deck_list,
     likely,
@@ -264,19 +267,16 @@ def test_passing_keeps_the_cards_for_a_later_turn(monkeypatch: pytest.MonkeyPatc
     # the agent follows a pass to the end of its turn: its playouts must not play the card after combat
     agent = tree_agent(Stub(), BEAR, MOUNTAIN)
     seen: list[tuple[bool, bool]] = []
-    whole = TurnTree.suite
+    whole = Partie.avance
 
-    def suite(tree: TurnTree, line: Any, root: Any, deal: Any, turns: int, keep: bool = False) -> tuple[float, int]:
-        tree.trace = []
-        first: list[int] = []
-        turn = tree.tour
-        monkeypatch.setattr(tree, "tour", lambda *a: (lambda out: (first.append(len(tree.trace)), out)[1])(turn(*a)), raising=False)
-        out = whole(tree, line, root, deal, turns, keep)
-        monkeypatch.delattr(tree, "tour")
-        seen.append((keep, bool(first and first[0])))
+    def advance(game: Any) -> bool:
+        first, game.arbre.trace = not game.bouts, []
+        out = whole(game)
+        if first:
+            seen.append((game.tient, any(who == "me" for who, *_ in game.arbre.trace)))
         return out
 
-    monkeypatch.setattr(TurnTree, "suite", suite)
+    monkeypatch.setattr(Partie, "avance", advance)
     asyncio.run(agent.make_decision(facing_the_wurm(resolved=False)))
     kept = [played for keep, played in seen if keep]
     assert kept and not any(kept) and len(kept) < len(seen)
@@ -359,10 +359,10 @@ def test_the_land_then_the_creature_it_pays_for_is_one_plan(monkeypatch: pytest.
 def test_lucky_deals_do_not_undo_a_clear_difference() -> None:
     first = {"land": 0.3, "pass": 0.1}
     noisy = {"land": [0.9, -0.9, -0.3], "pass": [-0.5, 0.8, 0.0]}
-    assert _trust(noisy, first) > 10
+    assert trust(noisy, first) > 10
     # a move ahead on every deal is believed at once, however much the deals themselves differ
-    assert _trust({"land": [-0.9, 0.0, 0.8], "pass": [-0.5, 0.41, 1.2]}, first) < 0.1
-    assert _trust({"land": [0.5], "pass": [0.1]}, first) == PRIOR
+    assert trust({"land": [-0.9, 0.0, 0.8], "pass": [-0.5, 0.41, 1.2]}, first) < 0.1
+    assert trust({"land": [0.5], "pass": [0.1]}, first) == PRIOR
 
 
 def test_a_dig_takes_the_card_that_does_best_over_the_next_turns() -> None:
@@ -414,3 +414,99 @@ def test_a_land_that_asks_for_life_enters_as_the_line_has_it(life: int, answer: 
         {"id": "pay", "kind": "payLife", "cardInstanceId": "h1", "label": "Pay 2 life"},
         {"id": "decline", "kind": "declinePayment", "cardInstanceId": "h1", "label": "Enter tapped"}]}
     assert asyncio.run(agent.make_decision(type(asked)(raw["id"], ME, raw, asked.game))).action_id == answer
+
+
+def test_the_playouts_of_a_position_asked_again_still_count() -> None:
+    agent = tree_agent(Stub(), BEAR, MOUNTAIN, seconds=0.5)
+    counts = []
+    for _ in range(2):
+        assert asyncio.run(agent.make_decision(facing_the_wurm(resolved=False))).action_id == "cast"
+        assert agent.tree is not None
+        counts.append((agent.tree["playouts"], agent.tree["kept"]))
+        agent._plan = agent._looked = None
+    assert counts[0][1] == 0 and counts[1][1] > 0 and counts[1][0] >= counts[1][1]
+
+
+def test_playouts_follow_the_moves_made_and_nothing_else() -> None:
+    # a land then the Bear it pays for: once the land is there, those playouts are playouts of casting the Bear
+    agent = tree_agent(Stub(), BEAR, MOUNTAIN)
+    asked = with_a_land_and_a_bear()
+    asyncio.run(agent.make_decision(asked))
+    seat = agent._seat(asked)
+    tree, root = agent._tree(seat, asked), seat.net.settle(seat.marking)
+    e = tree.e
+    lands = [x for x in tree.liste(e.seat("me"), root, "me", root) if x[1] == "play:me:Mountain"]
+    landed = lands[0][3]
+    bear = next(x for x in tree.liste(e.seat("me"), landed, "me", root) if "cast:me:Bear" in x[1])
+    steps = (*lands[0][2], *bear[2])
+    deals = agent._deals(asked, root)
+    tree.compte(root)
+    game = tree.suite(Line(steps, bear[3], ""), root, deals(0), 4)
+    while game.avance():
+        pass
+    line = {"bear": tuple(bear[2])}
+    for now, kept in ((landed, 1), ({**landed, "lifeLost:me": 1.0}, 0)):
+        agent._tried = _Tried(seat.net, root, {"land": (steps, {0: (deals(0), replace_etapes(game))})})
+        found = agent._followed_on(tree, now, line, deals)
+        assert sum(map(len, found.values())) == kept
+    agent._tried = _Tried(seat.net, root, {"land": (steps, {0: (deals(0), replace_etapes(game))})})
+    assert not agent._followed_on(tree, landed, line, lambda n: ({"hand:opponent:Wurm": 1}, {})).get("bear")
+
+
+def replace_etapes(game: Partie) -> Partie:
+    """A copy of a playout, with its own list of positions."""
+    out = copy.copy(game)
+    out.etapes = list(game.etapes)
+    return out
+
+
+def test_a_playout_cut_by_the_clock_goes_on_where_it_was(monkeypatch: pytest.MonkeyPatch) -> None:
+    agent = tree_agent(Stub(), BEAR, MOUNTAIN)
+    asked = facing_the_wurm(resolved=False)
+    asyncio.run(agent.make_decision(asked))
+    seat = agent._seat(asked)
+    tree, root = agent._tree(seat, asked), dict(seat.marking)
+    deal = agent._deals(asked, root)(0)
+    line = Line((), root, "")
+    tree.compte(root)
+    whole = tree.suite(line, root, deal, 4)
+    while whole.avance():
+        pass
+    cut = tree.suite(line, root, deal, 4)
+    checks = tree.e.check
+    left = [3]
+
+    def check() -> None:
+        left[0] -= 1
+        if left[0] < 0:
+            left[0] = 40
+            raise OutOfTime
+        checks()
+
+    monkeypatch.setattr(tree.e, "check", check)
+    tree.vus.clear()
+    tree.coups.clear()
+    stopped = 0
+    for _ in range(200):
+        try:
+            if not cut.avance():
+                break
+        except OutOfTime:
+            stopped += 1
+    assert stopped and cut.finie and cut.valeurs() == whole.valeurs()
+
+
+def test_moves_are_read_one_way_of_each_card_first_and_none_is_lost() -> None:
+    agent = tree_agent(Stub(), BEAR, MOUNTAIN)
+    asked = with_a_land_and_a_bear()
+    asyncio.run(agent.make_decision(asked))
+    seat = agent._seat(asked)
+    tree, root = agent._tree(seat, asked), seat.net.settle(seat.marking)
+    mover = tree.e.seat("me").all_my_moves
+    tree.compte(root)
+    tree.vus.clear()
+    tree.coups.clear()
+    listed = {(x[1], str(x[2])) for x in tree.liste(tree.e.seat("me"), root, "me", root)}
+    plain = {(steps[-1].transition, str(steps)) for steps, _ in mover.moves(root, greedy_only=True)
+             if seat.net.transitions[steps[-1].transition].kind in PLAYS and steps[-1].transition not in seat.net.aimless}
+    assert listed == plain and listed
