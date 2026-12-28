@@ -1050,6 +1050,23 @@ def _creature_count_guards(condition: Any, side: str) -> tuple[list[Guard], list
     return _threshold_guards(f"creatures:{other(side)}", op, _number(right.get("value")))
 
 
+def _turns_over(rule: Mapping[str, Any]) -> str | None:
+    """How an ability turns its own permanent to its other face, whatever else holds: "returns" (exiled, then put back
+    transformed: a new permanent) or "transforms" (the same permanent); None when it does not, or only under a condition."""
+    effects = [e for e in rule.get("effects") or [] if isinstance(e, Mapping)]
+    effects += [inner for e in effects if e.get("kind") == "optionalEffects" for inner in e.get("effects") or [] if isinstance(inner, Mapping)]
+    exiled = {str(e.get("bind")) for e in effects if e.get("kind") == "moveCards" and (e.get("cards") or {}).get("kind") == "self"
+              and (e.get("to") or {}).get("kind") == "exile"}
+    for effect in effects:
+        to, cards = effect.get("to") or {}, effect.get("cards") or {}
+        if effect.get("kind") == "moveCards" and (to.get("faceChange") or {}).get("kind") == "transformFace" and \
+                to.get("kind") == "battlefield" and cards.get("binding") in exiled:
+            return "returns"
+        if effect.get("kind") == "transformPermanent" and (effect.get("object") or {}).get("kind") == "self":
+            return "transforms"
+    return None
+
+
 def _moves_itself(rule: Mapping[str, Any]) -> str | None:
     """Where a triggered ability of a card in a graveyard puts that card ("return this card from your graveyard to the
     battlefield", "exile this card"): "battlefield" or "exile"; None when it does not move it."""

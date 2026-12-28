@@ -74,3 +74,41 @@ def test_an_ability_with_no_tap_cost_is_activated_while_its_source_attacks() -> 
     attacking = net.transitions["act:me:Brute:0@source:atk"]
     assert ("atk:me:Brute", 1.0) in [(p, w.const) for p, w in attacking.reads]
     assert "act:me:Brute:0@source:tapped" in net.transitions
+
+
+YOU: dict[str, Any] = {"kind": "controllerOf", "object": SELF}
+STUDENT: dict[str, Any] = {  # 0/3; at your third draw of a turn, exile it and return it as a planeswalker (loyalty 2, +2)
+    "name": "Student // Scholar", "typeLine": "Legendary Creature — Wizard // Legendary Planeswalker — Scholar", "manaCost": "{U}",
+    "power": "0", "toughness": "3", "rules": [
+        {"kind": "triggeredAbility", "source": SELF, "activeFaceIndex": 0, "event": {"kind": "cardDrawn", "drawOrdinal": 3, "player": YOU},
+         "effects": [{"kind": "moveCards", "bind": "gone", "cards": SELF, "to": {"kind": "exile", "player": YOU}},
+                     {"kind": "moveCards", "cards": {"kind": "boundObjects", "binding": "gone"},
+                      "to": {"kind": "battlefield", "player": YOU, "faceChange": {"kind": "transformFace"}}}]},
+        {"kind": "activatedAbility", "source": SELF, "activeFaceIndex": 1, "activationCondition": {"kind": "sorceryTiming"},
+         "costs": [{"kind": "payLoyalty", "amount": {"kind": "integer", "value": 2}, "object": SELF}],
+         "effects": [{"kind": "gainLife", "amount": {"kind": "integer", "value": 1}, "player": YOU}]},
+        {"kind": "rulesMarker", "transformFaces": [
+            {"name": "Student", "typeLine": "Legendary Creature — Wizard", "manaCost": "{U}", "power": "0", "toughness": "3"},
+            {"name": "Scholar", "typeLine": "Legendary Planeswalker — Scholar", "manaCost": "", "loyalty": "2"}]}]}
+
+
+def test_the_third_card_drawn_turns_a_creature_into_a_planeswalker() -> None:
+    net = build_petri_net([STUDENT] * 4 + [SPARK] * 16, [BEAR] * 20)
+    assert not any(t.kind == "activate" and t.card == "Student // Scholar" for t in net.transitions.values())
+    marking = {**initial_marking(net, active="me", step="main1"), "bf:me:Student // Scholar": 1.0, "creatures:me": 1.0,
+               "perms:me": 1.0, "lib:me": 10.0, "lib:me:Spark": 10.0, "once:me:Scholar": 1.0}
+    draw = next(t for t in net.transitions.values() if t.kind == "draw" and t.side == "me" and t.provenance.get("card") == "Spark"
+                or t.kind == "draw" and t.side == "me" and t.id.endswith(":Spark"))
+    for drawn in range(1, 5):
+        marking["drawReq:me"] = 1.0
+        assert net.enabled(marking, draw), draw.id
+        marking = net.settle(net.fire(marking, draw.id))
+        assert marking["drawnThisTurn:me"] == drawn
+        turned = [t for t in net.transitions.values() if t.kind == "trigger" and net.enabled(marking, t)]
+        if turned:
+            marking = net.settle(net.fire(marking, turned[0].id))
+        assert bool(marking.get("bf:me:Scholar")) == (drawn >= 3)
+    assert (marking["bf:me:Scholar"], marking["loyalty:me:Scholar"], marking["perms:me"]) == (1, 2, 1)
+    assert not marking.get("creatures:me") and not marking.get("bf:me:Student // Scholar")
+    act = net.transitions["act:me:Scholar:1"]
+    assert net.settle(net.fire(marking, act.id))["loyalty:me:Scholar"] == 4

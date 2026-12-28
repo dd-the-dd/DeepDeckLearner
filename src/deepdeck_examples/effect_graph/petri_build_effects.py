@@ -445,6 +445,8 @@ class EffectsBuilder(StaticsBuilder):
                 continue  # amass: one request (`amasses`)
             if dig is not None and id(done) in dig.nodes:
                 continue  # looked at, taken, the rest put away: one request (`dig_requests`)
+            if edge.get("flip") and name in self.backs[side]:
+                continue  # its other face enters (`_other_face`)
             if earth is not None and _bends_earth(done):
                 continue  # earthbend: one request (`earthbends`)
             if kind == "protects" and edge.get("everything"):

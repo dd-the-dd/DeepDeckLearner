@@ -45,6 +45,7 @@ from .petri_ir import (
     _returned_types,
     _threshold_guards,
     _trigger_modes,
+    _turns_over,
     _unless_paid,
     _untaps_entered,
     _walk_effects,
@@ -74,8 +75,10 @@ from .petri_turn import life_payable
 from .petri_zones import (
     BATTLEFIELD_ZONES,
     ENGINE_STEPS,
+    IDLE_ZONES,
     IN_PLAY_ZONES,
     PRIORITY_MOVES,
+    SACRIFICE_ZONES,
     instant_window,
     sorcery_window,
 )
@@ -744,6 +747,8 @@ class AbilitiesBuilder(CastsBuilder):
                 self.block_triggers.append((place, side, name, block))
             elif kind in PLAYER_EVENTS:
                 for s in sides:
+                    if kind == "cardDrawn" and item.get("drawOrdinal"):
+                        self.nth_draws[places[s]] = (s, int(_number(item["drawOrdinal"])))
                     self.listeners[f"{kind}:{s}"].append((places[s], side, name))
             elif kind == "spellCast":
                 for s in sides:
@@ -1014,6 +1019,8 @@ class AbilitiesBuilder(CastsBuilder):
             outputs=[*t.outputs, *[(f"mana:{side}:{c}", const(n)) for c, n in units.items()],
                      (f"mana:{side}", const(sum(units.values())))],
             provenance=dict(t.provenance)) for choice, units in added]
+        if (how := _turns_over(rule)) is not None and name in self.backs[side]:
+            colored = [turned for one in colored for turned in self._other_face(one, side, name, how)]
         amount = EVENT_AMOUNTS.get(str(kind))
         for one in colored:
             for transition in self.expand_picks(one, picks):
@@ -1362,6 +1369,49 @@ class AbilitiesBuilder(CastsBuilder):
         t.outputs = _bind_arcs(t.outputs, stats)
         return t
 
+    def _nth_draw(self, place: str) -> Expr:
+        """A gate that holds as the Nth card of the turn is drawn: N - 1 were drawn before it."""
+        side, n = self.nth_draws[place]
+        drawn = f"drawnThisTurn:{side}"
+        return Least(Lin(BIG_GUARD * (2 - n), ((BIG_GUARD, drawn, False),), floor=0.0),
+                     Lin(BIG_GUARD * n, ((-BIG_GUARD, drawn, False),), floor=0.0))
+
+    def turn_draws(self) -> None:
+        """The place that counts a player's cards drawn this turn, for the triggers on the Nth one (`nth_draws`). Run
+        before the turn is built, whose first step empties it."""
+        for side, _ in self.nth_draws.values():
+            self.net.place(f"drawnThisTurn:{side}", "counter", side, conserved=False)
+
+    def _other_face(self, t: Transition, side: str, name: str, how: str) -> list[Transition]:
+        """The permanent turned to its other face (`_turns_over`), from each place it may be in: a new permanent when it
+        was exiled and returned, else the same one, as tapped or ready as it was. Gone already, nothing happens."""
+        back = self.backs[side][name]
+        after = str(back["name"])
+        creature = (side, name) in self.net.kinds
+        left = [arc for arc in self.enter_arcs(side, name, self.definitions[side][name]) if arc[0].split(":", 1)[0] in {
+            "perms", "creatures", "artifacts", "lands"}]
+        came = self.enter_arcs(side, after, back)
+        out = [replace(t, id=f"{t.id}:gone", label=f"{t.label} (it is gone)", inputs=list(t.inputs), reads=list(t.reads),
+                       outputs=list(t.outputs), guards=[*t.guards, *self._none_left(side, name)], resets=list(t.resets),
+                       transfers=list(t.transfers), provenance={**t.provenance, "declined": True})]
+        for zone in SACRIFICE_ZONES if creature else ("bf", "tapped"):
+            here = f"{zone}:{side}:{name}"
+            if here not in self.net.places and zone != "bf":
+                continue
+            entry = came if how == "returns" else [(f"{zone}:{side}:{after}" if p.split(":", 1)[0] in IDLE_ZONES else p, w)
+                                                   for p, w in came]
+            out.append(replace(
+                t, id=f"{t.id}{'' if zone == 'bf' else '@' + zone}", inputs=[*t.inputs, (here, const(1)), *left],
+                outputs=[*t.outputs, *entry], reads=list(t.reads), guards=list(t.guards), resets=list(t.resets),
+                transfers=list(t.transfers), provenance={**t.provenance, "turnsOver": after}))
+        return out
+
+    def _none_left(self, side: str, name: str) -> list[Guard]:
+        """No copy of the permanent is on the battlefield."""
+        if (side, name) in self.net.kinds:
+            return [self._count_guard(side, name, "<=", 0.0)]
+        return [Guard(f"{zone}:{side}:{name}", "<=", const(0)) for zone in ("bf", "tapped")]
+
     def draw_signals(self) -> None:
         """Each card a player draws (CR 121.2) fires the triggers that listen to that player's
         draws: one token per copy of the listening card on the battlefield. Every draw move gets
@@ -1369,7 +1419,10 @@ class AbilitiesBuilder(CastsBuilder):
         for t in self.net.transitions.values():
             if t.kind != "draw" or t.side not in self.net.players or t.provenance.get("digs"):
                 continue
-            fed = self.signal(f"cardDrawn:{t.side}")
+            fed = [(place, Least(weight, self._nth_draw(place)) if place in self.nth_draws else weight)
+                   for place, weight in self.signal(f"cardDrawn:{t.side}")]
+            if any(q == t.side for q, _ in self.nth_draws.values()):
+                t.outputs.append((f"drawnThisTurn:{t.side}", const(1)))
             if not {p for p, _ in fed} & {p for p, _ in t.outputs}:
                 t.outputs += fed
 
@@ -1638,6 +1691,9 @@ class AbilitiesBuilder(CastsBuilder):
                 for n in range(final - 1, 0, -1):
                     passed.outputs += fills(n + 1, tokens(lore[n]))
                     passed.transfers.append((lore[n], lore[n + 1]))
+            for t in self.net.transitions.values():
+                if t.card == name and t.side == side and t.provenance.get("turnsOver"):
+                    t.inputs.append((lore[final], const(1)))  # its counters go with it
             last = [place for chapter, place in chapters if chapter == final]
             self.net.add(Transition(
                 f"saga:{side}:{name}:sacrificed", "sacrifice", side, name, f"{name} is sacrificed (last chapter)",

@@ -132,6 +132,22 @@ def _granted_abilities(definition: Mapping[str, Any]) -> list[tuple[Mapping[str,
     return found
 
 
+def _face_rules(definition: Mapping[str, Any], face: int) -> list[Mapping[str, Any]]:
+    """The rules of one face of a transforming card (CR 712.8), each at its place in the card's list: the other face's
+    leave a marker there, so an ability keeps the number the Engine gives it."""
+    return [{key: value for key, value in r.items() if key != "activeFaceIndex"} if (r.get("activeFaceIndex") == 1) == (face == 1)
+            else {"kind": "rulesMarker", "marker": "otherFace"}
+            for r in definition.get("rules") or [] if isinstance(r, Mapping)]
+
+
+def _front_face(definition: Mapping[str, Any]) -> Mapping[str, Any]:
+    """A transforming card as it enters: its front face's type line and rules only; any other card as it is."""
+    back = _back_face(definition)
+    if back is None:
+        return definition
+    return {**definition, "typeLine": str(definition.get("typeLine") or "").split(" // ")[0], "rules": _face_rules(definition, 0)}
+
+
 def _back_face(definition: Mapping[str, Any]) -> Mapping[str, Any] | None:
     """The back face of a transforming card, as a definition: its name, type line and body from
     the `transformFaces` marker, its rules those the IR marks active on face 1."""
@@ -139,9 +155,8 @@ def _back_face(definition: Mapping[str, Any]) -> Mapping[str, Any] | None:
         faces = rule.get("transformFaces") if isinstance(rule, Mapping) and rule.get("kind") == "rulesMarker" else None
         if not isinstance(faces, list) or len(faces) < 2 or not isinstance(faces[1], Mapping) or not faces[1].get("name"):
             continue
-        rules = [{key: value for key, value in r.items() if key != "activeFaceIndex"}
-                 for r in definition.get("rules") or [] if isinstance(r, Mapping) and r.get("activeFaceIndex") == 1]
-        return {**{key: faces[1].get(key) for key in ("name", "typeLine", "power", "toughness")},
+        rules = _face_rules(definition, 1)
+        return {**{key: faces[1].get(key) for key in ("name", "typeLine", "power", "toughness", "loyalty")},
                 "manaCost": "", "rules": rules, "transformedFrom": definition.get("name")}
     return None
 
@@ -339,6 +354,11 @@ class BuilderCore:
         self.wished = {side: Counter(str(d.get("name", "")) for d in cards) for side, cards in wished.items()}
         self.decks = {side: [*deck, *({str(d.get("name", "")): d for d in wished[side] if str(d.get("name", "")) not in
                                       {str(m.get("name", "")) for m in deck}}).values()] for side, deck in main.items()}
+        # a transforming card (CR 712) is its front face; its back face is a kind of its own, made below
+        self.backs = {side: {str(d.get("name", "")): back for d in deck if (back := _back_face(d)) is not None}
+                      for side, deck in self.decks.items()}
+        """Per side, the back face of each transforming card, by the card's name."""
+        self.decks = {side: [_front_face(d) for d in deck] for side, deck in self.decks.items()}
         self.definitions: dict[str, dict[str, Mapping[str, Any]]] = {
             side: {str(d.get("name", "")): d for d in deck} for side, deck in self.decks.items()
         }
@@ -450,6 +470,8 @@ class BuilderCore:
         self.each_destroys: dict[str, tuple[tuple[str, ...], Any, str | None]] = {}
         self.ready_etb: dict[str, list[Any]] = defaultdict(list)
         """The enter triggers of a card that fire only when it enters untapped (`own_entries`)."""
+        self.nth_draws: dict[str, tuple[str, int]] = {}
+        """Triggers on a player's Nth card drawn in a turn: their place, (whose draws, N) (`draw_signals`)."""
         self.cast_origins: dict[str, tuple[bool, str]] = {}
         """Triggers on casts from a zone, or from any other (`from_elsewhere`): their place, (from it, the zone)."""
         self.graveyard_etb: dict[str, list[tuple[int, Any, bool]]] = defaultdict(list)
@@ -519,10 +541,9 @@ class BuilderCore:
                     self.borrowed[side].add(name)
         # a transforming card's back face (CR 712): a kind of its own with that face's rules, which a
         # transformed permanent is read in; in no list, cast from no hand
-        for side, deck in self.decks.items():
-            for definition in deck:
-                back = _back_face(definition)
-                if back is not None and str(back["name"]) not in self.definitions[side]:
+        for side in self.decks:
+            for back in self.backs[side].values():
+                if str(back["name"]) not in self.definitions[side]:
                     self.definitions[side][str(back["name"])] = back
                     self.pieces[side].add(str(back["name"]))
         # a card that comes back as no creature (`_returned_types`): a permanent of its own, in no
