@@ -1345,7 +1345,9 @@ def test_looking_at_the_top_cards_and_ordering_them_marks_them_seen() -> None:
                         "lib:me": library, "lib:me:Glimpse": library})
         looked = net.settle(net.fire(marking, "cast:me:Glimpse"))
         assert looked["libSeen:me"] == seen
-        drawn = net.settle(net.fire(looked, "draw:me:Glimpse"))
+        ordering = [t for t in net.transitions.values() if t.kind == "look" and net.enabled(looked, t)]
+        assert [t.kind for t in ordering] == ["look"] and not net.enabled(looked, net.transitions["draw:me:Glimpse"])  # (ordered first)
+        drawn = net.settle(net.fire(net.fire(looked, ordering[0].id), "draw:me:Glimpse"))
         assert drawn["libSeen:me"] == seen - 1 and drawn["lib:me"] == library - 1  # the top card left
     peeked = net.settle(net.fire(marking, "cast:me:Peek"))  # looked at, not ordered: nothing seen
     assert not peeked.get("libSeen:me")

@@ -6,6 +6,8 @@ from __future__ import annotations
 from collections import Counter
 from typing import Any
 
+import pytest
+
 from deepdeck_examples.effect_graph.petri import build_petri_net, initial_marking
 
 SELF = {"kind": "self"}
@@ -583,3 +585,54 @@ def test_a_dig_takes_one_more_card_under_its_condition() -> None:
     start = _with(net, {"hand": ["Flow"]}, lib__me=20, lib__me__Bear=20, **_mana(U=1))
     assert _do(net, start, "cast:me:Flow")["digReq:me:Flow:0:0"] == 1  # not itself, still being cast
     assert _do(net, {**start, "gy:me": 1.0, "gy:me:Flow": 1.0}, "cast:me:Flow")["digReq:me:Flow:0:0"] == 2
+
+
+def _fetch(player: Any, **to: Any) -> list[dict[str, Any]]:
+    """`player` may search their library for a basic land and put it onto the battlefield."""
+    return [{"kind": "chooseCards", "id": "found", "minimum": 0, "maximum": 1, "player": player, "candidates": {
+                "kind": "cards", "where": {"kind": "typeLineContains", "value": "Basic"}, "zone": {"kind": "library", "player": player}}},
+            {"kind": "moveCards", "cards": {"kind": "decisionResult", "decisionId": "found"}, "to": {"kind": "battlefield", "player": player, **to}},
+            {"kind": "shuffleZone", "zone": {"kind": "library", "player": player}}]
+
+
+def _quarter(bound: bool) -> dict[str, Any]:
+    """"Destroy target land. Its controller may search their library for a basic land"."""
+    land = {"kind": "chosenTarget", "id": "target"}
+    its = {"kind": "controllerOf", "object": land}
+    named = [{"kind": "bind", "id": "its", "value": its}] if bound else []
+    who = {"kind": "boundValue", "id": "its"} if bound else its
+    return _spell("Quarter", "{U}", *named, {"kind": "destroyPermanent", "permanent": land},
+                  {"kind": "optionalEffects", "player": who, "effects": _fetch(who)},
+                  declaration={"kind": "castingDeclaration", "decisions": [{
+                      "kind": "chooseTargets", "id": "target", "minimum": 1, "maximum": 1,
+                      "candidates": {"kind": "permanents", "where": {"kind": "cardTypeContains", "value": "Land"}}}]})
+
+
+@pytest.mark.parametrize("bound", [False, True])
+def test_the_controller_of_the_land_destroyed_searches_and_not_me(bound: bool) -> None:
+    net = build_petri_net([_quarter(bound), WASTES, ISLAND], [WASTES, ISLAND])
+    start = _with(net, {"hand": ["Quarter"]}, **_mana(U=1), lib__me=9, lib__me__Island=9, bf__opponent__Wastes=1, lands__opponent=1,
+                  perms__opponent=1, lib__opponent=9, lib__opponent__Island=2)
+    asked = _do(net, start, "cast:me:Quarter@Wastes")
+    ready = {t.id: str(t.side) for t in net.transitions.values() if net.enabled(asked, t)}
+    assert set(ready.values()) == {"opponent"}  # theirs to choose, before anything else
+    found = _do(net, asked, next(i for i in ready if i.endswith(":Island")))
+    assert (found["bf:opponent:Island"], found["lands:opponent"], found["lib:opponent"]) == (1, 1, 8)
+    assert found["lib:me"] == 9 and not found.get("bf:me:Island")
+    declined = _do(net, asked, next(i for i in ready if i.endswith(":declined")))
+    assert not declined.get("lands:opponent") and declined["lib:opponent"] == 9
+
+
+def test_a_land_found_enters_tapped_until_there_are_four() -> None:
+    four = {"kind": "conditionalEffect", "else": [], "then": [
+                {"kind": "untapPermanents", "objects": {"kind": "decisionResult", "decisionId": "found"}}],
+            "condition": {"kind": "compare", "operator": ">=", "right": _n(4), "left": {
+                "kind": "countPermanents", "player": ME, "where": {"kind": "cardTypeContains", "value": "Land"}}}}
+    passage = _card("Passage", "Land", "", {
+        "kind": "activatedAbility", "source": SELF, "costs": [TAP, {"kind": "sacrificePermanent", "permanent": SELF}],
+        "effects": [*_fetch(ME, tapped=True), four]})
+    net = build_petri_net([passage, ISLAND], [ISLAND])
+    for others, tapped in ((2, 1), (3, 0)):
+        start = _with(net, {"lib": ["Island"] * 5}, bf__me__Passage=1, bf__me__Island=others, lands__me=others + 1, perms__me=others + 1)
+        done = _do(net, start, "act:me:Passage:0:Island")
+        assert (done.get("tapped:me:Island", 0), done["bf:me:Island"], done["lands:me"]) == (tapped, others + 1 - tapped, others + 1)

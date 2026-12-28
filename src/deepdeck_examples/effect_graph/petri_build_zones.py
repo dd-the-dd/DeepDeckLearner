@@ -374,7 +374,7 @@ class ZonesBuilder(TargetsBuilder):
         returns a creature card from their graveyard to the battlefield", `owed_picks`): one move
         of theirs per card of their list it may take, an owed choice (`owes`: the search branches
         on each at their AND node), its card entering with its enter triggers (`picked_enters`);
-        none when they have no such card (urgent). No step ends before they pick (CR 608.2)."""
+        none when they have no such card (urgent)."""
         for owed, (edge, source, target, card) in sorted(self.owed_picks.items()):
             owner = owed.split(":")[1]
             base = Transition(f"pick:{owner}:{card}:{owed.rsplit(':', 1)[1]}", "trigger", owner, card,
@@ -383,15 +383,33 @@ class ZonesBuilder(TargetsBuilder):
             picked = [t for t in self._expand_picked(base, [(edge, source, target)]) if t is not base]
             for t in picked:
                 self.net.add(t)
-            named = sorted({p for t in picked for p, _ in t.inputs if p.startswith(f"gy:{owner}:")})
+            zone = "lib" if source == "library" else "gy"
+            if edge.get("optional"):
+                self.net.add(replace(base, id=f"{base.id}:declined", label=f"{owner} takes no card for {card}",
+                                     outputs=[], provenance=dict(base.provenance)))
+            named = sorted({p for t in picked for p, _ in t.inputs if p.startswith(f"{zone}:{owner}:")})
             none = [Guard(named[0], "<=", Lin(0.0, tuple((-1.0, p, False) for p in named[1:]), floor=-BIG_GUARD))] \
                 if named else []
             self.net.add(Transition(
                 f"{base.id}:none", "clear", owner, card, f"{owner} has no card to pick for {card}", urgent=True,
                 inputs=[(owed, tokens(owed))], guards=[Guard(owed, ">=", const(1)), *none]))
-            for t in self.net.transitions.values():
-                if t.kind == "pass":
-                    t.guards.append(Guard(owed, "<=", const(0), ORDER))
+
+    def owed_picks_first(self) -> None:
+        """No step ends and nobody has priority before the cards owed are picked (CR 608.2)."""
+        waits = [Guard(owed, "<=", const(0), ORDER) for owed in sorted(self.owed_picks)]
+        for t in self.net.transitions.values() if waits else ():
+            if t.kind == "pass" or t.kind in PRIORITY_MOVES and t.side is not None:
+                t.guards.extend(waits)
+
+    def searches_of_the_target(self) -> None:
+        """A search the controller of the targeted permanent makes (`finders`): the move leaves it to that player."""
+        for t in self.net.transitions.values() if self.finders else ():
+            if not any(p in self.finders for p, _ in t.outputs):
+                continue
+            aimed = t.provenance.get("targetKind")
+            who = None if not t.provenance.get("target") else str(aimed[0]) if aimed else \
+                str(t.side) if ":mine" in t.id else _other(str(t.side))
+            t.outputs = [(p, w) for p, w in t.outputs if self.finders.get(p, who) == who]
 
     def picked_enters(self, only: Iterable[Transition] | None = None) -> None:
         """A card a pick puts onto the battlefield (returned from a graveyard, put from a hand or
@@ -1065,7 +1083,8 @@ class ZonesBuilder(TargetsBuilder):
             for effect, optional in _library_effects(r.get("effects")):
                 zone = effect.get("zone") or effect.get("to") or {}
                 if not isinstance(zone, Mapping) or zone.get("kind") != "library" or \
-                        (zone.get("player") or {}).get("kind") not in mine:
+                        (zone.get("player") or {}).get("kind") not in mine or \
+                        ((zone.get("player") or {}).get("object") or {}).get("kind") == "chosenTarget":
                     continue
                 if effect.get("kind") == "shuffleZone" and not optional:
                     return "shuffle"

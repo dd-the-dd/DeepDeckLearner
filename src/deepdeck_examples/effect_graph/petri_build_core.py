@@ -448,6 +448,8 @@ class BuilderCore:
         """Per creature kind: the flags of a dies-return trigger granted to it, and whether it
         returns tapped (`granted_returns`)."""
         self.each_destroys: dict[str, tuple[tuple[str, ...], Any, str | None]] = {}
+        self.finders: dict[str, str] = {}
+        """The owed picks (`owed_picks`) only the controller of the permanent a move targets has: whose each is."""
         self.owed_picks: dict[str, tuple[Mapping[str, Any], str, str, str]] = {}
         """Each pick a move of mine leaves the other player to make among their own cards (its
         `owed:` place): (the `moves` edge, its source zone, its target, the card whose move it is)."""

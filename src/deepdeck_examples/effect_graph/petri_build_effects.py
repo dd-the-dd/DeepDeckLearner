@@ -28,6 +28,7 @@ from .petri_ir import (
     _earthbent,
     _effect_paths,
     _exiles_itself,
+    _found_by,
     _graveyard_keyword,
     _is_type,
     _keywords,
@@ -699,6 +700,18 @@ class EffectsBuilder(StaticsBuilder):
                         ((_node_at(own_rules, str(edge.get("provenance", {}).get("path", ""))) or {})
                          .get("cards") or {}).get("kind") == "self":
                     continue  # the spell exiles itself instead of going to the graveyard (`cast`)
+                if source == "library" and target in {"hand", "lands", "creatures", "permanents", "artifacts"} and \
+                        ((finder := _found_by(own_rules, at)) is not None or owner == owner_to != side):
+                    # "its controller may search their library" (Ghost Quarter), "each player searches": the other
+                    # player's search, or that of the target's controller (`searches_of_the_target`)
+                    if owner == owner_to:
+                        owed = self.net.place(f"owed:{owner}:pick:{name}:{index}", "rule", owner)
+                        if not any(p == owed for p, _ in outputs):
+                            outputs.append((owed, const(1)))
+                        self.owed_picks[owed] = (edge, source, target, name)
+                        if finder is not None:
+                            self.finders[owed] = owner
+                    continue
                 if edge.get("chooser") not in {None, side} and owner == owner_to == edge.get("chooser") and \
                         source == "graveyard" and target in {"creatures", "permanents"}:
                     # the other player's own pick ("each player returns a creature card from their

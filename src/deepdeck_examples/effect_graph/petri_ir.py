@@ -666,6 +666,22 @@ def _lifted_condition(rule: Mapping[str, Any]) -> tuple[Any, Mapping[str, Any]]:
     return rule.get("condition"), rule
 
 
+def _found_by(rules: Any, path: str) -> str | None:
+    """Whose library a search looks through, when that is not its controller's for sure: "target" for the controller
+    of the permanent it targets ("destroy target land; its controller may search their library"), by itself or bound."""
+    at = re.match(r"rules\[(\d+)\]", path)
+    index = int(at.group(1)) if at else -1
+    if not isinstance(rules, list) or not 0 <= index < len(rules):
+        return None
+    node = _node_at(rules, path)
+    player = ((node.get("to") or {}).get("player") or {}) if isinstance(node, Mapping) else {}
+    if player.get("kind") == "boundValue":
+        player = next((e.get("value") or {} for e in _walk_effects(rules[index].get("effects"))
+                       if e.get("kind") == "bind" and e.get("id") == player.get("id")), {})
+    return "target" if player.get("kind") in {"controllerOf", "ownerOf"} and \
+        (player.get("object") or {}).get("kind") == "chosenTarget" else None
+
+
 def _looked_cards(rules: Sequence[Any], path: str) -> bool:
     """The move at `path` is the one of a surveil or a scry (CR 701.25, 701.18): the cards its player chose among
     those looked at, put away or back on top."""
