@@ -114,6 +114,17 @@ def _condition_guards(condition: Any, side: str) -> tuple[list[Guard], list[Guar
     return None
 
 
+def _can_be_tapped(definition: Mapping[str, Any]) -> bool:
+    """A permanent something taps: a land, or a card with a {T} cost or that enters tapped."""
+    def taps(node: Any) -> bool:
+        if isinstance(node, Mapping):
+            return node.get("kind") == "tap" or (node.get("kind") == "setEnteringState" and bool(node.get("tapped"))) \
+                or any(taps(value) for value in node.values())
+        return isinstance(node, list) and any(taps(value) for value in node)
+
+    return _is_type(definition, "Land") or taps(definition.get("rules") or [])
+
+
 class CountersBuilder(ManaBuilder):
     """Counters, sacrifices and discards."""
 
@@ -654,8 +665,13 @@ class CountersBuilder(ManaBuilder):
         return variants
 
     def untap_variants(self, base: Transition, side: str, rule: Mapping[str, Any]) -> list[Transition]:
-        """An ability that untaps a target permanent: one activation per tapped land or creature
-        kind of its controller the target's filter accepts, which is ready again."""
+        """An ability that untaps a permanent, which is ready again. "Untap this" (Grim Monolith):
+        its source, tapped, is the one. A target: one activation per tapped permanent of its
+        controller's the filter accepts, whatever its type: every creature kind, and each other
+        card that can be tapped (a land, a mana rock). "Another" leaves the source out of its own
+        choice: a second copy of it is still a target, one more than the copy its cost taps.
+        Counters already put on the same target (Tezzeret, Cruel Captain) hold the choice: that
+        creature untaps, or a permanent that takes none (`uncountered`)."""
         decisions = {str(d.get("id")): d for d in ((rule.get("declaration") or {}).get("decisions") or [])
                      if isinstance(d, Mapping)}
         out: list[Transition] = []
@@ -663,12 +679,35 @@ class CountersBuilder(ManaBuilder):
             if not isinstance(effect, Mapping) or effect.get("kind") != "untapPermanent":
                 continue
             target = effect.get("permanent") or {}
-            where = ((decisions.get(str(target.get("id"))) or {}).get("candidates") or {}).get("where")
-            names = {str(info.get("card")): kind for (q, kind), info in self.net.kinds.items() if q == side}
-            for card, definition in sorted(self.definitions.get(side, {}).items()):
-                if not (_is_type(definition, "Land") or card in names) or (where and not self._matches(definition, where)):
+            if target.get("kind") == "self":
+                ready = next((arc for arc in base.reads if arc[0] == f"bf:{side}:{base.card}"), None)
+                if ready is None:
+                    self.net.unclassified["untap:selfNotInPlay"] += 1
                     continue
-                kind = names.get(card, card)
+                out.append(replace(
+                    base, reads=[arc for arc in base.reads if arc is not ready],
+                    inputs=[*base.inputs, (f"tapped:{side}:{base.card}", const(1))],
+                    outputs=[*base.outputs, ready], provenance={**base.provenance, "untaps": base.card}))
+                continue
+            shared = target.get("id") is not None and base.provenance.get("countersTarget") == target.get("id")
+            if shared and "counters" in base.provenance:
+                q, kind = base.provenance["countersSide"], base.provenance["counters"]
+                tapped = next((arc for arc in base.reads if arc[0] == f"tapped:{q}:{kind}"), None)
+                out.append(base if tapped is None else replace(
+                    base, reads=[arc for arc in base.reads if arc is not tapped], inputs=[*base.inputs, tapped],
+                    outputs=[*base.outputs, (f"bf:{q}:{kind}", const(1))]))
+                continue
+            countered = set(base.provenance.get("uncountered") or ()) if shared else set()
+            where = ((decisions.get(str(target.get("id"))) or {}).get("candidates") or {}).get("where")
+            definitions = self.definitions.get(side, {})
+            kinds = [kind for (q, kind), info in sorted(self.net.kinds.items()) if q == side and
+                     kind not in UNKNOWN_KINDS and f"{side}:{kind}" not in countered and
+                     str(info.get("card")) in definitions and
+                     (not where or self.kind_accepts(definitions[str(info["card"])], info, where))]
+            others = [card for card, definition in sorted(definitions.items())
+                      if (side, card) not in self.net.kinds and _can_be_tapped(definition) and
+                      (not where or self._matches(definition, where))]
+            for kind in [*kinds, *others]:
                 out.append(Transition(
                     f"{base.id}^{kind}", base.kind, base.side, base.card, f"{base.label}, untapping {kind}",
                     inputs=[*base.inputs, (f"tapped:{side}:{kind}", const(1))], reads=list(base.reads),
