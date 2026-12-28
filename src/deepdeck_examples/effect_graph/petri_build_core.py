@@ -24,6 +24,7 @@ from .petri_ir import (
     OWN_COUNTERS_ELSEWHERE,
     RETURNED_AS,
     X_DECISION,
+    Dig,
     _counters_abilities,
     _event_cost,
     _is_type,
@@ -551,6 +552,8 @@ class BuilderCore:
         self._putting: dict[int, tuple[Mapping[str, Any], bool]] = {}
         """Whether each spell rule read so far puts counters or a shield, by its id (`_puts_on_creatures`)."""
         self._quiet = False
+        self.digs: dict[str, Dig] = {}
+        """The digs the cards make, by `side:card:rule index`."""
         self.hunts: dict[str, tuple[str, Any]] = {}
         """The digs under way (`hunt:side:card`): whose, and the filter of the card that stops them."""
         from .cast_profile import cast_profile

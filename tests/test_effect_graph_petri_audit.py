@@ -547,3 +547,39 @@ def test_an_earthbent_land_is_a_creature_that_taps_for_mana_and_comes_back() -> 
     back = _do(net, tapped, next(t.id for t in net.transitions.values() if t.card == "Bolt" and t.provenance.get("target") == "Island+earth"
                                  and net.enabled(tapped, t)))
     assert (back["tapped:me:Island"], back["lands:me"], back["creatures:me"], back.get("gy:me:Island", 0)) == (1, 1, 1, 0)
+
+
+def _dig(look: int, take: int, where: Any = None, rest: str = "library", more: Any = None) -> list[dict[str, Any]]:
+    seen = {"kind": "boundObjects", "binding": "lookedCards"}
+    count = {"kind": "minimum", "operands": [_n(take), {"kind": "countObjects", "objects": seen}]}
+    taken = {"kind": "decisionResult", "decisionId": "cardsForHand"}
+    return [{"kind": "lookAtTopCards", "bind": "lookedCards", "count": _n(look), "zone": {"kind": "library", "player": ME}},
+            {"kind": "chooseCards", "id": "cardsForHand", "from": seen, "player": ME, **({"where": where} if where else {}),
+             "count": count if more is None else {"kind": "conditionalValue", "condition": more, "ifFalse": count, "ifTrue": _n(take + 1)}},
+            {"kind": "moveCards", "cards": taken, "to": {"kind": "hand", "player": ME}},
+            {"kind": "moveCards", "cards": {"kind": "setDifference", "left": seen, "right": taken},
+             "to": {"kind": rest, "player": ME, **({"position": "bottom"} if rest == "library" else {})}}]
+
+
+def test_a_dig_takes_cards_by_chance_and_not_any_card_of_the_library() -> None:
+    net = build_petri_net([_spell("Stock", "{U}", *_dig(5, 2)), _spell("Hunt", "{U}", *_dig(4, 1, CREATURE, "graveyard")), BEAR, ISLAND],
+                          [ISLAND])
+    library = {"lib__me": 20, "lib__me__Bear": 4, "lib__me__Island": 16}
+    start = _with(net, {"hand": ["Stock", "Hunt"]}, **library, **_mana(U=2))
+    asked = _do(net, start, "cast:me:Stock")
+    ready = [t for t in net.transitions.values() if net.enabled(asked, t)]
+    assert {t.kind for t in ready} == {"draw"} and {t.card for t in ready} == {"Bear", "Island"}
+    done = _do(net, asked, "dig:me:Stock:0:0:Bear", "dig:me:Stock:0:0:Island")
+    assert (done["hand:me"], done["lib:me"]) == (3, 18) and not any(p.startswith("dig") for p, v in done.items() if v)
+    hunted = _do(net, start, "cast:me:Hunt", "dig:me:Hunt:0:0:Bear")
+    assert (hunted["hand:me:Bear"], hunted["lib:me"], hunted["gy:me"]) == (1, 16, 4)
+    assert _do(net, start, "cast:me:Hunt", "dig:me:Hunt:0:0:none")["gy:me"] == 5
+
+
+def test_a_dig_takes_one_more_card_under_its_condition() -> None:
+    more = {"kind": "compare", "operator": ">=", "right": _n(1), "left": {
+        "kind": "countCards", "where": {"kind": "cardTypeContains", "value": "Sorcery"}, "zone": {"kind": "graveyard", "player": ME}}}
+    net = build_petri_net([_spell("Flow", "{U}", *_dig(3, 1, more=more)), BEAR, ISLAND], [ISLAND])
+    start = _with(net, {"hand": ["Flow"]}, lib__me=20, lib__me__Bear=20, **_mana(U=1))
+    assert _do(net, start, "cast:me:Flow")["digReq:me:Flow:0:0"] == 1  # not itself, still being cast
+    assert _do(net, {**start, "gy:me": 1.0, "gy:me:Flow": 1.0}, "cast:me:Flow")["digReq:me:Flow:0:0"] == 2

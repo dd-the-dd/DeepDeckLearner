@@ -146,3 +146,28 @@ def test_the_tree_keeps_a_looked_at_card_worth_more_than_the_average_one(monkeyp
         assert not after.get("lookReq:me:surveil:first")
         assert (order["me"][0] == card, after.get(f"gy:me:{card}", 0) == 0) == (kept, kept)
         assert after["lib:me"] == root["lib:me"] - (0 if kept else 1)
+
+
+def test_the_tree_takes_the_best_of_the_cards_a_dig_shows(monkeypatch: pytest.MonkeyPatch) -> None:
+    you = {"kind": "controllerOf", "object": {"kind": "self"}}
+    seen, taken = {"kind": "boundObjects", "binding": "looked"}, {"kind": "decisionResult", "decisionId": "taken"}
+    one = {"kind": "integer", "value": 1}
+    dig = {"name": "Dig", "typeLine": "Sorcery", "manaCost": "{B}", "rules": [{
+        "kind": "spellAbility", "source": {"kind": "self"}, "effects": [
+            {"kind": "lookAtTopCards", "bind": "looked", "count": {"kind": "integer", "value": 3}, "zone": {"kind": "library", "player": you}},
+            {"kind": "chooseCards", "id": "taken", "from": seen, "count": one, "player": you},
+            {"kind": "moveCards", "cards": taken, "to": {"kind": "hand", "player": you}},
+            {"kind": "moveCards", "cards": {"kind": "setDifference", "left": seen, "right": taken},
+             "to": {"kind": "library", "player": you, "position": "bottom"}}]}]}
+    net = build_petri_net([dig] * 4 + [BEAR] * 10 + [BOG] * 10, [BEAR] * 10 + [BOG] * 10)
+    tree = TurnTree(WinShare(AndOrSearch(net, "me")), Counter(), [BEAR, BOG], [BEAR, BOG])
+    root = {**initial_marking(net, active="me", step="main1", life=20), "digReq:me:Dig:0:0": 1.0, "digLeft:me:Dig:0": 3.0,
+            "lib:me": 24.0, "lib:me:Dig": 4.0, "lib:me:Bear": 10.0, "lib:me:Bog": 10.0}
+    tree.root = root
+    monkeypatch.setattr(TurnTree, "note", lambda s, r, m, q: m.get("hand:me:Bear", 0.0))
+    order = {"me": ["Bog", "Dig", "Bear", "Bog", "Bear"], "opponent": []}
+    after = tree.fouille(root, order)
+    assert (after["hand:me"], after["hand:me:Bear"], after["lib:me"]) == (1, 1, 23)
+    assert order["me"] == ["Bog", "Bear", "Bog", "Dig"] and not any(p.startswith("dig") for p in after)
+    order = {"me": ["Bog", "Bog", "Dig", "Bear"], "opponent": []}
+    assert tree.fouille(root, order).get("hand:me:Bear", 0) == 0 and order["me"][0] == "Bear"

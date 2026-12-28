@@ -47,14 +47,14 @@ from typing import Any
 from deepdeck_agent import Action, Agent, Decision, DecisionResponse, Game
 
 from .effect_graph.holdings import Holdings
-from .effect_graph.petri_ir import _wished
+from .effect_graph.petri_ir import _dig, _wished
 from .effect_graph.petri_net import NetTooLarge, PetriNet
 from .effect_graph.premove import Plan, Point
 from .effect_graph.scenarios import PLAYS, Choice, Line
 from .effect_graph.search import Step, marking_key
 from .effect_graph.turn_tree import TurnTree
 from .effect_graph.win_share import EPS, OutOfTime
-from .net_adversary import AdversarialPlannerAgent
+from .net_adversary import AdversarialPlannerAgent, _card_name
 from .net_ahead import Job
 from .net_mulligan import HAND, SMALLEST, OpeningHands, clearly_worse
 from .net_planner import _fold
@@ -428,6 +428,12 @@ class TurnTreeAgent(NetValueAgent):
 
     async def _answer(self, decision: Decision) -> DecisionResponse:
         response = await super()._answer(decision)
+        if (decision.choice or {}).get("kind") == "cardSelection":
+            try:
+                return self._dug(decision) or response
+            except Exception as error:  # noqa: BLE001 - Playbook v2's choice stands
+                self._note(error)
+                return response
         if decision.kind not in ("mulligan", "mulliganBottom") or self.hands is None:
             return response  # (Playbook v2 is asked first all the same: it follows the games)
         try:
@@ -465,6 +471,60 @@ class TurnTreeAgent(NetValueAgent):
                                          "mulligan": None if other is None else round(other.mean, 3), "bottom": self._bottom}}
         action = keep if kept or again is None else again
         return decision.choose(action)
+
+    def _dug(self, decision: Decision) -> DecisionResponse | None:
+        """The cards to take among those a dig shows ("look at the top five cards, put two of them into your hand"):
+        each choice played out over the next turns, the others gone from the top of my library. None for another
+        choice."""
+        choice, source = decision.choice or {}, (decision.raw.get("sourceCard") or {}).get("definition") or {}
+        asked = str(choice.get("decisionId") or "")
+        found = next(((index, j, take) for index, rule in enumerate(source.get("rules") or []) if (dig := _dig(rule)) is not None
+                      for j, take in enumerate(dig.takes) if asked == take.id or asked.endswith(f":{take.id}")), None)
+        shown = [str(i) for i in choice.get("candidateCardInstanceIds") or []]
+        if decision.kind != "resolutionChoice" or found is None or len(shown) < 2:
+            return None
+        index, j, _ = found
+        self.max_ms = self.full_ms  # (as much as a play: what is taken is the play)
+        self._started, self._budget = time.perf_counter(), self._allowed()
+        bare = Decision(decision.request_id, decision.player_id, decision.raw,
+                        type(decision.game)({**decision.game.raw, "stack": []}, decision.player_id))
+        seat = self._seat(bare)
+        tree, root = self._tree(seat, decision), dict(seat.marking)
+        dug = f"me:{source.get('name')}:{index}"
+        moves = tree.fouilles.get(dug, {}).get(j, {})
+        named = {i: _front(str(_card_name(decision, i))) for i in shown}
+        count = min(int(choice.get("maximum", 1)), len(shown))
+        if count < 1 or any(named[i] not in moves for i in shown):
+            return None
+        options = {" + ".join(sorted(named[i] for i in ids)): ids for ids in itertools.combinations(shown, count)}
+        if len(options) < 2:
+            return None
+
+        def play(key: str, deal: Any) -> tuple[float, int]:
+            m, order = tree.melange(root, deal)
+            tree.root = root
+            # the cards shown are no longer the top ones: taken, or put away
+            m = {p: v for p, v in m.items() if p != "known:me" and not p.startswith("top:me:")}
+            m.update({f"digReq:{dug}:{j}": float(count), f"digLeft:{dug}": float(count)})
+            for i in options[key]:
+                m = dict(tree.net.fire(m, moves[named[i]]))
+            mine = list(order["me"])
+            for name in named.values():
+                if name in mine:
+                    mine.remove(name)
+            taken = Counter(named[i] for i in options[key])
+            order["me"] = mine + list((Counter(named.values()) - taken).elements())
+            return tree.tours(tree.net.settle(m), root, order, self.turns)
+
+        self.value_counters["dig.weighed"] += 1
+        means = self._explore(tree, dict.fromkeys(options, 0.0), play, bare, root, {k: f"Take {k}" for k in options})
+        if means is None:
+            return None
+        best = max(means, key=lambda k: means[k])
+        self._explanation = {"kind": decision.kind, "choice": best, "reason": f"Take {best}: " + ", ".join(
+            f"{means[k]:+.2f} ({k})" for k in sorted(means, key=lambda k: -means[k])) + " over the next turns.",
+                             "netPlan": {"model": V5}}
+        return decision.choose_cards(*options[best])
 
     def _sent_down(self, decision: Decision) -> DecisionResponse | None:
         """The next card the hand was kept without."""

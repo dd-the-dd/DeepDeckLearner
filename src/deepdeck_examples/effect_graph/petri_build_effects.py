@@ -18,11 +18,13 @@ from .petri_ir import (
     LEAVE_EVENTS,
     OWN_REMOVALS,
     X_DECISION,
+    Dig,
     _amassed,
     _animation,
     _army_counters,
     _bends_earth,
     _copied_keywords,
+    _dig,
     _earthbent,
     _effect_paths,
     _exiles_itself,
@@ -397,7 +399,7 @@ class EffectsBuilder(StaticsBuilder):
         copied_keywords = 0 <= index < len(own_rules) and isinstance(own_rules[index], Mapping) and \
             _copied_keywords(own_rules[index]) is not None
         own_rule = own_rules[index] if 0 <= index < len(own_rules) and isinstance(own_rules[index], Mapping) else {}
-        amassed, earth = _amassed(own_rule), _earthbent(own_rule)
+        amassed, earth, dig = _amassed(own_rule), _earthbent(own_rule), _dig(own_rule)
         for edge in gated_edges():
             kind = edge["type"]
             q = edge.get("quantity")
@@ -406,6 +408,8 @@ class EffectsBuilder(StaticsBuilder):
             done = _node_at(own_rules, str(edge.get("provenance", {}).get("path", "")))
             if amassed is not None and isinstance(done, Mapping) and (done.get("kind") == "createTokens" or _army_counters(done)):
                 continue  # amass: one request (`amasses`)
+            if dig is not None and id(done) in dig.nodes:
+                continue  # looked at, taken, the rest put away: one request (`dig_requests`)
             if earth is not None and _bends_earth(done):
                 continue  # earthbend: one request (`earthbends`)
             if kind == "protects" and edge.get("everything"):
@@ -796,6 +800,8 @@ class EffectsBuilder(StaticsBuilder):
         if earth is not None:
             outputs += [(self.net.place(f"earthReq:{side}", "rule", side), const(1)),
                         (self.net.place(f"earthSize:{side}", "rule", side), self.quantity(earth, side))]
+        if dig is not None:
+            outputs += self._dig_asked(dig, side, name, index)
         if self.searches_matter and index < len(own_rules) and isinstance(own_rules[index], Mapping):
             outputs += [(self.net.place(f"searched:{q}", "counter", q, conserved=False), const(1))
                         for q in _searches(own_rules[index], side, other_side)]
@@ -908,6 +914,43 @@ class EffectsBuilder(StaticsBuilder):
             if owner == side and card in lands:
                 outputs.append((place, Least(every, tokens(f"hand:{side}:{card}", 1e6))))
 
+    def _dig_asked(self, dig: Dig, side: str, name: str, index: int) -> list[tuple[str, Expr]]:
+        """The requests of a dig (`dig_requests`): the cards still looked at, and what each choice takes."""
+        key = f"{side}:{name}:{index}"
+        self.digs[key] = dig
+        out: list[tuple[str, Expr]] = [
+            (self.net.place(f"digLeft:{key}", "rule", side), Least(const(dig.look), tokens(f"lib:{side}")))]
+        for j, take in enumerate(dig.takes):
+            place = self.net.place(f"digReq:{key}:{j}", "rule", side)
+            out.append((place, const(take.most)))
+            if take.more is not None:
+                if (met := self._when(take.more[1], side)) is None:
+                    self.net.unclassified["dig:condition"] += 1
+                else:
+                    out += [(place, met)] * take.more[0]
+        return out
+
+    def _when(self, condition: Any, side: str) -> Expr | None:
+        """1 while a condition on counts holds as the move is made, else 0; None for one the net does not read."""
+        if not isinstance(condition, Mapping):
+            return None
+        if condition.get("kind") == "and":
+            tests = [self._when(c, side) for c in condition.get("operands") or []]
+            met: Expr = const(1)
+            for test in tests:
+                if test is None:
+                    return None
+                met = Least(met, test)
+            return met
+        left, right = condition.get("left") or {}, condition.get("right") or {}
+        if condition.get("kind") != "compare" or condition.get("operator") != ">=" or right.get("kind") != "integer" or \
+                left.get("kind") not in {"countCards", "countPermanents"}:
+            return None
+        count = self.quantity(left, side)
+        if not isinstance(count, Lin) or not count.terms:
+            return None
+        return Least(const(1), Lin(count.const - _number(right.get("value")) + 1, count.terms, floor=0.0))
+
     def _library_seen(self, side: str, name: str, index: int) -> list[tuple[str, Expr]]:
         """An ability that looks at the top cards of its controller's library and puts them back
         in the order its controller chooses (`lookAtTopCards` then a `chooseOrder` over the cards
@@ -939,6 +982,10 @@ class EffectsBuilder(StaticsBuilder):
             seen = f"libSeen:{side}"
             room = Lin(0.0, ((1.0, f"lib:{side}", False), (-1.0, seen, False)))
             out.append((seen, Least(const(_number(count.get("value"))), room)))
+            shuffles = any(e.get("kind") == "optionalEffects" and any(
+                x.get("kind") == "shuffleZone" for x in _walk_effects(e.get("effects"))) for e in effects)
+            place = self.net.place(f"lookReq:{side}:{'orderOrShuffle' if shuffles else 'order'}:first", "rule", side)
+            out.append((place, const(_number(count.get("value")))))
         return out
 
     def _note_player_arc(self, ability: str, side: str, name: str, edge: Mapping[str, Any], owner: str,

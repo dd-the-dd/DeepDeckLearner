@@ -255,6 +255,7 @@ class NetBuilder(LinesBuilder):
         self.discard_requests()
         self.put_back_requests()
         self.look_requests()
+        self.dig_requests()
         self.player_protection()
         self.dredges()
         self.delayed_exile_moves()

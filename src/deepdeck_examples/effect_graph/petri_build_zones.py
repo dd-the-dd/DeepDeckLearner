@@ -851,6 +851,8 @@ class ZonesBuilder(TargetsBuilder):
                 guards=[Guard(place, ">=", const(1)), Guard(library, ">=", const(1)), *after],
                 provenance={"request": place, "looks": which, "keeps": True}))
             one: Expr = const(1)
+            if which.startswith("order"):
+                continue  # put back in any order: `turn_tree` orders the cards it sees
             self.net.add(Transition(
                 f"{base}:away", "look", q, None,
                 f"{q} puts the top card {'into the graveyard' if which == 'surveil' else 'on the bottom'}",
@@ -865,6 +867,64 @@ class ZonesBuilder(TargetsBuilder):
                 t.guards.extend(waits)
             for request in {p for p, _ in t.inputs if p in first}:
                 t.guards.extend(first[request])
+
+    def dig_requests(self) -> None:
+        """"Look at the top N cards, put M of them into your hand, the rest on the bottom" (`_dig`): which cards
+        are there is chance, as a draw is, so each card taken is a draw of its own among those the filter accepts
+        (or none, when none may suit), without the triggers of a draw (CR 121.6). `turn_tree` takes the best of the
+        N cards its order shows. The rest goes away once every choice is made; nobody has priority until then."""
+        waits = []
+        for key, dig in sorted(self.digs.items()):
+            side, name = key.rsplit(":", 1)[0].split(":", 1)
+            left, library = f"digLeft:{key}", f"lib:{side}"
+            asked = [f"digReq:{key}:{j}" for j in range(len(dig.takes))]
+            waits += [Guard(p, "<=", const(0), ORDER) for p in (*asked, left)]
+            for j, take in enumerate(dig.takes):
+                request, base = asked[j], f"dig:{key}:{j}"
+                before = [Guard(p, "<=", const(0), ORDER) for p in asked[:j]]
+                prov = {"card": name, "digs": key, "take": j, "looks": dig.look, "rest": dig.rest, "request": request}
+                self.net.add(Transition(
+                    f"{base}:empty", "clear", side, name, f"{side} has no card left to take", urgent=True,
+                    inputs=[(request, tokens(request))], provenance=dict(prov),
+                    guards=[Guard(request, ">=", const(1)), Guard(library, "<=", const(0)), *before]))
+                nothing = Transition(
+                    f"{base}:none", "draw", side, None, f"{side} takes no card ({name})", inputs=[(request, tokens(request))],
+                    guards=[Guard(request, ">=", const(1)), *before], provenance={**prov, "takes": None})
+                if take.to == "battlefield":
+                    self.net.add(nothing)
+                for card, definition in sorted(self.definitions[side].items()):
+                    if f"{library}:{card}" not in self.net.places or take.where and not self._matches(definition, take.where):
+                        continue
+                    t = Transition(
+                        f"{base}:{card}", "draw", side, card, f"{side} takes {card} ({name})",
+                        inputs=[(request, const(1)), (left, const(1)), (library, const(1)), (f"{library}:{card}", const(1))],
+                        outputs=[(f"libOut:{side}", const(1))], guards=list(before), provenance={**prov, "takes": card})
+                    if take.to == "hand":
+                        t.outputs += [(f"hand:{side}", const(1)), (f"hand:{side}:{card}", const(1))]
+                        self.net.add(t)
+                    elif not (_is_type(definition, "Instant") or _is_type(definition, "Sorcery")):
+                        t.outputs += self.enter_arcs(side, card, definition)
+                        t.provenance["picks"] = card
+                        self._picked_enter(self.net.add(t))
+                if take.to == "hand":
+                    named = tuple((1.0, p, False) for p in sorted(self.net.places) if p.startswith(f"{library}:"))
+                    self.net.add(Transition(
+                        f"{base}:unknown", "draw", side, None, f"{side} takes an unknown card ({name})",
+                        inputs=[(request, const(1)), (left, const(1)), (library, const(1))],
+                        outputs=[(f"libOut:{side}", const(1)), (f"hand:{side}", const(1))],
+                        guards=[Guard(library, ">=", Lin(1.0, named)), *before], provenance={**prov, "takes": None}))
+                    if take.optional or take.where:
+                        self.net.add(nothing)
+            put: Expr = Least(tokens(left), tokens(library))
+            self.net.add(Transition(
+                f"dig:{key}:rest", "clear", side, name, f"{side} puts the rest away ({name})", urgent=True,
+                inputs=[*([(library, put)] if dig.rest == "graveyard" else []), (left, tokens(left))],
+                outputs=[(f"gy:{side}", put), (f"libOut:{side}", put)] if dig.rest == "graveyard" else [],
+                guards=[Guard(left, ">=", const(1)), *(Guard(p, "<=", const(0)) for p in asked)],
+                provenance={"card": name, "digs": key, **({"topHidden": side} if dig.rest == "bottom" else {})}))
+        for t in self.net.transitions.values():
+            if t.kind == "pass" or t.kind in PRIORITY_MOVES and t.side is not None:
+                t.guards.extend(waits)
 
     def later_triggers(self) -> None:
         """A delayed trigger that stands on its own ("draw a card at the beginning of the next turn's upkeep", CR
@@ -1083,7 +1143,7 @@ class ZonesBuilder(TargetsBuilder):
                 taken = [w for p, w in t.inputs if p == library]
                 if not taken or any(p == library for p, _ in t.outputs):
                     continue
-                if t.kind == "draw":
+                if t.kind == "draw" and not t.provenance.get("digs"):
                     t.guards.append(Guard(known, "<=", const(0), ORDER))  # the chance: nothing known on top
                     name = next((p.split(":", 2)[2] for p, _ in t.inputs if p.startswith(f"{library}:")), None)
                     if name is None:

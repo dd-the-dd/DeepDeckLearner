@@ -1305,7 +1305,7 @@ class AbilitiesBuilder(CastsBuilder):
         draws: one token per copy of the listening card on the battlefield. Every draw move gets
         it, whichever pass made it (an unseen card, a known top card), and once. Run last."""
         for t in self.net.transitions.values():
-            if t.kind != "draw" or t.side not in self.net.players:
+            if t.kind != "draw" or t.side not in self.net.players or t.provenance.get("digs"):
                 continue
             fed = self.signal(f"cardDrawn:{t.side}")
             if not {p for p, _ in fed} & {p for p, _ in t.outputs}:
