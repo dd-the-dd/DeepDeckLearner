@@ -9,11 +9,13 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from deepdeck_agent import Agent
+from deepdeck_agent import Agent, Decision, Game
 from test_net_adversary import BEAR, ME, MOUNTAIN, THEM, WURM, Stub
 from test_net_value import PASS, facing_the_wurm
 
 from deepdeck_examples.effect_graph.petri_net import NetTooLarge, PetriNet, Transition
+from deepdeck_examples.effect_graph.scenarios import Choice, Line
+from deepdeck_examples.effect_graph.search import Step
 from deepdeck_examples.effect_graph.turn_tree import TurnTree
 from deepdeck_examples.local_batch import _tree_variant, number_copies, runner_key, seat_variant
 from deepdeck_examples.net_adversary import AdversarialPlannerAgent
@@ -414,3 +416,86 @@ def test_a_land_that_asks_for_life_enters_as_the_line_has_it(life: int, answer: 
         {"id": "pay", "kind": "payLife", "cardInstanceId": "h1", "label": "Pay 2 life"},
         {"id": "decline", "kind": "declinePayment", "cardInstanceId": "h1", "label": "Enter tapped"}]}
     assert asyncio.run(agent.make_decision(type(asked)(raw["id"], ME, raw, asked.game))).action_id == answer
+
+
+class Table:
+    """The Engine's side of a deferred decision: what each card offers, and what it was asked."""
+
+    def __init__(self, offers: dict[str, dict[str, Any]]) -> None:
+        self.offers = offers
+        self.asked: list[tuple[str, Any]] = []
+
+    async def __call__(self, proposal: dict[str, Any]) -> dict[str, Any]:
+        assert proposal["proposal"] == "open", "nothing is listed"
+        self.asked.append((proposal["cardInstanceId"], proposal.get("choices")))
+        offered = self.offers.get(proposal["cardInstanceId"])
+        return {"id": "x", "kind": "priority", "optionsDeferred": True, "options": [PASSING, *([offered] if offered else [])],
+                **({"openedCardInstanceId": proposal["cardInstanceId"]} if offered else {"refusal": "noLegalAction"})}
+
+
+PASSING = {"id": "pass", "kind": "passPriority", "label": "Pass"}
+
+
+def cast_of(name: str, **provenance: Any) -> Transition:
+    return Transition(f"cast:me:{name}", "cast", "me", name, f"Cast {name}", inputs=[(f"hand:me:{name}", 1)],  # type: ignore[list-item]
+                      provenance=provenance)
+
+
+def held(*names: str, step: str = "precombatMain", cost: str = "{R}") -> Game:
+    hand = [{"instanceId": n.lower(), "definition": {"name": n, "rules": [], "manaCost": cost}} for n in names]
+    return Game({"step": step, "turnNumber": 3, "activePlayer": 0, "stack": [], "players": [{"id": "me", "hand": hand}]}, "me")
+
+
+def deferred(game: Game, table: Table) -> Decision:
+    return Decision("x", "me", {"id": "x", "kind": "priority", "optionsDeferred": True, "options": [PASSING]}, game, table)
+
+
+def spell(name: str) -> dict[str, Any]:
+    return {"id": f"cast-{name}", "kind": "castSpell", "label": f"Cast {name}", "cardInstanceId": name.lower()}
+
+
+def submitted(monkeypatch: pytest.MonkeyPatch, values: dict[str, float], table: Table, game: Game, *moves: Transition) -> str:
+    """What is played when the lines (each a card to cast, or "pass") have these values and nothing is listed."""
+    agent = TurnTreeAgent(Quiet())
+    net = SimpleNamespace(transitions={t.id: t for t in moves}, kinds={})
+    lines = [Line((Step(f"cast:me:{n}"),) if n != "pass" else (), {}, n, value=v, weighed=True) for n, v in values.items()]
+    choice = Choice("me", lines, max(lines, key=Choice.rank))
+    monkeypatch.setattr(agent, "_weigh", lambda *a, **k: choice)
+    monkeypatch.setattr(agent, "_keep", lambda *a: None)
+    monkeypatch.setattr(agent, "_said", lambda *a: "")
+    monkeypatch.setattr(agent, "_scenarios", lambda *a: "")
+    monkeypatch.setattr(agent.planner, "_action_for", lambda decision, net, steps: [
+        a for a in decision.actions if a.label == net.transitions[steps[0].transition].label])
+    seat = SimpleNamespace(net=net, marking={}, andor=None)
+    response = asyncio.run(agent._decide(deferred(game, table), seat, None, None, None))  # type: ignore[arg-type]
+    return str(response.action_id)
+
+
+def test_the_best_line_s_card_is_the_only_one_opened(monkeypatch: pytest.MonkeyPatch) -> None:
+    table = Table({"bolt": spell("Bolt"), "ponder": spell("Ponder")})
+    values = {"Bolt": 0.3, "Ponder": 0.2, "pass": 0.1}
+    assert submitted(monkeypatch, values, table, held("Bolt", "Ponder"), cast_of("Bolt"), cast_of("Ponder")) == "cast-Bolt"
+    assert table.asked == [("bolt", None)]
+
+
+def test_a_refused_move_leaves_its_place_to_the_next_and_the_last_is_a_pass(monkeypatch: pytest.MonkeyPatch) -> None:
+    values, moves = {"Bolt": 0.3, "Ponder": 0.2, "pass": 0.1}, (cast_of("Bolt"), cast_of("Ponder"))
+    table = Table({"ponder": spell("Ponder")})
+    assert submitted(monkeypatch, values, table, held("Bolt", "Ponder"), *moves) == "cast-Ponder"
+    assert [card for card, _ in table.asked] == ["bolt", "ponder"]
+    table = Table({})
+    assert submitted(monkeypatch, values, table, held("Bolt", "Ponder"), *moves) == "pass"
+    assert [card for card, _ in table.asked] == ["bolt", "ponder"]
+
+
+def test_the_x_and_the_modes_of_the_net_are_stated(monkeypatch: pytest.MonkeyPatch) -> None:
+    table = Table({"command": spell("Command")})
+    move = cast_of("Command", x=3, modes=["draw", "exile"])
+    assert submitted(monkeypatch, {"Command": 0.3, "pass": 0.1}, table, held("Command", cost="{X}{C}{C}"), move) == "cast-Command"
+    assert table.asked == [("command", {"decisions": {"xValue": 3}, "modes": ["draw", "exile"]})]
+
+
+def test_submitting_can_be_turned_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert TurnTreeAgent(Quiet()).submits
+    monkeypatch.setenv("DEEPDECK_AGENT_PROPOSES", "0")
+    assert not TurnTreeAgent(Quiet()).submits
