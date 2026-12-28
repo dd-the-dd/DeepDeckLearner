@@ -249,6 +249,8 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         """The discards the plan makes as its next move resolves (`_plan_discards`): (the card
         whose effect asks them, None for any; the card discarded; discarded instead of the whole
         count, "unless you discard ..."), in order."""
+        self._entry: tuple[str, bool] | None = None
+        """The land the plan's move puts into play, and whether its controller pays for it to enter untapped."""
         self._put_backs: list[str] = []
         """The cards the plan puts back on top of my library as its next move resolves
         (`_plan_put_backs`), the last one being the top one."""
@@ -454,6 +456,7 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         self._convoke = _convoke_payment(net, plan, step)
         self._discards = _plan_discards(net, plan, step)
         self._put_backs = _plan_put_backs(net, plan, step)
+        self._entry = _plan_entry(net, step)
         start = next((i for i, s in enumerate(plan) if s is step), None)
         rest = [*plan[start + 1:], *self._later] if start is not None else []
         self._later = []
@@ -1426,6 +1429,7 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         self._convoke = _convoke_payment(net, steps, step)  # the expectimax move's own payment
         self._discards = _plan_discards(net, steps, step)
         self._put_backs = _plan_put_backs(net, steps, step)
+        self._entry = _plan_entry(net, step)
         return self._matching(decision, net, step) or None
 
     def _match_actions(self, decision: Decision, net: PetriNet, step: Step) -> list[Action]:
@@ -2600,6 +2604,13 @@ def _plan_discards(net: PetriNet, plan: Sequence[Step], step: Step | None) -> li
         source = _fold(request.split(":", 1)[1].split("@", 1)[0]) if request.startswith("discardUnless:") else None
         out += [(source, _fold(card), bool(t.provenance.get("instead")))] * max(1, s.times)
     return out
+
+
+def _plan_entry(net: PetriNet, step: Step | None) -> tuple[str, bool] | None:
+    """The land the move puts into play whose controller may pay life for it to enter untapped, and the plan's answer."""
+    did = net.transitions[step.transition].provenance if step is not None else {}
+    paid, kept = did.get("untapped"), did.get("tapped")
+    return (str(paid), True) if isinstance(paid, str) else (str(kept), False) if isinstance(kept, str) else None
 
 
 def _plan_put_backs(net: PetriNet, plan: Sequence[Step], step: Step | None) -> list[str]:

@@ -448,6 +448,8 @@ class BuilderCore:
         """Per creature kind: the flags of a dies-return trigger granted to it, and whether it
         returns tapped (`granted_returns`)."""
         self.each_destroys: dict[str, tuple[tuple[str, ...], Any, str | None]] = {}
+        self.ready_etb: dict[str, list[Any]] = defaultdict(list)
+        """The enter triggers of a card that fire only when it enters untapped (`own_entries`)."""
         self.untapped_entries: list[tuple[str, str, int]] = []
         """The triggers that untap what enters tapped (`untaps_entered`): whose, the card, the rule."""
         self.more_drawn: list[tuple[str, str, float, float]] = []

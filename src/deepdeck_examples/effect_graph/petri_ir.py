@@ -1050,6 +1050,32 @@ def _creature_count_guards(condition: Any, side: str) -> tuple[list[Guard], list
     return _threshold_guards(f"creatures:{other(side)}", op, _number(right.get("value")))
 
 
+def _own_entry(definition: Mapping[str, Any]) -> tuple[str, Any] | None:
+    """What a permanent that may enter tapped asks: ("life", N), "you may pay N life; if you don't, it enters tapped";
+    ("tapped if", condition), "it enters tapped unless ..."; None when it asks nothing, or always enters tapped."""
+    for rule in definition.get("rules") or []:
+        if not isinstance(rule, Mapping) or rule.get("kind") != "replacementEffect" or \
+                (rule.get("event") or {}).get("kind") != "wouldEnterBattlefield" or \
+                ((rule.get("event") or {}).get("object") or {}).get("kind") != "self":
+            continue
+        done = [e for e in rule.get("replacement") or [] if isinstance(e, Mapping)]
+        if len(done) != 1:
+            continue
+        condition, state = rule.get("condition"), done[0]
+        if state.get("kind") == "conditional" and len(state.get("then") or []) == 1 and not state.get("else") and condition is None:
+            condition, state = state.get("condition"), state["then"][0]
+        if state.get("kind") != "setEnteringState" or not state.get("tapped") or not isinstance(condition, Mapping):
+            continue
+        asked = next((d for d in rule.get("decisions") or [] if isinstance(d, Mapping) and d.get("kind") == "chooseWhetherToPay"), None)
+        if asked is None:
+            return "tapped if", condition
+        cost, unpaid = asked.get("cost") or {}, condition.get("operand") or {}
+        if condition.get("kind") == "not" and unpaid.get("kind") == "costWasPaid" and unpaid.get("decisionId") == asked.get("id") and \
+                cost.get("kind") == "payLife" and (cost.get("amount") or {}).get("kind") == "integer":
+            return "life", _number(cost["amount"].get("value"))
+    return None
+
+
 def _searches(rule: Mapping[str, Any], side: str, foe: str) -> list[str]:
     """The players whose search of a library (`recordLibrarySearch`) an ability of `side`'s makes: its
     controller, each player, or the controller of what it targets (read as the opponent: the choice

@@ -434,6 +434,8 @@ class TurnTreeAgent(NetValueAgent):
             except Exception as error:  # noqa: BLE001 - Playbook v2's choice stands
                 self._note(error)
                 return response
+        if decision.kind == "replacementChoice":
+            return self._entered(decision) or response
         if decision.kind not in ("mulligan", "mulliganBottom") or self.hands is None:
             return response  # (Playbook v2 is asked first all the same: it follows the games)
         try:
@@ -441,6 +443,21 @@ class TurnTreeAgent(NetValueAgent):
         except Exception as error:  # noqa: BLE001 - Playbook v2's choice stands
             self._note(error)
             return response
+
+    def _entered(self, decision: Decision) -> DecisionResponse | None:
+        """"You may pay 2 life. If you don't, it enters tapped": as the line that put the land into play has it."""
+        planned = self.planner._entry
+        pay = next((a for a in decision.actions if a.kind == "payLife"), None)
+        keep = next((a for a in decision.actions if a.kind != "payLife"), None)
+        if planned is None or pay is None or keep is None or \
+                _front(str(_card_name(decision, str(pay.card_instance_id)))) != _front(planned[0]):
+            return None
+        self.planner._entry = None
+        self.value_counters["entry.paid" if planned[1] else "entry.tapped"] += 1
+        said = f"{planned[0]} enters {'untapped, its life paid' if planned[1] else 'tapped'}: the line played has it so."
+        self._explanation = {"kind": decision.kind, "choice": "pay" if planned[1] else "tapped", "reason": said,
+                             "netPlan": {"model": "turn-tree-v5"}}
+        return decision.choose(pay if planned[1] else keep)
 
     def _opening(self, decision: Decision, hands: OpeningHands) -> DecisionResponse | None:
         """Keep, or take a mulligan; None to leave it to Playbook v2."""

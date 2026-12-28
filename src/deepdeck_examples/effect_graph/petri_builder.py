@@ -259,6 +259,7 @@ class NetBuilder(LinesBuilder):
         self.put_back_requests()
         self.look_requests()
         self.dig_requests()
+        self.own_entries()
         self.owed_picks_first()
         self.player_protection()
         self.dredges()

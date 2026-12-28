@@ -36,6 +36,7 @@ from .petri_ir import (
     _mana_added,
     _mana_value,
     _number,
+    _own_entry,
     _permanent_types,
     _returned_types,
     _threshold_guards,
@@ -593,6 +594,9 @@ class AbilitiesBuilder(CastsBuilder):
             departure = _attached_departure(item)
             block: tuple[str, Any, bool] | None = None
             if kind == "enterBattlefield" and obj == "self":
+                if (item.get("entryState") or {}).get("tapped") is False and _own_entry(self.definitions[side][name]) is not None:
+                    self.ready_etb[f"{side}:{name}"].append((index, arcs, _optional(rule)))
+                    continue
                 added = _mana_added(rule)
                 if self.ability_counters and rule.get("condition") is None and modes is None and copied is None:
                     # a deck here counters triggered abilities (Stifle): the trigger waits where it can be
