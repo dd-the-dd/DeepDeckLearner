@@ -76,6 +76,7 @@ from .win_share import (
     MAIN,
     MODEL,
     NATURAL,
+    OPEN,
     Answer,
     OutOfTime,
     Reading,
@@ -786,7 +787,7 @@ class ScenarioSearch:
                 if tried.used(answer) and tried.value > reading.value + EPS:
                     reading = tried
         line.bounded = line.bounded or reading.bounded
-        if line.spent and e.potential is not None and abs(reading.value) < 1.0 - EPS:
+        if line.spent and e.potential is not None and abs(reading.value) <= OPEN + EPS:
             # (a game that is over is worth the same whatever was spent)
             reading = replace(reading, value=max(-1.0, reading.value - line.spent * e.potential.card_lost()))
         return reading
@@ -823,6 +824,6 @@ class ScenarioSearch:
             total += scenario.probability * scenario.value
             left *= 1.0 - scenario.holds
         line.value = total + 0.0
-        line.sure = all(s.value >= 1.0 - EPS for s in scenarios)
+        line.sure = all(s.value > OPEN + EPS for s in scenarios)  # (won, this turn or later)
         line.weighed = True
         line.scenarios = sorted(scenarios, key=lambda s: s.order)

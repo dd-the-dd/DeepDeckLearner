@@ -142,6 +142,8 @@ class CardWalker:
         self.players: dict[str, Any] = {}
         self.event: Mapping[str, Any] = {}
         """The event of the trigger being walked: whose permanent it is, for "that creature's controller"."""
+        self.either = False
+        """The effect being walked is done to the player an event either may cause names (`event_controlled`)."""
         self.ability = ""
         self.index: int | None = None
         self.chooser: str | None = None
@@ -173,11 +175,8 @@ class CardWalker:
             return [self.side, other(self.side)]
         if kind == "eachPlayer":
             return [self.side, other(self.side)]
-        if kind == "triggeringPlayer" and self.event.get("kind") == "permanentBecameBlocked" and \
-                (self.event.get("object") or {}).get("kind") == "self":
-            # "whenever this becomes blocked, defending player ...": the player whose creatures
-            # block this attacker, an opponent (CR 509.1a)
-            return [other(self.side)]
+        if kind == "triggeringPlayer":
+            return self.event_players()
         target = player.get("object") or {}
         if kind in {"ownerOf", "controllerOf"} and target.get("kind") in TRIGGERING_OBJECTS and \
                 isinstance(self.event.get("player"), Mapping):
@@ -203,9 +202,37 @@ class CardWalker:
             return self.sides(zone.get("player")) if zone.get("player") else [self.side, other(self.side)]
         return [self.side]
 
+    def event_players(self) -> list[str]:
+        """The player the trigger's event names ("that player"): the one who cast the spell, drew the
+        card, was dealt the damage, or whose step began; both when it may be either."""
+        events = (self.event.get("events") or []) if self.event.get("kind") == "oneOf" else [self.event]
+        found: set[str] = set()
+        for event in events:
+            if not isinstance(event, Mapping):
+                continue
+            kind = event.get("kind")
+            owner = ((event.get("subject") or {}).get("object") or {}).get("owner")
+            if event.get("opponentOfSourceController"):
+                found.add(other(self.side))
+            elif event.get("anyPlayer"):
+                found |= {self.side, other(self.side)}
+            elif isinstance(event.get("player"), Mapping):
+                found |= set(self.sides(event["player"]))
+            elif kind in {"combatDamageToPlayer", "declaredAttacker", "permanentBecameBlocked"}:
+                # the player its attack is aimed at: an opponent (CR 508.1, 509.1a)
+                found.add(other(self.side))
+            elif isinstance(owner, Mapping):
+                found |= set(self.sides(owner))
+            else:
+                found.add(self.side)
+        return sorted(found, key=lambda s: s != self.side) or [self.side]
+
     def event_controlled(self, player: Any) -> bool:
         """`player` is the controller (or owner) of the object an event under anyone's control
-        names (`anyController`): either player, depending on whose object it is."""
+        names (`anyController`), or the player an event either may cause names ("whenever a player
+        casts ..., that player"): either player, depending on whose event it is."""
+        if isinstance(player, Mapping) and player.get("kind") == "triggeringPlayer":
+            return len(self.event_players()) > 1
         return isinstance(player, Mapping) and player.get("kind") in {"ownerOf", "controllerOf"} and \
             (player.get("object") or {}).get("kind") in TRIGGERING_OBJECTS and \
             bool(self.event.get("anyController")) and not isinstance(self.event.get("player"), Mapping)
@@ -220,6 +247,8 @@ class CardWalker:
         return [self.b.resource(s, name) for s in self.sides(zone.get("player"))]
 
     def emit(self, kind: str, source: str, target: str, path: str, **extra: Any) -> None:
+        if self.either:
+            extra.setdefault("eventController", True)
         self.b.edge(kind, source, target, self.side, self.origin(path), **extra)
 
     def missing(self, kind: str, path: str) -> None:
@@ -741,7 +770,16 @@ class CardWalker:
             return {**{key: value for key, value in effect.items() if key != "performer"}, "player": each}
         return effect if effect.get("kind") == "loseLife" else {**effect, "player": performer}
 
-    def effect(self, effect: Mapping[str, Any], path: str, optional: bool) -> None:  # noqa: C901
+    def effect(self, effect: Mapping[str, Any], path: str, optional: bool) -> None:
+        outer = self.either
+        self.either = any((effect.get(who) or {}).get("kind") == "triggeringPlayer" and self.event_controlled(effect[who])
+                          for who in ("player", "recipient", "performer") if isinstance(effect.get(who), Mapping))
+        try:
+            self._effect(effect, path, optional)
+        finally:
+            self.either = outer
+
+    def _effect(self, effect: Mapping[str, Any], path: str, optional: bool) -> None:  # noqa: C901
         effect = self.performed(effect)
         kind = str(effect.get("kind", ""))
         res = self.b.resource
@@ -1182,7 +1220,7 @@ class CardWalker:
             for s in self.sides(controller) if controller else [other(self.side), self.side]:
                 self.emit("targets", self.ability, self.b.resource(s, "creatures"), path, effect="damageByPower")
             return
-        if recipient.get("kind") in {"boundValue", "controllerOf", "opponentsOf", "eachPlayer"}:
+        if recipient.get("kind") in {"boundValue", "controllerOf", "opponentsOf", "eachPlayer", "triggeringPlayer"}:
             aimed = {"eventController": True} if self.event_controlled(recipient) else {}
             for s in self.sides(recipient):
                 if s == self.side:

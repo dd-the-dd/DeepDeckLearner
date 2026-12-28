@@ -192,6 +192,10 @@ Among lines of equal value, the one that has dealt the most is played.
 
 The horizon is short on purpose: the rest of my turn, then the opponent's next combat.
 
+A win now is worth more than the same win later: each turn of waiting takes 0.001 off a win, and
+off a loss (`put_off`). The value of a game that goes on is capped below any win read ahead
+(`OPEN`), so a lead, however large, never passes for a win.
+
 ## Scenarios, in this order
 
 For each line:
@@ -215,7 +219,7 @@ for me.
 The scenarios of a line are sorted worst for me first. Each gets the probability that the
 opponent holds it and none of the worse ones; "no intervention" is always available, so it takes
 what is left. The line's value is the sum of probability × value, and the best line is played. A
-line worth +1 in every scenario is marked `sure`.
+line that wins in every scenario is marked `sure`.
 
 Example (from the tests): two 2/2s of mine at 4 life, the opponent at 4 with a tapped 5/5 and
 one untapped land. Attacking with both is lethal (+1) unless they kill one in response; then the
@@ -240,7 +244,12 @@ is weighed again when something unexpected shows, and `replan.<reason>` counts w
 | `stack` | an opponent's object on the stack (Playbook v2 answers it) |
 | `ended`, `horizon` | the plan reached my next draw; its line made all the plays a line may make |
 | `policy` | Playbook v2 wants a move the plan was not weighed against (asked at a planned pass, once per move) |
+| `main` | my main phase is here and v5 has not weighed it yet: a plan made before it only stands in until then |
 | `noPlan`, `unmapped` | there was no plan; the Engine does not offer the planned move |
+
+When the clock runs out before every line is read, v5 (`net_tree.py`) scores the first moves left at
+once, by the position just after each of them (`_every_move`): a spell is never left out for want of
+time, and the playouts then refine its score.
 
 What was read stays in the evaluator's tables, by position: a plan taken up again at its horizon
 goes on in the same tree, with values that count from the same start.

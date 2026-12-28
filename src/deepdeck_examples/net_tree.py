@@ -48,9 +48,9 @@ from .effect_graph.holdings import Holdings
 from .effect_graph.petri_ir import _wished
 from .effect_graph.petri_net import NetTooLarge
 from .effect_graph.premove import Plan, Point
-from .effect_graph.scenarios import Choice, Line
+from .effect_graph.scenarios import PLAYS, Choice, Line
 from .effect_graph.turn_tree import TurnTree
-from .effect_graph.win_share import OutOfTime
+from .effect_graph.win_share import EPS, OutOfTime
 from .net_adversary import AdversarialPlannerAgent
 from .net_ahead import Job
 from .net_mulligan import HAND, SMALLEST, OpeningHands, clearly_worse
@@ -265,6 +265,8 @@ class TurnTreeAgent(NetValueAgent):
         """The same for the earlier games against this opponent ("discover")."""
         self.tree: dict[str, Any] | None = None
         """What the last decision's playouts said."""
+        self._looked: tuple[int, str] | None = None
+        """The last main phase weighed: its turn and step."""
         self._cost = 0.15
         """The seconds of a playout, from the last decision's."""
         self._ids: dict[str, set[str]] = {}
@@ -545,6 +547,16 @@ class TurnTreeAgent(NetValueAgent):
 
     # -- my moves
 
+    def _found(self, decision: Decision, seat: _Seat) -> Point | None:
+        """The plan's point, but in a main phase of mine that was not weighed yet: a plan made at upkeep, at the
+        draw or in their turn was read before the card drawn and in little time, so it does not choose what I play."""
+        here = (decision.game.turn, str(decision.game.step))
+        if decision.kind == "priority" and "Main" in here[1] and decision.game.is_my_turn and self._looked != here:
+            if self._plan is not None:
+                self._lost("main")
+            return None
+        return super()._found(decision, seat)
+
     def _weigh(self, decision: Decision, seat: _Seat, going_on: Any = None, *,
                marking: Mapping[str, float] | None = None,
                prefer: Callable[[Line], bool] | None = None) -> Choice | None:
@@ -554,11 +566,13 @@ class TurnTreeAgent(NetValueAgent):
     def _read_on(self, read: Callable[..., Choice], seconds: float, prefer: Callable[[Line], bool] | None) -> Choice:
         assert self._at is not None
         decision, seat, marking = self._at
+        if "Main" in str(decision.game.step):
+            self._looked = (decision.game.turn, str(decision.game.step))
         if self.max_ms < self.full_ms or decision.kind != "priority" or "Main" not in str(decision.game.step):
             return read(seconds, prefer)
         choice = read(min(FIRST_SHARE * seconds, FIRST_SECONDS), prefer)
-        if choice.best is None:
-            return read(self._left(), prefer) if self._left() > 0 else choice
+        if choice.best is not None and choice.best.sure and choice.best.value >= 1.0 - EPS:
+            return choice  # (won this turn whatever they may hold: nothing is better)
 
         def again(left: float, liked: Callable[[Line], bool] | None) -> Choice:
             more = read(left, liked) if left > 0 else choice
@@ -573,6 +587,9 @@ class TurnTreeAgent(NetValueAgent):
 
     def _followed(self, choice: Choice, decision: Decision, seat: _Seat, marking: Mapping[str, float],
                   prefer: Callable[[Line], bool] | None, again: Callable[..., Choice]) -> Choice:
+        tree = self._tree(seat, decision)
+        root = dict(marking)
+        choice = self._every_move(choice, tree, seat, root)
         moves: dict[str, Line] = {}
         names: dict[str, str] = {}
         own: str | None = None
@@ -596,8 +613,6 @@ class TurnTreeAgent(NetValueAgent):
             kept = [*(kept if most == CANDIDATES else kept[:-1]), own]
         if len(kept) < 2:
             return again(self._left(), prefer) if choice.cut else choice
-        tree = self._tree(seat, decision)
-        root = dict(marking)
 
         def play(key: str, deal: Any) -> tuple[float, int]:
             # (a pass is followed to the end of the turn: its cards are kept for a later one)
@@ -615,6 +630,31 @@ class TurnTreeAgent(NetValueAgent):
         drops = {id(li) for li in lines if any(seat.net.transitions[x.transition].kind == "land" for x in li.steps)}
         return replace(choice, lines=lines, best=max(
             lines, key=lambda li: (li.value + (LAND_DROP if id(li) in drops else 0.0), Choice.rank(li))))
+
+    def _every_move(self, choice: Choice, tree: TurnTree, seat: _Seat, root: dict[str, float]) -> Choice:
+        """`choice` with a line for each first move the clock left unread, scored at once: what holding back is worth,
+        and what the position just after the move is worth more (or less) than the one before. A move is never left
+        out for want of time; the playouts refine its score."""
+        net, e = seat.net, tree.e
+        held = [li.value for li in choice.lines if not self._acts(net, li)]
+        before = tree.note(root, root, "me")
+        idle = max(held, default=before)
+        added: list[Line] = []
+        for steps, after in e.s.all_my_moves.moves(root, greedy_only=True):
+            move = net.transitions[steps[-1].transition]
+            if move.kind not in PLAYS or move.id in net.aimless or \
+                    any(move.id == s.transition for li in choice.lines for s in li.steps[:len(steps)]):
+                continue
+            position = net.resolve_held(after) if net.waiting(after) else after
+            gain = tree.note(root, tree.sien("me", root, position), "me") - before
+            added.append(Line(tuple(steps), position, e.label(steps), value=idle + gain, plays=1))
+        if not added:
+            return choice
+        self.value_counters["score.unread"] += len(added)
+        lines = [*choice.lines, *added]
+        if not held:
+            lines.append(Line((), root, "no attack", value=before, settled=True))
+        return replace(choice, lines=lines, best=max(lines, key=Choice.rank))
 
     def _explore(self, tree: TurnTree, prior: dict[str, float], play: Callable[[str, Any], tuple[float, int]],
                  decision: Decision, marking: Mapping[str, float], names: Mapping[str, str]) -> dict[str, float] | None:

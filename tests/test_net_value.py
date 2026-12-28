@@ -29,7 +29,7 @@ from test_net_adversary import (
 
 from deepdeck_examples import local_batch
 from deepdeck_examples.effect_graph.scenarios import ScenarioSearch
-from deepdeck_examples.effect_graph.win_share import OutOfTime
+from deepdeck_examples.effect_graph.win_share import LATER, OutOfTime
 from deepdeck_examples.net_adversary import AdversarialPlannerAgent
 from deepdeck_examples.net_value import MODEL, OPTIONS, NetValueAgent
 from deepdeck_examples.programmatic import enable_net_planner
@@ -38,6 +38,8 @@ from deepdeck_learner.play_settings import playbook_variant, with_playbook_suffi
 
 LAND = {"id": "land", "kind": "playLand", "cardInstanceId": "h1", "label": "Play Mountain"}
 PASS = {"id": "pass", "kind": "passPriority", "label": "Pass priority"}
+LOST_LATER = -1.0 + LATER
+"""A loss on their next turn: a turn better than one now."""
 
 
 def agent_with(*cards: dict[str, Any], stub: Stub | None = None, line_values: bool = False,
@@ -99,7 +101,7 @@ def test_it_holds_back_when_the_attack_leaves_it_dead_on_the_swing_back() -> Non
     told = agent.explain()
     assert told is not None and told["move"] == "no attack" and told["value"] == 0.0
     worst = told["lines"][-1]
-    assert worst["value"] == -1.0 and worst["line"].count("attacks with Bear") == 2
+    assert worst["value"] == LOST_LATER and worst["line"].count("attacks with Bear") == 2
 
 
 def test_it_declares_the_block_that_keeps_it_alive() -> None:
@@ -144,7 +146,7 @@ def test_at_priority_a_better_line_replaces_playbook_v2s_action() -> None:
     response = asyncio.run(agent.make_decision(asked))
     assert response.action_id == "cast" and stub.calls == 2  # (asked again among the line's actions)
     assert agent.value_counters["override"] == 1
-    assert plan(agent)["override"] is True and plan(agent)["policyValue"] == -1.0
+    assert plan(agent)["override"] is True and plan(agent)["policyValue"] == LOST_LATER
     told = agent.explain()
     assert told is not None and told["value"] == 0.0 and "casts Bear" in told["move"]
     assert told["theirLine"] and "Playbook v2's Pass priority leads to" in str(
@@ -376,7 +378,7 @@ def test_what_is_still_coming_counts_beside_the_damage() -> None:
     agent = agent_with(BEAR, line_values=True)
     asyncio.run(agent.make_decision(race("attackers", [attack("b1", "Bear"), attack("b2", "Bear"), FINISH])))
     told = agent.explain()
-    assert told is not None and told["move"] == "no attack" and told["lines"][-1]["value"] == -1.0
+    assert told is not None and told["move"] == "no attack" and told["lines"][-1]["value"] == LOST_LATER
     assert told["value"] < 0 and agent.summary()["lineValues"] is True
 
 

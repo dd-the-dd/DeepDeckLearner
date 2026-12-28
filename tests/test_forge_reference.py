@@ -1481,3 +1481,32 @@ async def test_a_dungeon_goes_through_the_room_that_drains(rooms: list[str], tak
     )
 
     assert result.action_id == taken
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("minimum", "taken"), [(0, {"a1", "b1"}), (1, {"a1", "a2", "b1"})])
+async def test_a_search_for_cards_with_different_names_takes_no_name_twice(minimum: int, taken: set[str]) -> None:
+    library = [
+        {"instanceId": i, "id": i, "definition": {"name": n, "typeLine": "Sorcery", "manaCost": c, "rules": []}}
+        for i, n, c in (("a1", "Alpha", "{R}"), ("a2", "Alpha", "{R}"), ("b1", "Beta", "{8}{B}"))
+    ]
+    search = Decision(
+        "resolution:stack:3:searchedCards",
+        "p1",
+        {
+            "kind": "resolutionChoice",
+            "choice": {
+                "kind": "cardSelection",
+                "decisionId": "searchedCards",
+                "candidateCardInstanceIds": ["a1", "a2", "b1"],
+                "minimum": minimum,
+                "maximum": 3,
+            },
+            "options": [],
+        },
+        _with_zones(game(), library=library),
+    )
+
+    result = await ForgeReferenceAgent().make_decision(search)
+
+    assert set(result.card_instance_ids) == taken

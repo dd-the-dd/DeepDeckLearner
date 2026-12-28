@@ -6,6 +6,8 @@ from __future__ import annotations
 
 from typing import Any
 
+import pytest
+
 from deepdeck_examples.effect_graph.petri import build_petri_net, initial_marking
 
 SELF = {"kind": "self"}
@@ -86,3 +88,68 @@ def test_becoming_blocked_makes_the_defending_player_lose_life_once() -> None:
     assert marking.get(trigger.inputs[0][0]) == 1  # once, however many creatures block it
     marking = net.fire(marking, trigger.id)
     assert marking.get("lifeLost:opponent") == 2 and not marking.get("lifeLost:me")
+
+
+THAT_PLAYER = {"kind": "triggeringPlayer"}
+
+
+def _punisher(event: dict[str, Any], effect: str = "dealDamage", who: str = "recipient") -> dict[str, Any]:
+    return {"name": "Punisher", "typeLine": "Enchantment", "manaCost": "{R}", "rules": [
+        {"kind": "triggeredAbility", "source": SELF, "event": event,
+         "effects": [{"kind": effect, who: THAT_PLAYER, "amount": {"kind": "integer", "value": 2}}]}]}
+
+
+@pytest.mark.parametrize(("caster", "effect", "who"), [
+    ("me", "dealDamage", "recipient"), ("opponent", "dealDamage", "recipient"), ("me", "loseLife", "player"),
+    ("opponent", "loseLife", "player")])
+def test_whenever_a_player_casts_a_spell_that_player_is_hurt(caster: str, effect: str, who: str) -> None:
+    # "deals 2 damage to that player": the one who cast it, its own controller included
+    net = build_petri_net([_punisher({"kind": "spellCast", "anyPlayer": True}, effect, who), BEAR], [BEAR])
+    marking = initial_marking(net, active=caster, step="main1")
+    marking.update({"bf:me:Punisher": 2, "perms:me": 2, f"hand:{caster}:Bear": 1, f"hand:{caster}": 1,
+                    f"mana:{caster}": 2, f"mana:{caster}:G": 2})
+    after = net.settle(net.fire(marking, f"cast:{caster}:Bear"))
+    other = "opponent" if caster == "me" else "me"
+    assert after.get(f"lifeLost:{caster}") == 4 and not after.get(f"lifeLost:{other}")
+
+
+def test_at_each_players_upkeep_that_player_is_hurt() -> None:
+    net = build_petri_net([_punisher({"kind": "stepBegan", "player": {"kind": "eachPlayer"}, "step": "upkeep"})], [BEAR])
+    marking = initial_marking(net, active="me", step="main1")
+    marking.update({"bf:me:Punisher": 1, "perms:me": 1, "lib:me": 9, "lib:opponent": 9})
+    lost = []
+    for _ in range(300):
+        marking = net.settle(marking)
+        lost.append((marking.get("lifeLost:me", 0), marking.get("lifeLost:opponent", 0)))
+        moves = [t for t in net.enabled_transitions(marking) if t.kind in ("pass", "draw")]
+        if not moves or lost[-1][0]:
+            break
+        marking = net.fire(marking, moves[0])
+    assert (0, 2) in lost and lost[-1] == (2, 2)  # theirs first, then mine
+
+
+def test_an_opponent_who_draws_is_the_one_hurt() -> None:
+    drains = _punisher({"kind": "cardDrawn", "opponentOfSourceController": True}, "loseLife", "player")
+    net = build_petri_net([drains], [BEAR] * 3)
+    edges = [t for t in net.transitions.values() if t.kind == "trigger" and t.card == "Punisher"]
+    assert edges and all({p for p, _ in t.outputs if p.startswith("lifeLost")} == {"lifeLost:opponent"} for t in edges)
+
+
+def test_damage_to_each_player_counts_their_own_nonbasic_lands() -> None:
+    nonbasic = {"kind": "and", "operands": [{"kind": "not", "operand": {"kind": "typeLineContains", "value": "Basic"}},
+                                            {"kind": "cardTypeContains", "value": "Land"}]}
+    player = {"kind": "boundValue", "id": "actingPlayer"}
+    price = {"name": "Price", "typeLine": "Instant", "manaCost": "{1}{R}", "rules": [
+        {"kind": "spellAbility", "source": SELF, "effects": [
+            {"kind": "forEachPlayer", "bind": "actingPlayer", "players": {"kind": "eachPlayer"}, "effects": [
+                {"kind": "dealDamage", "recipient": player, "source": SELF, "amount": {
+                    "kind": "multiply", "left": {"kind": "integer", "value": 2},
+                    "right": {"kind": "countPermanents", "player": player, "where": nonbasic}}}]}]}]}
+    land = {"name": "Pit", "typeLine": "Land", "rules": []}
+    swamp = {"name": "Swamp", "typeLine": "Basic Land — Swamp", "rules": []}
+    net = build_petri_net([price, land], [land, swamp])
+    marking = initial_marking(net, active="me", step="main1")
+    marking.update({"hand:me:Price": 1, "hand:me": 1, "mana:me": 2, "mana:me:R": 2, "lands:opponent": 3, "perms:opponent": 3,
+                    "bf:opponent:Pit": 2, "bf:opponent:Swamp": 1})
+    after = net.settle(net.fire(marking, next(t for t in net.enabled_transitions(marking) if t.card == "Price")))
+    assert after.get("lifeLost:opponent") == 4 and not after.get("lifeLost:me")

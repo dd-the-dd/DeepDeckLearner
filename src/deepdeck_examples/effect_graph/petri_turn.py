@@ -216,9 +216,10 @@ def _step_pass(net: PetriNet, player: str, step: str, nxt_player: str, nxt_step:
     combat_pass_arcs(net, t, player, step, nxt_step)
     for q in players:
         for event_place in list(net.places):
-            if event_place.startswith(f"trig:{q}:") and net.places[event_place].label == f"step:{nxt_step}":
+            heard = net.places[event_place].label if event_place.startswith(f"trig:{q}:") else None
+            if heard in {f"step:{nxt_step}", f"step:{nxt_step}@{nxt_player}"}:
                 owner = event_place.split(":")[1]
-                if owner == nxt_player:
+                if owner == nxt_player or heard == f"step:{nxt_step}@{nxt_player}":
                     card = event_place.split(":")[2]
                     # tapped or just arrived, it triggers too (CR 603.2)
                     there = [z for z in IDLE_ZONES if z == "bf" or f"{z}:{owner}:{card}" in net.places]

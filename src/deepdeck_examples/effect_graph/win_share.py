@@ -81,6 +81,11 @@ VARIANTS = 6
 WALK = 3 * len(STEPS)
 """Passes from a position to the next declare-attackers step, at most."""
 EPS = 1e-9
+LATER = 0.001
+"""What a win loses for each turn it takes, and a loss each turn it is put off: of two wins as likely, the first
+is taken (a win always due next turn is never made), and of two losses the last."""
+OPEN = 1.0 - 10 * LATER
+"""The most a game that goes on is worth: less than one won in the turns read ahead."""
 ATTACK, MAIN = "attack", "main"
 """An answer's window: once the other player has declared its attackers, before blocks; or in
 the player's own main phase, before its attack."""
@@ -148,6 +153,11 @@ class Reading:
 _Out = tuple[float, tuple[Event, ...], bool, float]
 """(the value for the attacker of the combat being read, the line, bounded, the share the reader's
 player took)."""
+
+
+def put_off(value: float, turns: int = 1) -> float:
+    """The value of a line whose rest is read `turns` later: a game over by then is worth that much less (`LATER`)."""
+    return value * (1.0 - LATER * turns) if abs(value) > OPEN + EPS else value
 
 
 class WinShare:
@@ -254,7 +264,8 @@ class WinShare:
         over = self.result(marking, player)
         if over is not None:
             return over
-        return self.side_share(root, marking, player) - self.side_share(root, marking, self.other(player))
+        ahead = self.side_share(root, marking, player) - self.side_share(root, marking, self.other(player))
+        return max(-OPEN, min(OPEN, ahead))
 
     def side_share(self, root: Mapping[str, float], marking: Mapping[str, float], player: str) -> float:
         """`player`'s share of the win at a stable position: what it took since `root`, and what it
@@ -625,5 +636,5 @@ class WinShare:
             return over
         if depth > 1:
             value, events, bounded, taken = self._turn(self.other(attacker), marking, root, depth - 1, script)
-            return -value, events, bounded, taken
+            return put_off(-value), events, bounded, taken
         return self._leaf(root, marking, attacker)
