@@ -1099,3 +1099,62 @@ def test_a_creature_that_lost_its_abilities_triggers_nothing() -> None:
     assert not net.enabled(dressed, net.transitions["cast:me:Herald"])
     quiet = _do(net, dressed, "cast:me:Herald~quiet")
     assert quiet["new:me:Herald"] == 1 and not quiet.get("lifeLost:opponent")
+
+
+def _loyalty(cost: int, *effects: Any) -> dict[str, Any]:
+    return {"kind": "activatedAbility", "source": SELF, "effects": list(effects), "activationCondition": {"kind": "sorceryTiming"},
+            "activationLimit": {"id": "loyaltyAbility", "kind": "oncePerTurn"},
+            "costs": [{"kind": "payLoyalty", "amount": _n(cost), "object": SELF}]}
+
+
+def _then(target: Any, *effects: Any) -> dict[str, Any]:
+    return {"kind": "createReflexiveTrigger", "controller": ME, "ability": {
+        "kind": "triggeredAbility", "source": SELF, "effects": list(effects), "event": {"kind": "reflexiveTriggerCreated"},
+        "declaration": {"kind": "castingDeclaration", "decisions": [
+            {"id": "aimed", "kind": "chooseTargets", "minimum": 1, "maximum": 1, "candidates": target}]}}}
+
+
+def test_a_creature_given_up_as_an_ability_resolves_pays_for_what_follows() -> None:
+    hamster = _card("Hamster", "Creature — Hamster", "{R}", power="4", toughness="1")
+    x = {"kind": "boundValue", "id": "whereX"}
+    throw = {"kind": "performAction", "action": {
+        "kind": "sacrificePermanents", "bind": "given", "count": _n(1), "player": ME, "where": CREATURE},
+        "onPerformed": [_then(
+            {"kind": "anyTarget"},
+            {"kind": "bind", "id": "whereX", "value": {"kind": "powerOf", "object": {
+                "kind": "singleBoundObject", "binding": "given"}}},
+            {"kind": "dealDamage", "amount": x, "recipient": {"kind": "chosenTarget", "id": "aimed"}, "source": SELF},
+            {"kind": "conditional", "else": [], "then": [{"kind": "drawCards", "count": x, "player": ME}], "condition": {
+                "kind": "objectMatchesFilter", "object": {"kind": "boundObjects", "binding": "given"},
+                "where": {"kind": "subtypeContains", "value": "Hamster"}}})]}
+    destroy = {"kind": "optionalPayCostPerformEffects", "player": ME, "declineEffects": [],
+               "cost": {"kind": "sacrificePermanent", "where": CREATURE},
+               "effects": [_then({"kind": "permanents", "where": CREATURE},
+                                 {"kind": "destroyPermanent", "permanent": {"kind": "chosenTarget", "id": "aimed"}})]}
+    walker = _card("Walker", "Legendary Planeswalker — Minsc", "{2}", _loyalty(-2, throw), _loyalty(-2, destroy), loyalty="3")
+    net = build_petri_net([walker, hamster, BEAR] * 7, [BEAR] * 20)
+    start = _with(net, {"bf": ["Walker", "Hamster", "Bear"]}, creatures__me=2, perms__me=3, loyalty__me__Walker=3, once__me__Walker=1)
+    thrown = _do(net, start, "act:me:Walker:0~Hamster")
+    assert (thrown["lifeLost:opponent"], thrown["drawReq:me"]) == (4, 4)
+    bear = _do(net, start, "act:me:Walker:0~Bear")
+    assert (bear["lifeLost:opponent"], bear.get("drawReq:me", 0)) == (2, 0)
+    foe = {**start, "bf:opponent:Bear": 1.0, "creatures:opponent": 1.0, "perms:opponent": 1.0}
+    kill = _do(net, foe, "act:me:Walker:1@Bear~Hamster")
+    assert (kill.get("bf:opponent:Bear", 0), kill.get("bf:me:Hamster", 0), kill["creatures:me"]) == (0, 0, 1)
+    empty = {**foe, "bf:me:Hamster": 0.0, "bf:me:Bear": 0.0, "creatures:me": 0.0}
+    assert not any(net.enabled(empty, t) for t in net.transitions.values() if t.id.startswith("act:me:Walker:1"))
+
+
+def test_a_process_that_may_start_over_is_done_once() -> None:
+    insect = {"kind": "createTokens", "controller": ME, "quantity": _n(1), "token": {
+        "types": ["Creature"], "subtypes": ["Insect"], "colors": ["Green"], "abilities": [], "power": _n(1), "toughness": _n(1)}}
+    again = {"kind": "repeatableProcess", "process": "again", "effects": [
+        insect, {"kind": "mill", "player": ME, "count": _n(1), "bind": "milled"},
+        {"kind": "conditional", "else": [], "then": [{"kind": "repeatProcess", "process": "again"}], "condition": {
+            "kind": "compare", "operator": ">=", "right": _n(1), "left": {"kind": "countObjects", "objects": {
+                "kind": "boundObjects", "binding": "milled"}}}}]}
+    walker = _card("Walker", "Legendary Planeswalker — Grist", "{2}", _loyalty(1, again), loyalty="3")
+    net = build_petri_net([walker, BEAR] * 10, [BEAR] * 20)
+    done = _do(net, _with(net, {"bf": ["Walker"]}, perms__me=1, loyalty__me__Walker=3, once__me__Walker=1,
+                          lib__me=5, lib__me__Bear=5), "act:me:Walker:0")
+    assert (done["new:me:Insect"], done["loyalty:me:Walker"], round(done["gy:me"], 6)) == (1, 4, 1)

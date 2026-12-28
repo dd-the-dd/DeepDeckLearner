@@ -660,6 +660,8 @@ class CountersBuilder(ManaBuilder):
             if where and definition is not None and not self.kind_accepts(definition, info, where):
                 continue
             stats = {"bound:power": power_of(q, kind, info), "bound:toughness": toughness_of(q, kind, info)}
+            stats |= {place: stats[f"bound:{stat}"] if definition is not None and self.kind_accepts(definition, info, test)
+                      else Lin(0.0) for place, (stat, test) in self.given_up_if.items()}
             for zone in SACRIFICE_ZONES:
                 variants.append(Transition(
                     f"{t.id}~{kind}{'' if zone == 'bf' else '@' + zone}", t.kind, t.side, t.card,

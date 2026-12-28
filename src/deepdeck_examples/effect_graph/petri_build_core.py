@@ -592,6 +592,8 @@ class BuilderCore:
                     break
         self.listeners: dict[str, list[tuple[str, str, str]]] = defaultdict(list)
         self.enter_suppressions: list[tuple[str, str, str, str, Any]] = []
+        self.given_up_if: dict[str, tuple[str, Any]] = {}
+        """Per placeholder of a quantity read on a sacrificed creature that passes a filter: (stat, filter)."""
         self.abilities_lost: set[str] = set()
         """The places of the statics by which every creature loses its abilities (`_lose_abilities`)."""
         self._putting: dict[int, tuple[Mapping[str, Any], bool]] = {}
@@ -954,6 +956,11 @@ class BuilderCore:
         obj: Mapping[str, Any] = named if isinstance(named, Mapping) else {}
         if kind in {"powerOf", "toughnessOf"} and obj.get("kind") == "sacrificed":
             stat = str(quantity.get("stat") or ("power" if kind == "powerOf" else "toughness"))
+            if quantity.get("where"):
+                # nothing unless the creature given up passes the filter ("if it was a Hamster, draw X")
+                place = f"bound:{stat}:if:{repr(quantity['where'])}"
+                self.given_up_if[place] = (stat, quantity["where"])
+                return tokens(place)
             return tokens(f"bound:{stat}")
         scoped = self.definitions.get(self._scope[0], {}).get(self._scope[1]) or {}
         if kind == "decisionResult" and str(quantity.get("decisionId")) == X_DECISION and \

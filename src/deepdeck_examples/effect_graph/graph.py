@@ -17,7 +17,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from .game_pieces import separate_modes
+from .game_pieces import paid_as_it_resolves, separate_modes
 from .quantities import evaluate_quantity
 
 SIDES = ("me", "opponent")
@@ -114,7 +114,7 @@ def _definition(card: Mapping[str, Any]) -> Mapping[str, Any]:
 
 def _main_deck(deck: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
     return [
-        separate_modes(_definition(c))
+        paid_as_it_resolves(separate_modes(_definition(c)))
         for c in deck
         if not c.get("isSideboard") and str(c.get("section", "main")) not in {"sideboard", "considering"}
     ]
