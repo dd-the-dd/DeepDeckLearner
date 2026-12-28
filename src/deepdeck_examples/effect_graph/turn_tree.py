@@ -19,7 +19,7 @@ from .cast_profile import matches, parse_cost
 from .mover import GENERIC_FIRST
 from .petri import STEPS, Transition, const, phase_place
 from .petri_zones import BATTLEFIELD_ZONES
-from .relevant_numbers import Watch, split
+from .relevant_numbers import Watch, order
 from .scenarios import PLAYS
 from .search import marking_key
 from .win_share import ATTACKS, NO_LANDMARKS, put_off
@@ -37,15 +37,21 @@ class Possibles:
             if t.provenance.get("genericFirst") and str(t.id).rsplit(GENERIC_FIRST,1)[0] in ids: continue   # un autre paiement du meme coup
             L.append(t)
         for t in L: rang.setdefault((t.kind,t.card or t.id),t)
-        s.suite=list(rang.values()); s.premiers=len(s.suite); s.reste=L; s.taxes=taxes; s.utiles=s.premiers+(len(L)>s.premiers)
+        s.suite=list(rang.values()); s.premiers=len(s.suite); s.reste=L; s.taxes=taxes; s.utiles=s.premiers+(len(L)>s.premiers); s.doutes={}; s.avant=[]
     def __len__(s): return len(s.suite)+(s.reste is not None)
     def ouvre(s):
-        """La suite apres les premiers coups. Lire quels nombres comptent demande de les payer: pas avant d'avoir un coup par carte."""
-        L,apres=split(s.mover,s.regarde(s.net),s.m,s.reste,s.taxes); vus={t.id for t in s.suite}; rang={}; R=[]
+        """La suite apres les premiers coups: les nombres qui comptent, sans en payer aucun (`order`), puis les autres."""
+        O=order(s.mover,s.regarde(s.net),s.m,s.reste,s.taxes); L,apres,s.doutes=O.first,O.later,O.doubts; vus={t.id for t in s.suite}; rang={}; R=[]
         for i,t in enumerate(L):
             k=(t.kind,t.card or t.id); rang[k]=rang.get(k,-1)+1; R.append((rang[k],i,t))
         R.sort(key=lambda x:x[:2]); s.suite+=[t for _,_,t in R if t.id not in vus]; s.utiles=len(s.suite)
-        s.suite+=[t for t in apres if t.id not in vus]; s.reste=None
+        s.suite+=[t for t in apres if t.id not in vus]; s.reste=None; s.avant=[t for t in s.suite[:s.premiers] if t.id in s.doutes]
+    def verifie(s,t):
+        """Le paiement du nombre `t` laisse-t-il de quoi payer ce pour quoi il est garde? Sinon le nombre qui le fait, lu juste apres."""
+        d=s.doutes.get(t.id)
+        if d is None: return
+        i=len(s.lus)+1; vus={x.id for x in s.suite[:s.utiles]}; plus=[x for x in d.settle(s.mover,s.m) if x.id not in vus]; ids={x.id for x in plus}
+        s.suite=s.suite[:i]+plus+[x for x in s.suite[i:] if x.id not in ids]; s.utiles+=len(plus); del s.doutes[t.id]
     @staticmethod
     def regarde(net):
         """Ce que le reseau fait de lui-meme quand une place change (`Watch`), lu une fois par reseau."""
@@ -57,6 +63,8 @@ class Possibles:
         if i>=s.premiers and s.reste is not None: s.ouvre()
         if i>=len(s.suite): return []
         while len(s.lus)<=i:
+            for t in (*s.avant,s.suite[len(s.lus)]): s.verifie(t)
+            s.avant=[]
             s.lus.append([(mv,s.net.resolve_held(c) if s.net.waiting(c) else c) for mv,c in s.mover.moves(s.m,choices=[s.suite[len(s.lus)]],forced=False,greedy_only=True,larger=False)])
         return s.lus[i]
 

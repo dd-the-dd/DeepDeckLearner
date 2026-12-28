@@ -5,18 +5,22 @@ creature dies at its toughness, a player at no life, a hand is empty) says from 
 them changes: those numbers matter, with the smallest, the largest its controller can pay, and the
 largest that still pays for each other thing it could do (another card, an ability, the tax of a
 counterspell). Between two of them nothing changes in kind. The others stay possible, tried last.
-Nothing is played to find them: each condition is read on the position the number would leave.
+Nothing is paid for to find them: each condition is read on the position the number would leave, and
+the mana left is counted. Only the numbers found are then paid for (`Doubt`).
 """
 
 from __future__ import annotations
 
+from bisect import bisect_left
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Mapping, Sequence
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from .numbers import OPEN, _template
 from .petri_net import PetriNet, Transition, expr_reads
 from .relevant import bills
+from .search import PLENTY
 
 if TYPE_CHECKING:
     from .mover import Mover
@@ -81,41 +85,85 @@ def _written(t: Transition, n: int) -> frozenset[str]:
     return frozenset(_template(p, str(t.provenance.get(OPEN)), n) for p, _ in t.outputs)
 
 
+@dataclass
+class Doubt:
+    """A number kept because all the mana there is, less what it takes, is enough for some `bills`. Its payment may
+    leave less (a colour short): the number that does leave enough is then a smaller one, read once this one is paid."""
+
+    moves: Mapping[int, Transition]
+    number: int
+    bills: list[Transition]
+
+    def settle(self, mover: Mover, marking: Mapping[str, float]) -> list[Transition]:
+        """The other moves to read: for each bill that `number` does not leave enough for, the last that does."""
+        numbers = sorted(self.moves)
+        mover._sources_now = None  # (other positions may have been read since)
+
+        def pays(n: int, bill: Transition) -> bool:
+            move = self.moves[numbers[n]]
+            current: Mapping[str, float] = marking
+            for step in mover.best_payment(marking, move)[0] or []:
+                current = mover.net.fire(current, step.transition)
+            return mover.can_pay_now(_done(mover, current, move), bill)
+
+        out = {}
+        for bill in self.bills:
+            # one by one, from the most the mana there is allows: a payment that taps a land making a lot may leave
+            # less for a number than for the next
+            n = numbers.index(self.number)
+            while n > 0 and not pays(n, bill):
+                n -= 1
+            if numbers[n] != self.number:
+                out[numbers[n]] = self.moves[numbers[n]]
+        return list(out.values())
+
+
+@dataclass
+class Order:
+    """The moves of a position in the order to read them: those that matter, then the others."""
+
+    first: list[Transition]
+    later: list[Transition]
+    doubts: dict[str, Doubt]
+    """By move of `first`, what its payment may show missing (`Doubt.settle`)."""
+
+
+def _done(mover: Mover, marking: Mapping[str, float], move: Transition) -> dict[str, float]:
+    """The position once `move`, payable at `marking`, has done what it does, before anything follows."""
+    current = mover.net.fire(marking, move)
+    for place in mover.net.waiting(current)[:1]:
+        resolved = next((t for t in mover.net.resolving(place) if mover.net.enabled(current, t)), None)
+        current = current if resolved is None else mover.net.fire(current, resolved)
+    return current
+
+
 def relevant(mover: Mover, watch: Watch, marking: Mapping[str, float], moves: Mapping[int, Transition],
-             taxes: Iterable[int] = (), known: dict[tuple[Any, ...], bool] | None = None) -> list[int]:
-    """Of the `moves` of one choice of a number, all payable at `marking`, the numbers that matter there. `known`:
-    what the mana left pays for, shared by the choices read at `marking`."""
-    paid = {} if known is None else known
+             taxes: Iterable[int] = ()) -> tuple[list[int], list[Doubt]]:
+    """Of the `moves` of one choice of a number, all payable at `marking`, the numbers that matter there. None is paid
+    for: what it changes does not depend on the sources tapped, and the mana left is the mana there is less its cost."""
     numbers = sorted(moves)
     if len(numbers) < 3:
-        return numbers
+        return numbers, []
     least, most = numbers[0], numbers[-1]
     kept = {least, most}
-    left: dict[tuple[int, bool], dict[str, float]] = {}
+    rich = {**marking, **dict.fromkeys(mover.mana_places, PLENTY)}
+    pool = f"mana:{mover.player}"
+    done: dict[int, dict[str, float]] = {}
 
-    def after(n: int, best: bool = False) -> dict[str, float]:
-        """The position once the move is paid for and its effects are written, before anything follows. `best`: paid
-        as the move is (what is left matters), else in any way."""
+    def after(n: int) -> dict[str, float]:
         n = min(numbers, key=lambda x: (abs(x - n), x))
-        if (n, best) not in left:
-            steps = (mover.best_payment(marking, moves[n])[0] if best else mover.with_mana(marking, moves[n])) or []
-            current: dict[str, float] = dict(marking)
-            for step in steps:
-                current = mover.net.fire(current, step.transition)
-            current = mover.net.fire(current, moves[n])
-            for place in mover.net.waiting(current)[:1]:  # what it does, once it resolves
-                resolved = next((t for t in mover.net.resolving(place) if mover.net.enabled(current, t)), None)
-                current = current if resolved is None else mover.net.fire(current, resolved)
-            left[n, best] = current
-        return left[n, best]
+        if n not in done:
+            done[n] = _done(mover, rich, moves[n])
+        return done[n]
 
     low, high = after(least), after(most)
-    moved = [p for p in low.keys() | high.keys() if low.get(p, 0.0) != high.get(p, 0.0)]
+    mana = set(mover.mana_places)
+    moved = [p for p in low.keys() | high.keys() if p not in mana and low.get(p, 0.0) != high.get(p, 0.0)]
     # a number that writes other places than the one before (a lock on one mana value), or the first that gives any
     places = {n: _written(moves[n], n) for n in numbers}
     kept |= {n for before, n in zip(numbers, numbers[1:], strict=False) if places[before] != places[n]}
     for place in moved:
-        if place not in mover._written and (low.get(place, 0.0) <= 0 or high.get(place, 0.0) <= 0):
+        if low.get(place, 0.0) <= 0 or high.get(place, 0.0) <= 0:
             n = _changes(least, most, lambda x, p=place: after(x).get(p, 0.0) > 0)  # type: ignore[misc]
             if n is not None:
                 kept.add(n)
@@ -123,28 +171,23 @@ def relevant(mover: Mover, watch: Watch, marking: Mapping[str, float], moves: Ma
         n = _changes(least, most, lambda x, c=condition: met(c, after(x)))  # type: ignore[misc]
         if n is not None:
             kept.add(n)
-    owed = bills(mover, low, taxes)
-    reads = {b.id: sorted({p for w in (*(w for _, w in b.inputs), *((b.generic[1],) if b.generic else ())) for p in expr_reads(w)})
-             for b in owed}
 
-    def pays(n: int, bill: Transition, best: bool = True) -> bool:
-        then = after(n, best)
-        key = (bill.id, *[then.get(p, 0.0) for p in (*mover._mana_reads, *reads[bill.id])])
-        if key not in paid:
-            paid[key] = mover.with_mana(then, bill) is not None
-        return paid[key]
+    def left(n: int) -> float:
+        """The mana there is once the move is paid for and done, whatever its colours."""
+        then = after(n)
+        return marking.get(pool, 0.0) + then.get(pool, 0.0) - PLENTY + mover.mana_there({**then, **here})
 
-    for bill in owed:
-        # the last one that leaves enough: found with any payment, then moved to where the move's own puts it
-        n = _changes(least, most, lambda x, b=bill: pays(x, b, False))  # type: ignore[misc]
-        n = (most if pays(most, bill, False) else least) if n is None else n - 1
-        enough, short = (most, most) if pays(most, bill) else (n, most) if pays(n, bill) else (least, n)
-        while short - enough > 1:
-            middle = (enough + short) // 2
-            enough, short = (middle, short) if pays(middle, bill) else (enough, middle)
-        n = enough
+    here = {p: marking.get(p, 0.0) for p in mana}
+    doubts: dict[int, Doubt] = {}
+    for bill in bills(mover, low, taxes):
+        due = sum(w.value(low) for p, w in bill.inputs if p == pool) + (bill.generic[1].value(low) if bill.generic else 0.0)
+        n = _changes(least, most, lambda x, due=due: left(x) >= due)  # type: ignore[misc]
+        n = (most if left(most) >= due else least) if n is None else n - 1
+        n = max(x for x in numbers if x <= n)
         kept.add(n)
-    return sorted(kept & set(numbers) | {max(x for x in numbers if x <= n) for n in kept})
+        if n > least:
+            doubts.setdefault(n, Doubt(moves, n, [])).bills.append(bill)
+    return sorted(kept & set(numbers) | {max(x for x in numbers if x <= n) for n in kept}), list(doubts.values())
 
 
 def number_of(t: Transition) -> tuple[str, int] | None:
@@ -156,32 +199,52 @@ def number_of(t: Transition) -> tuple[str, int] | None:
     return _template(t.id, str(letter), n), n
 
 
-def split(mover: Mover, watch: Watch, marking: Mapping[str, float], pool: Sequence[Transition],
-          taxes: Iterable[int] = ()) -> tuple[list[Transition], list[Transition]]:
-    """The moves of `pool` that matter at `marking`, in order, each choice of a number by its relevant ones, and the
-    others: the numbers in between."""
+def order(mover: Mover, watch: Watch, marking: Mapping[str, float], pool: Sequence[Transition],
+          taxes: Iterable[int] = ()) -> Order:
+    """The moves of `pool` that matter at `marking`, each choice of a number by its relevant ones, and the others: the
+    numbers in between. No move is paid for yet: `Order.doubts` says what paying for one may change."""
     families: dict[str, dict[int, Transition]] = defaultdict(dict)
     for t in pool:
         found = number_of(t)
         if found is not None:
             families[found[0]][found[1]] = t
     if not families:
-        return list(pool), []
+        return Order(list(pool), [], {})
     later: set[str] = set()
     more: dict[str, list[Transition]] = {}
-    known: dict[tuple[Any, ...], bool] = {}
+    doubts: dict[str, Doubt] = {}
     mover._sources_now = None
     for moves in families.values():
-        paid = {n: t for n, t in moves.items() if mover.can_pay(marking, t)}
-        last = moves[max(moves)]
-        if last.id in {t.id for t in paid.values()}:
-            more[last.id] = larger = mover.larger(marking, last)
+        # (more of a number costs more: those below one that is paid for are)
+        written = sorted(moves)
+        ends = bisect_left(written, True, key=lambda n: not mover.can_pay(marking, moves[n]))
+        paid = {n: moves[n] for n in written[:ends]}
+        most = written[-1]
+        if most in paid:
+            more[moves[most].id] = larger = mover.larger(marking, moves[most])
             paid |= {int(number_of(t)[1]): t for t in larger}  # type: ignore[index]
-        kept = set(relevant(mover, watch, marking, paid, taxes, known))
-        later |= {t.id for n, t in moves.items() if n not in kept}
-        later |= {t.id for t in more.get(last.id, ()) if number_of(t)[1] not in kept}  # type: ignore[index]
+        kept, unsure = relevant(mover, watch, marking, paid, taxes)
+        later |= {t.id for n, t in {**moves, **paid}.items() if n not in kept}
+        doubts |= {paid[d.number].id: d for d in unsure}
     every = [each for t in pool for each in (t, *more.get(t.id, ()))]
-    return [t for t in every if t.id not in later], [t for t in every if t.id in later]
+    return Order([t for t in every if t.id not in later], [t for t in every if t.id in later], doubts)
 
 
-__all__ = ["Watch", "number_of", "relevant", "split"]
+def split(mover: Mover, watch: Watch, marking: Mapping[str, float], pool: Sequence[Transition],
+          taxes: Iterable[int] = ()) -> tuple[list[Transition], list[Transition]]:
+    """`order`, every doubt settled: the moves that matter, in the pool's order, and the others."""
+    found = order(mover, watch, marking, pool, taxes)
+    also = {t.id for d in found.doubts.values() for t in d.settle(mover, marking)} & {t.id for t in found.later}
+    if not also:
+        return found.first, found.later
+    ranks = {}
+    for t in (*found.first, *found.later):
+        ranks[t.id] = number_of(t) or (t.id, 0)
+    place: dict[str, int] = {}
+    for i, t in enumerate(found.first):
+        place.setdefault(ranks[t.id][0], i)
+    first = sorted([*found.first, *(t for t in found.later if t.id in also)], key=lambda t: (place[ranks[t.id][0]], ranks[t.id][1]))
+    return first, [t for t in found.later if t.id not in also]
+
+
+__all__ = ["Doubt", "Order", "Watch", "number_of", "order", "relevant", "split"]

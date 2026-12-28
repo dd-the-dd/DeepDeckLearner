@@ -8,11 +8,12 @@ first), the classes of interchangeable mana abilities it pays with (`mana_classe
 
 from __future__ import annotations
 
+import math
 from collections import Counter, defaultdict
 from collections.abc import Callable, Mapping, Sequence
 from functools import cached_property
 from heapq import heappop, heappush
-from itertools import count
+from itertools import count, islice
 from typing import Any
 
 from .landmarks import expr_places
@@ -40,32 +41,38 @@ ManaClasses = dict[tuple[str, int], tuple[dict[str, int], list[list[Transition]]
 """Each player's `mana_classes` in one net, by player and the net's number of transitions."""
 
 
-def _most_left(owed: float, spare: tuple[float, ...], groups: tuple[tuple[tuple[int, ...], tuple[float, ...]], ...]) -> tuple[float, ...]:
+def _most_left(owed: float, spare: tuple[float, ...], pips: tuple[int, ...],
+               groups: tuple[tuple[tuple[int, ...], tuple[float, ...]], ...]) -> tuple[float, ...]:
     """The best of what is left of each colour, the scarcest first, once `owed` mana is made by tapping sources of
-    `groups` (how much each takes from every colour, what each source makes, the most first); below everything when they
-    cannot make it."""
+    `groups` (how much each takes from every colour, what each source makes, the most first), at least `pips` of them
+    making each colour; below everything when they cannot make it."""
     rest = [0.0] * (len(groups) + 1)
+    able = [(0,) * len(spare)] * (len(groups) + 1)
     for i in range(len(groups) - 1, -1, -1):
         rest[i] = rest[i + 1] + sum(groups[i][1])
+        able[i] = tuple(n + len(groups[i][1]) * (each > 0) for n, each in zip(able[i + 1], groups[i][0], strict=True))
     best: tuple[float, ...] = (-PLENTY,)
 
-    def tap(i: int, missing: float, left: tuple[float, ...]) -> None:
+    def tap(i: int, missing: float, left: tuple[float, ...], short: tuple[int, ...]) -> None:
         nonlocal best
         if missing > rest[i] or tuple(sorted(left)) <= best:  # (tapping more never leaves more)
             return
-        if missing <= 0:
+        if any(n > there for n, there in zip(short, able[i], strict=True)):
+            return
+        if missing <= 0 and max(short, default=0) <= 0:
             best = tuple(sorted(left))
             return
         own, made = groups[i]
-        for one in (0.0, *made):
-            missing -= one
-            if one:
+        for one in (None, *made):
+            if one is not None:
+                missing -= one
                 left = tuple(n - each for n, each in zip(left, own, strict=True))
-            tap(i + 1, missing, left)
-            if missing <= 0:
+                short = tuple(n - (each > 0) for n, each in zip(short, own, strict=True))
+            tap(i + 1, missing, left, short)
+            if missing <= 0 and max(short, default=0) <= 0:
                 return
 
-    tap(0, owed, spare)
+    tap(0, owed, spare, pips)
     return best
 
 
@@ -170,6 +177,8 @@ class Mover:
         """What the mana abilities read of the marking `moves` is listing."""
         self._asked: dict[str | None, dict[str, float]] = {}
         """`_demand` of that marking, by the card cast."""
+        self._shared_at: dict[str, float] | None = None
+        """The marking `_asked` and `_tapped` were read at."""
         self._tapped: dict[Any, Any] = {}
         """The positions of that marking with some sources tapped, what they leave (`_left`) and the state they are,
         by those taps in any order: the costs of a marking share them."""
@@ -212,7 +221,32 @@ class Mover:
         pay at `marking`: a number has no maximum but what pays for it."""
         if t.id not in self._orders or self._numbers is None:
             return []
-        return list(self._numbers.larger(t, lambda more: self.can_pay(marking, more)))
+        make = self._numbers.larger(t)
+        found: list[Transition] = []
+        if (first := next(make, None)) is None or not self.can_pay(marking, first):
+            return found
+        found.append(first)
+        # more of a number costs more: as far as the mana there is could go, then between what is paid and what is not
+        pool = f"mana:{self.player}"
+
+        def cost(m: Transition) -> float:
+            return sum(w.value(marking) for p, w in m.inputs if p == pool) + (m.generic[1].value(marking) if m.generic else 0.0)
+
+        step = cost(first) - cost(t)
+        ahead = 1 if step <= 0 else max(1, int((marking.get(pool, 0.0) + self.mana_there(marking) - cost(first)) // step))
+        paid = 0
+        short: int | None = None  # (the ranks in `found` of the largest known to be paid, the least known not to be)
+        while short is None or short - paid > 1:
+            at = paid + ahead if short is None else (paid + short) // 2
+            found += islice(make, max(0, at + 1 - len(found)))
+            at = min(at, len(found) - 1)
+            if at == paid:
+                break
+            if self.can_pay(marking, found[at]):
+                paid, ahead = at, 1
+            else:
+                short = at
+        return found[:paid + 1]
 
     def can_pay(self, marking: Mapping[str, float], t: Transition) -> bool:
         """Whether some mana makes `t` enabled (`with_mana`, once per cost and marking)."""
@@ -232,6 +266,49 @@ class Mover:
                 self._paid_for.clear()
             self._paid_for[key] = self.with_mana(marking, t) is not None
         return self._paid_for[key]
+
+    def can_pay_now(self, marking: Mapping[str, float], t: Transition) -> bool:
+        """`can_pay` at another position than the one being read."""
+        cost = self._cost(t)
+        key = (cost, tuple(marking.get(p, 0.0) for p in self._mana_reads), tuple(marking.get(p, 0.0) for p in self._read_by[cost]))
+        if key not in self._paid_for:
+            if len(self._paid_for) >= SETTLE_CACHE:
+                self._paid_for.clear()
+            self._paid_for[key] = self.with_mana(marking, t) is not None
+        return self._paid_for[key]
+
+    def mana_there(self, marking: Mapping[str, float]) -> float:
+        """The most mana the sources in play can still make, each tapped once for the most it makes."""
+        key = tuple(marking.get(p, 0.0) for p in self._mana_reads)
+        known = self._there.get(key)
+        if known is None:
+            if len(self._there) >= SETTLE_CACHE:
+                self._there.clear()
+            known = self._there[key] = sum(self._most_made(marking, abilities) * copies
+                                           for copies, abilities in self._left(marking, False, frozenset())[0].values())
+        return known
+
+    def _most_made(self, marking: Mapping[str, float], abilities: Sequence[Transition]) -> float:
+        """The most mana one of these abilities adds, less what it costs."""
+        pool = f"mana:{self.player}"
+        return max(0.0, *(sum([w.value(marking) for p, w in m.outputs if p == pool]) -
+                          sum([w.value(marking) for p, w in m.inputs if p == pool]) for m in abilities))
+
+    @cached_property
+    def _there(self) -> dict[tuple[float, ...], float]:
+        return {}
+
+    @cached_property
+    def costly(self) -> dict[str, list[tuple[int, Transition, list[tuple[str, Any]]]]]:
+        """The casts and abilities the player pays mana for, by where their card must be: (rank, the move, its mana)."""
+        out: dict[str, list[tuple[int, Transition, list[tuple[str, Any]]]]] = defaultdict(list)
+        for i, t in enumerate(self.choices):
+            cost = [(place, w) for place, w in t.inputs if place.startswith("mana:")]
+            if t.kind in {"cast", "activate"} and (cost or t.generic is not None):
+                zones = ("hand",) if t.kind == "cast" else ("bf", "tapped")
+                for zone in zones:
+                    out[f"{zone}:{self.player}:{t.card}"].append((i, t, cost))
+        return out
 
     def triggers_first(self, marking: Mapping[str, float], held: set[str]) -> list[Transition]:
         """The player's triggers waiting to go on the stack that can (CR 603.3), in id order;
@@ -338,8 +415,10 @@ class Mover:
     def _read(self, marking: Mapping[str, float]) -> None:
         """What the payments of the moves of `marking` share."""
         self._sources_now = tuple(marking.get(p, 0.0) for p in self._mana_reads)
-        self._asked.clear()
-        self._tapped.clear()
+        if marking != self._shared_at:
+            self._shared_at = dict(marking)
+            self._asked.clear()
+            self._tapped.clear()
 
     def _cost(self, t: Transition) -> tuple[Any, ...]:
         """What of `t` a mana ability can change: its arcs and guards on the places they write (its
@@ -530,6 +609,7 @@ class Mover:
         heap: list[Any] = [((), 0.0, 0, marking, (), kinds)]
         cost = None if convoke else (*(w for p, w in t.inputs if p == pool), *(() if t.generic is None else (t.generic[1],)))
         """What the move takes of the mana made, whatever its colour (a creature tapped for convoke makes none)."""
+        pips = [] if convoke else [(p, w) for p, w in t.inputs if p.startswith(f"{pool}:")]
         while heap:
             bound, _, _, current, taps, kinds = heappop(heap)
             if kinds is None:
@@ -559,7 +639,8 @@ class Mover:
                         continue
                     seen.add(key)
                     owed = 0.0 if cost is None else sum(w.value(after) for w in cost) - after.get(pool, 0.0)
-                    left = self._at_best(after, owed, kinds_after, {c: supply[c] - n for c, n in demand.items()})
+                    still = {p: n for p, w in pips if (n := w.value(after) - after.get(p, 0.0)) > 0}
+                    left = self._at_best(after, owed, kinds_after, {c: supply[c] - n for c, n in demand.items()}, still)
                     if left > value:
                         heappush(heap, (tuple(-x for x in left), -after.get(f"mana:{self.player}", 0.0),
                                         next(order), after, steps, kinds_after))
@@ -571,29 +652,33 @@ class Mover:
         return {}
 
     def _at_best(self, current: Mapping[str, float], owed: float, kinds: Mapping[tuple[Any, ...], tuple[int, list[Transition]]],
-                 spare: Mapping[str, float]) -> tuple[float, ...]:
-        """The most a payment that must still make `owed` mana can leave of each colour asked for, the scarcest
-        first, from the `spare` sources of each now: the best of every way to tap enough of them, by the colours
-        they make (of those that make the same, the ones that make the most first), whatever the colours paid."""
-        if owed <= 0:
+                 spare: Mapping[str, float], pips: Mapping[str, float]) -> tuple[float, ...]:
+        """The most a payment that must still make `owed` mana, `pips` of it of each colour, can leave of each colour
+        asked for, the scarcest first, from the `spare` sources of each now: the best of every way to tap enough of
+        them, by the colours they make (of those that make the same, the ones that make the most first)."""
+        if owed <= 0 and not pips:
             return tuple(sorted(spare.values()))
-        pool = f"mana:{self.player}"
         colours = tuple(spare)
         found: dict[tuple[int, ...], list[float]] = defaultdict(list)
+        most = dict.fromkeys(pips, 1.0)  # (the most of a colour one source makes)
         for copies, abilities in kinds.values():
-            made = max(sum([w.value(current) for p, w in m.outputs if p == pool]) -
-                       sum([w.value(current) for p, w in m.inputs if p == pool]) for m in abilities)
-            if made > 0:
+            made = self._most_made(current, abilities)
+            for m in abilities if pips else ():
+                for p, w in m.outputs:
+                    if p in most:
+                        most[p] = max(most[p], w.value(current))
+            if made > 0 or pips:
                 own = Counter(c for m in abilities for c in self.makes[m.id])  # (counted by ability, as `_slack` does)
                 found[tuple(own[c] for c in colours)] += [made] * copies
         owed -= sum(found.pop((0,) * len(colours), ()))  # (those that make none of the colours asked for cost nothing)
         groups = tuple(sorted((own, tuple(sorted(made, reverse=True))) for own, made in found.items()))
-        key = (owed, tuple(spare.values()), groups)
+        sources = tuple(math.ceil(pips[c] / most[c]) if c in pips else 0 for c in colours)
+        key = (owed, tuple(spare.values()), sources, groups)
         known = self._bounds.get(key)
         if known is None:
             if len(self._bounds) >= SETTLE_CACHE:
                 self._bounds.clear()
-            known = self._bounds[key] = _most_left(owed, tuple(spare.values()), groups)
+            known = self._bounds[key] = _most_left(owed, tuple(spare.values()), sources, groups)
         return known
 
     def _demand(self, marking: Mapping[str, float], t: Transition) -> dict[str, float]:
