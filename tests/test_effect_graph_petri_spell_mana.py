@@ -6,6 +6,7 @@ from typing import Any
 
 from deepdeck_examples.effect_graph.petri import build_petri_net, initial_marking
 from deepdeck_examples.effect_graph.proof_search import AndOrSearch
+from deepdeck_examples.effect_graph.relaxed import Relaxation
 
 ME = {"kind": "controllerOf", "object": {"kind": "self"}}
 BLANK = {"name": "Blank", "typeLine": "Instant", "manaCost": "{9}", "rules": []}
@@ -64,6 +65,16 @@ def test_rituals_into_a_storm_spell_is_a_proven_win() -> None:
     net = build_petri_net([RITUAL] * 4 + [STORM] * 4, [BLANK] * 10)
     assert AndOrSearch(net, "me").prove(_hand(net, 6, Ritual=2, Storm=1), max_seconds=10).status == "proven"
     assert AndOrSearch(net, "me").prove(_hand(net, 7, Ritual=2, Storm=1), max_seconds=10).status != "proven"
+
+
+def test_a_storm_spell_the_relaxed_graph_could_cast_early_counts_its_later_storm() -> None:
+    # The mana is there from the start: cast at once the storm spell takes two life, after both rituals
+    # six. The relaxation, which spends each card once, must not hold its first worth against it.
+    net = build_petri_net([RITUAL] * 4 + [STORM] * 4, [BLANK] * 10)
+    marking = {**_hand(net, 6, Ritual=2, Storm=1), "mana:me": 4, "mana:me:B": 4}
+    found = Relaxation(net, "me").evaluate(marking)
+    assert found.h == 4 and {"cast:me:Ritual", "cast:me:Storm", "claim:me"} <= set(found.plan)
+    assert Relaxation(net, "me").evaluate({**marking, "startLife:opponent": 7}).h == float("inf")
 
 
 def test_hexproof_from_two_colours_does_not_stop_the_net() -> None:

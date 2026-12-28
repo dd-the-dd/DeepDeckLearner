@@ -120,6 +120,9 @@ class NetSearch:
                     continue
             if not self.net.enabled(marking, t):
                 continue
+            for paid in self.net.transitions.payments(t):  # its generic paid with one colour first
+                if self.net.enabled(marking, paid):
+                    out.append((Step(paid.id, 1), self.net.settle(self.net.fire(marking, paid))))
             current = self.net.fire(marking, t)
             out.append((Step(t.id, 1), self.net.settle(current)))
             if t.batch:

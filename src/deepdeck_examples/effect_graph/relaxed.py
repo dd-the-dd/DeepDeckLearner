@@ -27,6 +27,11 @@ Two modes:
   token a later consumer needed, and cut a line that wins (`h = inf`) or delayed it a turn. The
   extracted plan does share them: its firings spend at most the tokens a place ever got.
 
+  The graph fires a transition as soon as it can, but a player may wait: a storm spell cast now,
+  for a storm of one, spends the card a later cast for three needs. So a cast or an activation
+  whose output reads the marking counts, for every firing so far, what that output is worth now
+  (`_late_growth`), or its early firing would cut a line that wins (`h = inf`).
+
 A batch transition (an attack, a hit: one firing per creature of a kind) costs one action per
 combat it is used in, not one per creature: the plan counts `ceil(firings / most in one layer)`.
 A swarm of 50 identical tokens is one attack and one hit a combat.
@@ -59,7 +64,7 @@ from __future__ import annotations
 
 import math
 import time
-from collections import defaultdict, deque
+from collections import ChainMap, defaultdict, deque
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
@@ -194,6 +199,11 @@ class Relaxation:
         for items in self._anchored.values():
             items.sort(key=lambda tv: tv[1])  # released in order of need as the place grows
         self._all = list(self.compiled.values())
+        self._growing: list[tuple[_Compiled, tuple[str, ...]]] = [
+            (c, tuple(sorted({q for _, w, value in c.outputs_c if value is None for q in w.helpful(True)})))
+            for c in self._all if self.budgets and c.t.kind in {"cast", "activate"}
+            and any(value is None for _, _, value in c.outputs_c)]
+        """The casts and activations whose output reads the marking, with the places that raise it."""
         self.pumps: list[tuple[str, tuple[str, ...], tuple[str, ...]]] = []
         """(id, the body's transitions the graph must fire, the places it grows): `set_pumps`."""
         self.pump_bodies: dict[str, tuple[str, ...]] = {}
@@ -414,6 +424,7 @@ class Relaxation:
             layer += 1
             computed += 1
             batch: list[tuple[_Compiled, int]] = []
+            late = self._late_growth(fires, hi, lo, produced)
             for tid in agenda:
                 verdict = verdicts.get(tid)
                 if not (is_alive(tid) if verdict is None else verdict):
@@ -425,17 +436,21 @@ class Relaxation:
                 else:
                     for place in blockers:
                         blocked[place].append(tid)
-            if not batch:
+            if not batch and not late:
                 return self._result(INF, INF, {}, computed, jumps, started)
             delta: dict[str, float] = defaultdict(float)
             fired_now: dict[str, int] = {}
             out_now: dict[str, dict[str, float]] = {}
             new = False
             drained: set[str] = set()
+            for tid, place, amount in late:
+                delta[place] += amount
+                produced[tid][place] += amount
+                out_now.setdefault(tid, {})[place] = amount
             for c, k in batch:
                 tid = c.t.id
                 made = produced[tid]
-                mine: dict[str, float] | None = None
+                mine: dict[str, float] | None = out_now.get(tid)
                 for place, weight, value in c.outputs_c:
                     amount = (weight.bound(hi, lo, True) if value is None else value) * k
                     if amount > 0:
@@ -443,7 +458,7 @@ class Relaxation:
                         made[place] += amount
                         if mine is None:
                             mine = out_now[tid] = {}
-                        mine[place] = amount
+                        mine[place] = mine.get(place, 0.0) + amount
                 for source, place in c.transfers:
                     # a transfer moves what entered its source and was not moved yet: every
                     # transfer of the layer reads the source as it was before the layer (the order
@@ -520,6 +535,28 @@ class Relaxation:
                    for tid, n in plan.items())
         return self._result(cost, float(layer), plan, computed, jumps, started)
 
+    def _late_growth(self, fires: Mapping[str, int], hi: Mapping[str, float], lo: Mapping[str, float],
+                     produced: Mapping[str, Mapping[str, float]]) -> list[tuple[str, str, float]]:
+        """(transition, place, amount): what the firings so far of each cast or activation would give
+        more had they waited for the marking of now (`_growing`), beyond what they gave."""
+        out: list[tuple[str, str, float]] = []
+        for c, _ in self._growing:
+            tid = c.t.id
+            n = fires.get(tid, 0)
+            if n <= 0:
+                continue
+            made = produced[tid]
+            others = {p: hi.get(p, 0.0) - made.get(p, 0.0) for p, _, _ in c.outputs_c if hi.get(p, 0.0) != INF}
+            """What its output places got without it: a firing never reads what it gives itself."""
+            seen = ChainMap(others, hi)  # type: ignore[arg-type]
+            for place in dict.fromkeys(p for p, _, value in c.outputs_c if value is None):
+                total = sum((w.bound(seen, lo, True) if value is None else value)
+                            for p, w, value in c.outputs_c if p == place) * n
+                more = total - made.get(place, 0.0)
+                if more > 1e-9:  # (never when both are infinite)
+                    out.append((tid, place, more))
+        return out
+
     def _periods_to_next(self, alive: list[_Compiled], fires: Mapping[str, int], hi: Mapping[str, float],
                          lo: Mapping[str, float], history: deque[Any]) -> float:
         """Whole periods until some transition that never fired becomes applicable, at the growth
@@ -566,6 +603,10 @@ class Relaxation:
                 self._open_growth(c, opened, grown, queue)
             else:
                 for place in blockers:
+                    waiting[place].append(c)
+        for c, places in self._growing:
+            if fires.get(c.t.id, 0) > 0:  # what it gave grows with what its outputs read
+                for place in places:
                     waiting[place].append(c)
         while queue:
             for c in waiting.pop(queue.pop(), []):

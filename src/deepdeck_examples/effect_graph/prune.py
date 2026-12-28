@@ -32,6 +32,7 @@ from collections.abc import Iterable, Mapping
 
 from .pace import breathe
 from .petri import PetriNet, Transition
+from .petri_net import Moves
 
 
 def _needs(t: Transition) -> set[str]:
@@ -121,7 +122,7 @@ def pruned(net: PetriNet, live: set[str]) -> PetriNet:
     the transitions start empty, and the copy gets its own kernel. `full` is the net it was
     pruned from, which the reader reads a position through."""
     out = copy.copy(net)
-    out.transitions = {tid: t for tid, t in net.transitions.items() if tid in live}
+    out.transitions = Moves({tid: t for tid, t in net.transitions.items() if tid in live})
     out.resolvers = {place: [t for t in steps if t.id in live] for place, steps in net.resolvers.items()}
     out._urgent = (-1, [])
     out._anchors = {}

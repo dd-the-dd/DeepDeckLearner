@@ -19,6 +19,7 @@ from typing import Any
 from .children import ChildGenerator
 from .loop_steps import LOOP, NOT_PROMPTS, loop_body, loop_id
 from .petri import Transition, Unless, phase_place
+from .petri_net import GENERIC_FIRST
 from .proof_tree import LOOP_CUT, Node
 from .relaxed import CHOICES
 from .search import Step, marking_key
@@ -335,10 +336,11 @@ class LoopAcceleration(ChildGenerator):
         if self._my_ids is None:
             self._my_ids = frozenset(x.id for x in [*self.my_moves.choices, *self.my_moves.forced])
         mover = self.my_moves
-        if t.id not in self._my_ids or t.id in mover.banned or t.id in mover.held_out:
+        move = t.id.partition(GENERIC_FIRST)[0]  # another payment is the same move
+        if move not in self._my_ids or move in mover.banned or move in mover.held_out:
             return None
         triggers = mover.triggers_first(marking, {p for p, v in marking.items() if v > 0})
-        if triggers and all(x.id != t.id for x in triggers):
+        if triggers and all(x.id != move for x in triggers):
             return None
         current = dict(marking)
         for s in steps[:at]:

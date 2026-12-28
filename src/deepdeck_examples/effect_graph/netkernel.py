@@ -336,6 +336,11 @@ def build_relaxation_kernel(relaxation: Any, net_kernel: Any) -> Any:
     for p, items in relaxation._anchored.items():
         anchored[place(p)] = [(ci[tid], float(value)) for tid, value in items]
     d["goal"] = place(relaxation.goal)
+    d["grow"], d["gw0"], d["gw_place"] = [], [0], []
+    for c, places in relaxation._growing:
+        d["grow"].append(ci[c.t.id])
+        d["gw_place"] += [place(p) for p in places]
+        d["gw0"].append(len(d["gw_place"]))
     size = net_kernel.P
     d["anc_head"], d["anc_ci"], d["anc_val"] = [0], [], []
     for i in range(size):

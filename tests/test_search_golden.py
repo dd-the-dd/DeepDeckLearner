@@ -147,12 +147,12 @@ SAME: dict[str, dict[str, Any]] = {
         "expectimax": {"status": "done", "nodes": 2, "moves": [(PASS_TO_ATTACKS, 0.977)]}},
     "slay-one-wurm": {
         "status": "unproven", "nodes": 3, "verified": None, "line": [], "disproofs": {"extrapolation": 1},
-        "h": [8, 129], "leaf": 0.996827,
+        "h": [8, 240], "leaf": 0.996827,
         "expectimax": {"status": "done", "nodes": 3, "moves": [(PASS_TO_ATTACKS, 0.562)]}},
     "slay-two-wurms": {
         "status": "proven", "nodes": 14, "verified": True,
         "line": [*TO_COMBAT, ("me", ["attack:me:Wurm"]), ("me", ["attack:me:Wurm"]), *THROUGH_BLOCKS],
-        "disproofs": {}, "h": [8, 129], "leaf": 0.996827,
+        "disproofs": {}, "h": [8, 240], "leaf": 0.996827,
         "expectimax": {"status": "done", "nodes": 3, "moves": [(PASS_TO_ATTACKS, 0.997)]}},
     "hidden-zap": {
         "status": "proven", "nodes": 6, "verified": True,

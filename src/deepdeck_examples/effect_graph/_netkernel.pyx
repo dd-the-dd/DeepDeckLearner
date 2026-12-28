@@ -452,6 +452,7 @@ cdef class RelaxKernel:
     cdef vector[double] rd_cval, ge_cval, cs_cval, ou_cval
     cdef vector[int] anc_head, anc_ci, unanchored
     cdef vector[double] anc_val
+    cdef vector[int] grow, gw0, gw_place
     # per evaluation (reset from touched lists)
     cdef vector[double] lo, hi, moved, spent, delta, rate, supply, need, produced, outnow
     cdef vector[char] hi_t, moved_t, spent_t, delta_t, rate_t, supply_t, need_t
@@ -498,6 +499,7 @@ cdef class RelaxKernel:
         self.blk = data["blk"]
         self.anc_head = data["anc_head"]; self.anc_ci = data["anc_ci"]; self.anc_val = data["anc_val"]
         self.unanchored = data["unanchored"]
+        self.grow = data["grow"]; self.gw0 = data["gw0"]; self.gw_place = data["gw_place"]
         cdef int nc = self.NC, ncond = self.cond_kind.size(), ns = self.slot_place.size()
         self.verdict.assign(nc, -1); self.fires.assign(nc, 0); self.peak.assign(nc, 0)
         self.first.assign(nc, -1); self.plan.assign(nc, 0); self.mark.assign(nc, 0)
@@ -709,6 +711,58 @@ cdef class RelaxKernel:
                     return True
         return False
 
+    cdef void _late_growth(self, vector[int]& late_c, vector[int]& late_j, vector[double]& late_a) noexcept:
+        """`Relaxation._late_growth`: (transition, output arc, amount)."""
+        cdef int i, c, j, h, s, p
+        cdef double total, more
+        cdef vector[int] own_p
+        cdef vector[double] own_v
+        cdef double* hi = &self.hi[0]
+        cdef double* lo = &self.lo[0]
+        cdef bint done
+        late_c.clear(); late_j.clear(); late_a.clear()
+        for i in range(<int>self.grow.size()):
+            c = self.grow[i]
+            if self.fires[c] <= 0:
+                continue
+            # what its output places got without it: a firing never reads what it gives itself
+            own_p.clear(); own_v.clear()
+            for j in range(self.ou0[c], self.ou0[c + 1]):
+                p = self.ou_place[j]
+                done = hi[p] == INFINITY
+                for h in range(<int>own_p.size()):
+                    if own_p[h] == p:
+                        done = True
+                if not done:
+                    own_p.push_back(p)
+                    own_v.push_back(hi[p])
+                    hi[p] = hi[p] - self.produced[self.ou_slot[j]]
+            for j in range(self.ou0[c], self.ou0[c + 1]):
+                if self.ou_hasc[j]:
+                    continue
+                s = self.ou_slot[j]
+                done = False
+                for h in range(self.ou0[c], j):
+                    if self.ou_slot[h] == s and not self.ou_hasc[h]:
+                        done = True
+                        break
+                if done:
+                    continue
+                total = 0.0
+                for h in range(self.ou0[c], self.ou0[c + 1]):
+                    if self.ou_slot[h] == s:
+                        if self.ou_hasc[h]:
+                            total += self.ou_cval[h]
+                        else:
+                            total += self.k.bound(self.ou_expr[h], hi, lo, True)
+                more = total * self.fires[c] - self.produced[s]
+                if more > 1e-9:
+                    late_c.push_back(c)
+                    late_j.push_back(j)
+                    late_a.push_back(more)
+            for h in range(<int>own_p.size()):
+                hi[own_p[h]] = own_v[h]
+
     cdef bint _goal_may_grow(self, vector[int]& alive) noexcept:
         """`Relaxation._goal_may_grow`: the closure of the places that may still grow, from the
         transitions that fire now through the ones their places may unblock (`_attempt`'s
@@ -724,6 +778,10 @@ cdef class RelaxKernel:
             else:
                 for j in range(b0, b1):
                     self._block(self.blk[j], c)
+        for i in range(<int>self.grow.size()):
+            if self.fires[self.grow[i]] > 0:  # what it gave grows with what its outputs read
+                for j in range(self.gw0[i], self.gw0[i + 1]):
+                    self._block(self.gw_place[j], self.grow[i])
         while queue.size() > 0:
             p = queue.back()
             queue.pop_back()
@@ -990,6 +1048,8 @@ cdef class RelaxKernel:
         cdef double v, amount, w, periods
         cdef vector[int] agenda, nxt, batch_c, dl, on_l, alive, drained
         cdef vector[long long] batch_k
+        cdef vector[int] late_c, late_j
+        cdef vector[double] late_a
         cdef bint have_alive = False
         cdef double* hi
         cdef double* lo
@@ -1025,6 +1085,7 @@ cdef class RelaxKernel:
             layer += 1
             computed += 1
             batch_c.clear(); batch_k.clear()
+            self._late_growth(late_c, late_j, late_a)
             for c in agenda:
                 if not self._alive(c):
                     continue
@@ -1035,12 +1096,21 @@ cdef class RelaxKernel:
                 else:
                     for j in range(b0, b1):
                         self._block(self.blk[j], c)
-            if batch_c.size() == 0:
+            if batch_c.size() == 0 and late_c.size() == 0:
                 inf = True
                 break
             dl.clear(); on_l.clear()
             new = False
             self.stamp += 1  # outnow marks for this layer
+            for i in range(<int>late_c.size()):
+                j = late_j[i]
+                amount = late_a[i]
+                self._delta(self.ou_place[j], amount, dl)
+                s = self.ou_slot[j]
+                self.produced[s] = self.produced[s] + amount
+                self.outnow_mark[s] = self.stamp
+                on_l.push_back(s)
+                self.outnow[s] = amount
             for i in range(<int>batch_c.size()):
                 c = batch_c[i]
                 kk = batch_k[i]
@@ -1056,7 +1126,8 @@ cdef class RelaxKernel:
                         if self.outnow_mark[s] != self.stamp:
                             self.outnow_mark[s] = self.stamp
                             on_l.push_back(s)
-                        self.outnow[s] = amount
+                            self.outnow[s] = 0.0
+                        self.outnow[s] = self.outnow[s] + amount
                 for j in range(self.tf0[c], self.tf0[c + 1]):
                     p = self.tf_src[j]
                     # every transfer of the layer reads what its source held before the layer (the
