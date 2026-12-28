@@ -113,18 +113,6 @@ type Interaction = {
   prompt?: string;
 };
 
-// The Engine reports, for every viewer, the card name a permanent chose as it
-// entered: `chosenValues[instanceId].chosenCardName`.
-// eslint-disable-next-line react-refresh/only-export-components -- read by the table tests.
-export function chosenCardNames(view: any): Record<string, string> {
-  const names: Record<string, string> = {};
-  for (const [id, values] of Object.entries(view?.chosenValues ?? {})) {
-    const name = (values as any)?.chosenCardName;
-    if (typeof name === "string" && name) names[id] = name;
-  }
-  return names;
-}
-
 export type GameNoteSort = "observed" | "name" | "type" | "mana" | "quantity";
 
 function normalizedCardName(value: unknown) {
@@ -213,11 +201,8 @@ function TableCardImage({ url, name, alt = "" }: { url?: string; name: string; a
   />;
 }
 
-function sceneCard(card: any, kind: string, zone: string, interaction: Interaction, chosenNames: Record<string, string> = {}) {
+function sceneCard(card: any, kind: string, zone: string, interaction: Interaction) {
   const id = String(card?.id ?? "");
-  // A permanent that named a card as it entered (Anointed Peacekeeper, Pithing
-  // Needle) shows that name with its own, so the table says what it stops.
-  const chosenName = zone === "battlefield" ? chosenNames[id] : undefined;
   const selected = Boolean(interaction.selectedIds?.has(id));
   const targetable = !selected && Boolean(interaction.targetableIds?.has(id));
   const selectedIndex = interaction.orderedIds?.indexOf(id) ?? -1;
@@ -232,8 +217,9 @@ function sceneCard(card: any, kind: string, zone: string, interaction: Interacti
     kind,
     knownToViewer: Boolean(card?.knownToViewer),
     linkedTo: card?.state?.linkedExileSourceId ?? null,
-    chosenName: chosenName ?? null,
-    name: chosenName ? `${card?.name ?? "Unknown card"} · names ${chosenName}` : card?.name ?? "Unknown card",
+    // What it named or chose as it entered: the table draws it on the card.
+    chosenValues: card?.chosenValues ?? [],
+    name: card?.name ?? "Unknown card",
     raw: card,
     selectionOrder: interaction.badges?.get(id) ?? (selectedIndex >= 0 ? selectedIndex + 1 : null),
     sourceZone: card?.sourceZone ?? zone,
@@ -251,7 +237,6 @@ export function pixiScene(
   interaction: Interaction = {},
   spectator?: string,
   viewMode: "player" | "spectator" = "player",
-  chosenNames: Record<string, string> = {},
 ) {
   const players = projection.players ?? [];
   const local = (spectator && spectator !== 'global' ? players.find((player: any) => player.key === spectator) : null)
@@ -270,13 +255,13 @@ export function pixiScene(
       active: player.key === projection.step?.playerKey,
       battlefield: [
         ...(battlefield.lands ?? []).map(
-          (card: any) => sceneCard(card, "land", "battlefield", interaction, chosenNames),
+          (card: any) => sceneCard(card, "land", "battlefield", interaction),
         ),
         ...(battlefield.creatures ?? []).map(
-          (card: any) => sceneCard(card, "creature", "battlefield", interaction, chosenNames),
+          (card: any) => sceneCard(card, "creature", "battlefield", interaction),
         ),
         ...(battlefield.nonCreaturePermanents ?? []).map(
-          (card: any) => sceneCard(card, "other", "battlefield", interaction, chosenNames),
+          (card: any) => sceneCard(card, "other", "battlefield", interaction),
         ),
       ],
       commanderDamage: player.commanderDamage ?? [],
@@ -321,6 +306,8 @@ export function pixiScene(
     ? players.find((player: any) => player.key === outcome.winner)
     : null;
   return {
+    // The engine's events, for the choices the spectator's story tells.
+    events: projection.state?.events ?? [],
     combat: pixi.pixiCombatLinks(projection.combat ?? {}),
     controls: {
       // Every decision lives in the decision dock; the toolbar keeps only pass priority
@@ -942,7 +929,11 @@ export default function LocalPixiRenderer({ flags, deckSelections, cardCatalog: 
     () => (projection.players ?? []).find((player: any) => player.role === "human")?.key as string | undefined,
     [projection.players],
   );
-  const gameLog = useMemo(() => gameLogEntries(view, controlledPlayerId ?? localPlayerKey), [view, controlledPlayerId, localPlayerKey]);
+  const cardTexts = useMemo(() => new Map(Object.values(cardCatalog ?? {})
+    .map((card: any) => [card?.name, card?.oracleText])), [cardCatalog]);
+  const gameLog = useMemo(() => gameLogEntries(view, controlledPlayerId ?? localPlayerKey, 40, {
+    cardText: (name) => String(cardTexts.get(name) ?? ""),
+  }), [cardTexts, view, controlledPlayerId, localPlayerKey]);
   // Kept by value: the host may rebuild the same flags at each render.
   const flagsKey = JSON.stringify(flags ?? null);
   const playerFlags = useMemo(() => JSON.parse(flagsKey) as typeof flags | null, [flagsKey]);
@@ -981,7 +972,6 @@ export default function LocalPixiRenderer({ flags, deckSelections, cardCatalog: 
         interaction,
         isReplay ? spectatorPerspective : undefined,
         isReplay ? "spectator" : "player",
-        chosenCardNames(view),
       ), !attackLocked);
       return sceneWithStackPlayback(
         {
@@ -1316,7 +1306,7 @@ export default function LocalPixiRenderer({ flags, deckSelections, cardCatalog: 
   const directorScenes = useMemo(() => isReplay && directorViews
     ? directorViews.map(frame => pixiScene(
       pixi.projectGameSessionView(frame, { cardCatalog, playerRoleById: { "local-human": "human", "local-agent": "ai" } }),
-      { targeting: true }, "global", "spectator", chosenCardNames(frame)))
+      { targeting: true }, "global", "spectator"))
     : null, [cardCatalog, directorViews, isReplay]);
   const stageProps = useMemo<BroadcastStageProps>(
     () => ({ scenes: directorScenes, frameIndex, playing, settings: broadcastSettings }),

@@ -913,6 +913,72 @@ def test_spectator_event_summaries_keep_sound_and_stack_cursors_without_private_
     assert len(_spectator_event_summaries(state, 0)) == 2
 
 
+def test_replays_keep_choices_and_targets_but_not_the_cards_chosen_in_secret():
+    seen = "p1:11111111-aaaa:3"
+    state = {
+        "players": [{"id": "p1", "battlefield": [{"instanceId": seen}], "library": [None]}],
+        "events": [
+            {
+                "sequence": 1,
+                "kind": "spellCast",
+                "playerId": "p1",
+                "detail": {
+                    "cardName": "Charm",
+                    "stackId": "stack:1",
+                    "decisions": {"chosenModes": ["mode2"], "xValue": 0, "manaPayment": ["secret"]},
+                    "targets": {"t": {"permanent": {"instanceId": seen}}},
+                },
+            },
+            {
+                "sequence": 2,
+                "kind": "resolutionChoiceMade",
+                "playerId": "p1",
+                "detail": {
+                    "decisionId": "cardsForHand",
+                    "selected": [seen, "p2:22222222-bbbb:9", "Shuffle the library"],
+                    "stackId": "stack:1",
+                },
+            },
+            {
+                "sequence": 3,
+                "kind": "entryChoiceMade",
+                "playerId": "p1",
+                "detail": {
+                    "decisionId": "chosenCreatureType",
+                    "sourceName": "Cavern of Souls",
+                    "value": "Elf",
+                    "other": "secret",
+                },
+            },
+        ],
+    }
+    cast, chosen, entered = (event["detail"] for event in _spectator_event_summaries(state, 0))
+    assert cast == {
+        "cardName": "Charm",
+        "modes": ["mode2"],
+        "stackId": "stack:1",
+        "targets": {"t": {"permanent": {"instanceId": seen}}},
+        "xValue": 0,
+    }
+    assert chosen["selected"] == [seen, "hidden:card:0", "Shuffle the library"]
+    assert entered == {
+        "decisionId": "chosenCreatureType",
+        "sourceName": "Cavern of Souls",
+        "value": "Elf",
+    }
+
+
+def test_a_compact_permanent_keeps_what_it_chose_as_it_entered():
+    stored = {"kind": "storedDecisionValue", "decisionId": "chosenColor", "value": "Blue"}
+    needle = {"instanceId": "a", "definition": {"name": "Caged Sun", "rules": [stored, {"kind": "x"}]}}
+    bear = {"instanceId": "b", "definition": {"name": "Bear", "rules": [{"kind": "x"}]}}
+    view = {"state": {"players": [{"id": "p1", "battlefield": [needle, bear]}]}}
+    sun, plain = compact_view(view)["state"]["players"][0]["battlefield"]
+    assert sun["chosenValues"] == [{"decisionId": "chosenColor", "value": "Blue"}]
+    assert "rules" not in sun
+    assert "chosenValues" not in plain
+
+
 def test_bare_copy_token_is_an_auxiliary_piece_not_a_commander_deck_card() -> None:
     assert JobManager._auxiliary_game_piece_flags(
         {"name": "Copy", "typeLine": "Token", "section": "main"}

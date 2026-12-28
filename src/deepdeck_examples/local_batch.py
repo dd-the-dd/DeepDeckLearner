@@ -469,6 +469,19 @@ def playbook_selection(seat: dict[str, Any], deck_id: str) -> dict[str, Any] | N
             **({"note": deck["error"]} if deck.get("error") else {})}
 
 
+def _chosen_values(definition: dict[str, Any]) -> list[dict[str, str]]:
+    """What a permanent named or chose as it entered (CR 614.12, 607.2: public)."""
+    rules = definition.get("rules")
+    return [
+        {"decisionId": str(rule.get("decisionId") or ""), "value": rule["value"]}
+        for rule in (rules if isinstance(rules, list) else [])
+        if isinstance(rule, dict)
+        and rule.get("kind") == "storedDecisionValue"
+        and isinstance(rule.get("value"), str)
+        and rule["value"]
+    ]
+
+
 def _compact_card(card: Any) -> dict[str, Any] | None:
     if not isinstance(card, dict):
         return None
@@ -494,6 +507,7 @@ def _compact_card(card: Any) -> dict[str, Any] | None:
             "toughness": card.get("toughness", definition.get("toughness")),
             "counters": card.get("counters"),
             "keywords": definition.get("keywords", card.get("keywords")),
+            "chosenValues": _chosen_values(definition) or card.get("chosenValues"),
         }.items()
         if value not in (None, [], {})
     }
@@ -642,8 +656,80 @@ LOOP_SHORTCUT_SUMMARY_KEYS = (
 )
 
 
+CHOICE_EVENT_KEYS = {
+    "activatedAbilityPutOnStack": ("cardName", "targets", "modes", "xValue"),
+    "basicLandTypeChosen": ("decisionId", "landType"),
+    "cardNameChosen": ("decisionId", "name", "sourceName"),
+    "colorChosen": ("decisionId", "color"),
+    "colorsChosen": ("decisionId", "colors"),
+    "creatureTypeChosen": ("decisionId", "creatureType"),
+    "entryChoiceMade": ("decisionId", "value", "sourceName"),
+    "optionalActionChosen": ("chosen",),
+    "resolutionChoiceMade": ("decisionId", "selected"),
+    "spellCast": ("cardName", "targets", "modes", "xValue"),
+    "triggeredAbilityPutOnStack": ("cardName",),
+    "triggeredAbilityTargetsChosen": ("targets", "modes"),
+}
+"""What the table's story says of each choice (`pixiChoiceNarrator` in Pixi).
+
+Names, types, colours, targets and modes are public when they are chosen. The
+cards chosen while an effect resolves may not be: see `_shown_selection`.
+"""
+
+HIDDEN_CHOICE = "hidden:card:0"
+"""Stands for a chosen card the frame does not show; the table says "a card"."""
+
+
+def _shown_card_ids(state: dict[str, Any]) -> set[str]:
+    cards = [
+        card
+        for player in state.get("players", [])
+        if isinstance(player, dict)
+        for zone in REPLAY_ZONES
+        for card in player.get(zone) or []
+    ]
+    cards += [item.get("card") for item in state.get("stack", []) if isinstance(item, dict)]
+    return {str(card["instanceId"]) for card in cards if isinstance(card, dict) and card.get("instanceId")}
+
+
+def _shown_selection(selected: Any, shown: set[str]) -> Any:
+    """The chosen options, with the cards this frame does not show left unnamed.
+
+    A card's instance id carries its identity ("<owner>:<definition>:<index>").
+    """
+    if not isinstance(selected, list):
+        return selected
+    return [
+        HIDDEN_CHOICE
+        if isinstance(value, str) and value.count(":") >= 2 and value not in shown
+        else value
+        for value in selected
+    ]
+
+
+def _choice_detail(event: dict[str, Any], shown: set[str]) -> dict[str, Any]:
+    """The public words of a choice event: only `CHOICE_EVENT_KEYS`, never its whole payload."""
+    detail = event.get("detail")
+    if not isinstance(detail, dict):
+        return {}
+    decisions = detail.get("decisions")
+    decisions = decisions if isinstance(decisions, dict) else {}
+    said = {
+        "modes": decisions.get("chosenModes"),
+        "xValue": decisions.get("xValue"),
+        **detail,
+    }
+    return {
+        key: _shown_selection(said[key], shown) if key == "selected" else deepcopy(said[key])
+        for key in CHOICE_EVENT_KEYS.get(str(event.get("kind")), ())
+        if said.get(key) not in (None, {})
+    }
+
+
 def _spectator_event_summaries(state: dict[str, Any], after: int) -> list[dict[str, Any]]:
     """Keep visual/audio event identities, never arbitrary private event payloads.
+
+    Choices and targets keep the words the table's story needs (`_choice_detail`).
 
     New events are stored once. A quiet frame repeats only its latest event so
     the renderer's sequence cursor does not appear to seek backwards.
@@ -654,6 +740,7 @@ def _spectator_event_summaries(state: dict[str, Any], after: int) -> list[dict[s
         for event in events
         if isinstance(event.get("sequence"), int) and event["sequence"] > after
     ]
+    shown = _shown_card_ids(state)
     result = []
     for event in fresh or events[-1:]:
         summary = {
@@ -664,6 +751,8 @@ def _spectator_event_summaries(state: dict[str, Any], after: int) -> list[dict[s
         detail = event.get("detail")
         if isinstance(detail, dict) and isinstance(detail.get("stackId"), str):
             summary["detail"] = {"stackId": detail["stackId"]}
+        if choice := _choice_detail(event, shown):
+            summary["detail"] = {**summary.get("detail", {}), **choice}
         if isinstance(detail, dict) and event.get("kind") == "loopShortcutCompleted":
             # Public loop summary: replays collapse the replayed event range.
             summary["detail"] = {

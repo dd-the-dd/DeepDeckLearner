@@ -41,16 +41,46 @@ describe("game log", () => {
     expect(entries[0]).toMatchObject({ id: "1", turn: 3 });
   });
 
-  it("says which card a permanent named, right after it is cast", () => {
-    const named = { ...view([
+  it("says what a permanent chose as it entered", () => {
+    const chosen = view([
       event(1, "spellCast", { playerId: "p1", cardInstanceId: "p1:peace:3", detail: { cardName: "Anointed Peacekeeper" } }),
-      event(2, "lifeLost", { playerId: "p2", detail: { amount: 1 } }),
-    ]), chosenValues: { "p1:peace:3": { chosenCardName: "Lightning Bolt" } } };
-    expect(gameLogEntries(named, "p1").map((entry) => entry.text)).toEqual([
+      event(2, "cardNameChosen", { playerId: "p1", cardInstanceId: "p1:peace:3",
+        detail: { decisionId: "chosenCardName", name: "Lightning Bolt", sourceName: "Anointed Peacekeeper" } }),
+      event(3, "entryChoiceMade", { playerId: "p2", detail: { decisionId: "chosenCreatureType", value: "Elf", sourceName: "Cavern of Souls" } }),
+    ]);
+    expect(gameLogEntries(chosen, "p1").map((entry) => entry.text)).toEqual([
       "You cast Anointed Peacekeeper.",
       "Anointed Peacekeeper names Lightning Bolt.",
-      "Reanimator loses 1 life.",
+      "Reanimator chooses Elf for Cavern of Souls.",
     ]);
+  });
+
+  it("names the targets and modes of spells and abilities", () => {
+    const aimed = view([
+      event(1, "spellCast", { playerId: "p2", detail: { cardName: "Charm", stackId: "s1", decisions: { chosenModes: ["mode2"] },
+        targets: { t: { permanent: { instanceId: "p1:island:1" } }, u: { player: { playerId: "p1" } } } } }),
+      event(2, "activatedAbilityPutOnStack", { playerId: "p1", detail: { cardName: "Wasteland", stackId: "s2" } }),
+      event(3, "permanentBecameTarget", { playerId: "p1", cardInstanceId: "p1:island:1", detail: { stackId: "s2" } }),
+      event(4, "triggeredAbilityPutOnStack", { playerId: "p2", detail: { cardName: "Animate Dead", stackId: "s3" } }),
+      event(5, "triggeredAbilityTargetsChosen", { playerId: "p2", detail: { stackId: "s3", targets: { c: { card: { instanceId: "p2:gris:7" } } } } }),
+    ]);
+    expect(gameLogEntries(aimed, "p1", 40, { cardText: () => "Choose one —\n• Draw a card.\n• Destroy target land." })
+      .map((entry) => entry.text)).toEqual([
+      "Reanimator casts Charm targeting Island and you, choosing “Destroy target land”.",
+      "You activate Wasteland targeting Island.",
+      "Animate Dead triggers.",
+      "Animate Dead targets Griselbrand.",
+    ]);
+  });
+
+  it("never names a card the other player chose in secret", () => {
+    const secret = (playerId: string) => view([
+      event(1, "spellCast", { playerId, detail: { cardName: "Brainstorm", stackId: "s1" } }),
+      event(2, "resolutionChoiceMade", { playerId, detail: { decisionId: "chosenZoneCards", selected: ["p2:secret:9"], stackId: "s1" } }),
+    ]);
+    expect(gameLogEntries(secret("p2"), "p1").at(-1)?.text).toBe("Reanimator chooses a card for Brainstorm.");
+    // Its owner reads it.
+    expect(gameLogEntries(secret("p2"), "p2").at(-1)?.text).toBe("You choose Entomb for Brainstorm.");
   });
 
   it("names the searcher and whose library is searched", () => {
