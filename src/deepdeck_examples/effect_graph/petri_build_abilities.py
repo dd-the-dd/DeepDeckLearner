@@ -938,10 +938,12 @@ class AbilitiesBuilder(CastsBuilder):
                   and (node.get("attachment") or {}).get("kind") == "self"]
         if attach:
             t.outputs += self._attach_request(side, name)  # an Equipment's "attach this to it"
+        # an Equipment asked to attach may stay where it is, which declines a "you may" with nothing to pay
+        stays = bool(attach) and not any(isinstance(e, Mapping) and e.get("kind") in OPTIONAL_EFFECTS for e in rule.get("effects") or [])
         if attach and kind == "permanentEntered" and (side, name) in self.net.equipment and \
                 all((node.get("to") or {}).get("kind") == "observedEventObject" for node in attach):
-            self.attach_to_entered(t, place, side, name, index, item.get("where"), _optional(rule))
-        if _optional(rule):
+            self.attach_to_entered(t, place, side, name, index, item.get("where"), _optional(rule) and not stays)
+        if _optional(rule) and not stays:
             # "you may (pay to) ...": the trigger resolves doing nothing when its controller declines
             self.net.add(Transition(
                 f"trigger:{side}:{name}:{index}{suffix}:declined", "trigger", side, name,

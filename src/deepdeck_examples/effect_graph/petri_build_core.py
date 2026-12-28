@@ -735,7 +735,12 @@ class BuilderCore:
                     return tokens(f"{name}:{side}")
                 if zone in {"hand", "graveyard", "library", "exile"}:
                     short = {"hand": "hand", "graveyard": "gy", "library": "lib", "exile": "exile"}[zone]
-                    return tokens(f"{short}:{side}")
+                    whose = self._player_side((objects.get("zone") or quantity.get("zone") or {}).get("player"), side)
+                    if where and zone != "exile":  # those a filter accepts: by name
+                        accepted = [card for card, d in sorted(self.definitions.get(whose, {}).items()) if self._matches(d, where)]
+                        return Lin(0.0, tuple((1.0, self.net.place(f"{short}:{whose}:{card}", "card", whose), False)
+                                              for card in accepted))
+                    return tokens(f"{short}:{whose}")
             if kind in {"spellsCastThisTurn"}:
                 return tokens(f"storm:{side}")
             if kind == "devotion":

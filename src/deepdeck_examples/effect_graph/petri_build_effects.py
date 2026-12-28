@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterator, Mapping
+from dataclasses import replace
 from typing import Any
 
 from .petri_build_core import CREATURES, TARGET_POWER
@@ -285,6 +286,27 @@ def _returns_itself(rules: Any, index: int) -> bool:
         (e.get("cards") or {}).get("kind") for e in rule.get("effects") or [] if e.get("kind") == "moveCards"] == ["self"]
 
 
+OPPOSITE = {">=": "<", "<": ">=", ">": "<=", "<=": ">", "==": "!=", "!=": "=="}
+
+
+def _times(weight: Expr, by: float) -> Expr:
+    """A weight of `Lin` and `Least`, multiplied by a positive number."""
+    if isinstance(weight, Least):
+        return Least(_times(weight.a, by), _times(weight.b, by))
+    if isinstance(weight, Lin):
+        return Lin(weight.const * by, tuple((c * by, p, h) for c, p, h in weight.terms), floor=weight.floor * by)
+    return weight
+
+
+def _off_the_hand(weight: Expr, hand: str) -> Expr:
+    """A weight read as a spell cast from the hand resolves: the spell itself is no longer in the hand."""
+    if isinstance(weight, Least):
+        return Least(_off_the_hand(weight.a, hand), _off_the_hand(weight.b, hand))
+    if isinstance(weight, Lin):
+        return replace(weight, const=weight.const - sum(c for c, p, _ in weight.terms if p == hand))
+    return weight
+
+
 class EffectsBuilder(StaticsBuilder):
     """An ability's effects as input and output arcs."""
 
@@ -380,7 +402,7 @@ class EffectsBuilder(StaticsBuilder):
             # number): its arcs count only for the X that meet it, once X is bound (`chosen_variants`)
             for edge in edges:
                 at = str(edge.get("provenance", {}).get("path", ""))
-                gate = _x_gate(ability_card, at)
+                gate = _x_gate(ability_card, at) or self._branch_taken(ability_card, at, side)
                 n_in, n_out = len(inputs), len(outputs)
                 yield edge
                 if gate is not None:
@@ -943,26 +965,53 @@ class EffectsBuilder(StaticsBuilder):
                     out += [(place, met)] * take.more[0]
         return out
 
-    def _when(self, condition: Any, side: str) -> Expr | None:
-        """1 while a condition on counts holds as the move is made, else 0; None for one the net does not read."""
+    def _when(self, condition: Any, side: str, holds: bool = True) -> Expr | None:
+        """1 while a condition on counts holds (or does not, `holds` false) as the move is made, else 0; None for one
+        the net does not read."""
         if not isinstance(condition, Mapping):
             return None
-        if condition.get("kind") == "and":
-            tests = [self._when(c, side) for c in condition.get("operands") or []]
+        kind = condition.get("kind")
+        if kind == "not":
+            return self._when(condition.get("operand"), side, not holds)
+        if kind in {"and", "or"}:
+            tests = [self._when(c, side, holds) for c in condition.get("operands") or []]
+            if len(tests) > 1 and (kind == "and") != holds:
+                return None  # (one of them is enough: no weight says it)
             met: Expr = const(1)
             for test in tests:
                 if test is None:
                     return None
                 met = Least(met, test)
             return met
-        left, right = condition.get("left") or {}, condition.get("right") or {}
-        if condition.get("kind") != "compare" or condition.get("operator") != ">=" or right.get("kind") != "integer" or \
-                left.get("kind") not in {"countCards", "countPermanents"}:
+        if kind != "compare" or condition.get("operator") not in OPPOSITE:
             return None
-        count = self.quantity(left, side)
-        if not isinstance(count, Lin) or not count.terms:
+        op = str(condition["operator"]) if holds else OPPOSITE[str(condition["operator"])]
+        left, right = self._counted(condition.get("left"), side), self._counted(condition.get("right"), side)
+        if left is None or right is None or not (left.terms or right.terms) or op == "!=":
             return None
-        return Least(const(1), Lin(count.const - _number(right.get("value")) + 1, count.terms, floor=0.0))
+
+        def least(a: Lin, b: Lin, more: float) -> Expr:
+            """1 while `a` is at least `b` + `more`."""
+            return Least(const(1), Lin(a.const - b.const - more + 1, (*a.terms, *((-c, p, h) for c, p, h in b.terms)), floor=0.0))
+        if op == "==":
+            return Least(least(left, right, 0), least(right, left, 0))
+        return least(left, right, float(op == ">")) if op in {">=", ">"} else least(right, left, float(op == "<"))
+
+    def _branch_taken(self, card: Mapping[str, Any], path: str, side: str) -> Expr | None:
+        """A weight that holds nothing back (`BIG_GUARD`) while the effect at `path` is on the branch its conditions on counts choose ("then if your library has
+        no card, you win the game"); None when no such condition stands above it."""
+        gate: Expr | None = None
+        rules = card.get("rules") or []
+        for found in re.finditer(r"\.(then|else)\[\d+\]", path):
+            node = _node_at(rules, path[:found.start()])
+            if not isinstance(node, Mapping) or node.get("kind") not in {"conditional", "conditionalEffect"}:
+                continue
+            met = self._when(node.get("condition"), side, found.group(1) == "then")
+            if met is not None and _node_at(rules, path.split(".")[0]).get("kind") == "spellAbility":
+                met = _off_the_hand(met, f"hand:{side}")
+            if met is not None:
+                gate = met if gate is None else Least(gate, met)
+        return None if gate is None else _times(gate, BIG_GUARD)
 
     def _library_seen(self, side: str, name: str, index: int) -> list[tuple[str, Expr]]:
         """An ability that looks at the top cards of its controller's library and puts them back

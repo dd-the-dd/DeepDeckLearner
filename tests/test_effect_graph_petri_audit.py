@@ -581,7 +581,7 @@ def test_a_dig_takes_cards_by_chance_and_not_any_card_of_the_library() -> None:
 def test_a_dig_takes_one_more_card_under_its_condition() -> None:
     more = {"kind": "compare", "operator": ">=", "right": _n(1), "left": {
         "kind": "countCards", "where": {"kind": "cardTypeContains", "value": "Sorcery"}, "zone": {"kind": "graveyard", "player": ME}}}
-    net = build_petri_net([_spell("Flow", "{U}", *_dig(3, 1, more=more)), BEAR, ISLAND], [ISLAND])
+    net = build_petri_net([_spell("Flow", "{U}", *_dig(3, 1, more=more), kind="Sorcery"), BEAR, ISLAND], [ISLAND])
     start = _with(net, {"hand": ["Flow"]}, lib__me=20, lib__me__Bear=20, **_mana(U=1))
     assert _do(net, start, "cast:me:Flow")["digReq:me:Flow:0:0"] == 1  # not itself, still being cast
     assert _do(net, {**start, "gy:me": 1.0, "gy:me:Flow": 1.0}, "cast:me:Flow")["digReq:me:Flow:0:0"] == 2
@@ -702,3 +702,26 @@ def test_what_enters_tapped_is_untapped_once_per_amulet() -> None:
     twice = _do(net, ready, "trigger:me:Amulet:0:Gate", "mana:me:Gate:1", "trigger:me:Amulet:0:Gate", "mana:me:Gate:1")
     assert twice["mana:me:U"] == 2 and net.enabled(twice, net.transitions["play:me:Island"])
     assert not _do(net, start, "play:me:Island").get("untapOwed:me:Island")
+
+
+def test_an_effect_under_a_condition_on_counts_is_done_only_while_it_holds() -> None:
+    library = {"kind": "countCards", "where": None, "zone": {"kind": "library", "player": ME}}
+    oracle = _card("Oracle", "Creature — Merfolk", "{U}{U}", {
+        "kind": "triggeredAbility", "source": SELF, "event": {"kind": "enterBattlefield", "object": SELF},
+        "effects": [{"kind": "bind", "id": "whereX", "value": {"kind": "devotion", "colors": ["Blue"], "player": ME}},
+                    {"kind": "conditional", "else": [], "then": [{"kind": "winGame", "player": ME}],
+                     "condition": {"kind": "compare", "operator": ">=", "right": library,
+                                   "left": {"kind": "boundValue", "id": "whereX"}}}]}, power="1", toughness="3")
+    visions = _card("Visions", "Instant", "{U}", {"kind": "spellAbility", "effects": [
+        {"kind": "conditional", "condition": {"kind": "compare", "operator": "<=", "left": {
+            "kind": "countCards", "where": None, "zone": {"kind": "hand", "player": ME}}, "right": {"kind": "integer", "value": 0}},
+         "then": [{"kind": "drawCards", "count": {"kind": "integer", "value": 3}, "player": ME}],
+         "else": [{"kind": "drawCards", "count": {"kind": "integer", "value": 1}, "player": ME}]}]})
+    net = build_petri_net([oracle, visions, ISLAND], [ISLAND])
+    for cards, wins in ((2, 1), (3, 0)):  # (its own two blue symbols)
+        start = _with(net, {"hand": ["Oracle"], "lib": ["Island"] * cards}, mana__me=2, mana__me__U=2)
+        assert _do(net, start, "cast:me:Oracle").get("wins:me", 0) == wins, cards
+    for hand, drawn in ((["Visions"], 3), (["Visions", "Island"], 1)):  # (the spell itself has left the hand)
+        start = _with(net, {"hand": hand, "lib": ["Island"] * 9}, mana__me=1, mana__me__U=1)
+        fired = net.fire(start, "cast:me:Visions")
+        assert fired["drawReq:me"] == drawn, hand
