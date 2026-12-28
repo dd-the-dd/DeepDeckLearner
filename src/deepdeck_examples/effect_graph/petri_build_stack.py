@@ -298,7 +298,7 @@ class StackBuilder(CombatBuilder):
                     # IR names (the trigger's controller included); no controller: either side
                     holders = [caster] if isinstance(controller, Mapping) else [side, other(side)]
                     for (q, k), info in sorted(self.net.kinds.items()):
-                        definition = self.definitions.get(q, {}).get(str(info.get("card")))
+                        definition = self.definition_of(q, kind, info)
                         if q not in holders or q not in allowed or k in UNKNOWN_KINDS or \
                                 alternative.get("where") and not self.kind_accepts(definition, info, alternative["where"]):
                             continue

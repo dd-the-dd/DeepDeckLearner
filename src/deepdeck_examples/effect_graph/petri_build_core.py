@@ -51,6 +51,7 @@ from .petri_kinds import (
     derive_kind,
     in_play_places,
     lineage,
+    owner_of,
     power_of,
     register_kind,
     same_kind,
@@ -1345,6 +1346,11 @@ class BuilderCore:
             return str(definition.get("name", "")) == where.get("name")
         return matches(definition, where if isinstance(where, Mapping) else None)
 
+    def definition_of(self, side: str, kind: str, info: Mapping[str, Any]) -> Any:
+        """The card a creature of `kind` on `side` is, a stolen one's read in its owner's list."""
+        card = str(info.get("card") or kind)
+        return self.definitions.get(side, {}).get(card) or self.definitions.get(owner_of(side, kind), {}).get(card)
+
     def kind_accepts(self, definition: Mapping[str, Any] | None, info: Mapping[str, Any], where: Any) -> bool:
         """A filter on a creature kind of the lattice: its card's tests read on the card, its
         keyword tests on the kind's own keywords (a derived kind has those it gained). Every kind
@@ -1398,7 +1404,8 @@ class BuilderCore:
                     if zone not in BATTLEFIELD_ZONES or owner != side or not held or (w.constant() or 0) <= 0:
                         continue
                     card = (self.net.kinds.get((side, held)) or {}).get("card") or held
-                    gone = next((z for z in ("hand", "gy", "lib") if any(o == f"{z}:{side}:{card}" for o, _ in t.outputs)),
+                    whose = owner_of(side, held)
+                    gone = next((z for z in ("hand", "gy", "lib") if any(o == f"{z}:{whose}:{card}" for o, _ in t.outputs)),
                                 None)
                     if gone is not None:
                         out.append((side, held, gone))
@@ -1411,9 +1418,7 @@ class BuilderCore:
                        if p.split(":", 1)[0] in BATTLEFIELD_ZONES and p.split(":")[1:2] == [side]
                        and (w.constant() or 0) > 0 and p.split(":", 2)[2] not in back]
             if taken - given >= 2 and len(several) >= 2:
-                zone = next((z for z in ("exile", "hand", "lib") if any(p == f"{z}:{side}" or p.startswith(f"{z}:{side}:")
-                                                                         for p, _ in t.outputs)), "gy")
-                out += [(side, k, zone) for k in several[:int(taken - given)] if not self._changes_control(t, side, k)]
+                out += [(side, k, self._left_to(t, side, k)) for k in several[:int(taken - given)] if not self._changes_control(t, side, k)]
                 continue
             # the one that leaves: not a kind put back (a source tapped for the cost, untapped ->
             # tapped, while another permanent is sacrificed), unless every kind taken is put back
@@ -1434,10 +1439,15 @@ class BuilderCore:
                 continue
             if self._changes_control(t, side, kind):
                 continue
-            zone = next((z for z in ("exile", "hand", "lib") if any(p == f"{z}:{side}" or p.startswith(f"{z}:{side}:")
-                                                                     for p, _ in t.outputs)), "gy")
-            out.append((side, kind, zone))
+            out.append((side, kind, self._left_to(t, side, kind)))
         return out
+
+    @staticmethod
+    def _left_to(t: Transition, side: str, kind: str) -> str:
+        """The zone `t` puts a permanent of `side` in: one of its owner's, the graveyard when no other is told."""
+        owner = owner_of(side, kind)
+        return next((z for z in ("exile", "hand", "lib") if any(p == f"{z}:{owner}" or p.startswith(f"{z}:{owner}:")
+                                                                 for p, _ in t.outputs)), "gy")
 
     def _in_combat(self, place: str) -> tuple[str, str] | None:
         """(side, kind) of the attacker a place holds past its declaration: a blocked one's pair

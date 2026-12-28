@@ -351,7 +351,7 @@ class EffectsBuilder(StaticsBuilder):
         terms = []
         for (q, kind), info in sorted(self.net.kinds.items()):
             definition = self.definitions.get(q, {}).get(str(info.get("base") or kind)) or \
-                self.definitions.get(q, {}).get(str(info.get("card") or kind))
+                self.definition_of(q, kind, info)
             if q == owner and definition is not None and (not left.get("where") or self._matches(definition, left["where"])):
                 terms += [(-value, f"{zone}:{q}:{kind}", False) for zone in BATTLEFIELD_ZONES]
         return Lin(value, tuple(terms), 0.0) if terms else amount
@@ -378,7 +378,7 @@ class EffectsBuilder(StaticsBuilder):
             else [side, other(side)]
         arcs: list[tuple[str, Expr]] = []
         for (q, kind), info in sorted(self.net.kinds.items()):
-            definition = self.definitions.get(q, {}).get(str(info.get("card") or kind))
+            definition = self.definition_of(q, kind, info)
             if q not in sides or (target.get("where") and definition is not None
                                   and not self._matches(definition, target["where"])):
                 continue

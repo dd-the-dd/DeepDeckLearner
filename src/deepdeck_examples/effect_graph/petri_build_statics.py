@@ -423,7 +423,7 @@ class StaticsBuilder(BuilderCore):
                 info = self.net.kinds.get((q, kind))
                 if info is None:
                     continue
-                definition = self.definitions.get(q, {}).get(str(info.get("card"))) or \
+                definition = self.definition_of(q, kind, info) or \
                     self.definitions.get(other(q), {}).get(str(info.get("card")))
                 printed = {str(a.get("kind")) for a in _keyword_abilities(definition or {})}
                 if UNTARGETABLE & ({*info["keywords"]} | printed):
@@ -1277,7 +1277,7 @@ class StaticsBuilder(BuilderCore):
         every = not another and where == {"kind": "cardTypeContains", "value": "Creature"}
         accepted: dict[str, Mapping[str, Any]] = {}
         for (q, kind), info in sorted(self.net.kinds.items()):
-            definition = self.definitions.get(q, {}).get(str(info.get("card") or kind))
+            definition = self.definition_of(q, kind, info)
             if q == side and every and kind in UNKNOWN_KINDS:
                 accepted[kind] = info
                 continue

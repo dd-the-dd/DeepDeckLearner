@@ -11,7 +11,7 @@ from collections.abc import Iterable, Mapping
 from typing import Any
 
 from .petri_net import Guard, Lin, PetriNet
-from .petri_zones import BATTLEFIELD_ZONES, BONUS_ZONES, IN_PLAY_ZONES
+from .petri_zones import BATTLEFIELD_ZONES, BONUS_ZONES, IN_PLAY_ZONES, _other
 
 BLOCKS_ONLY_FLYERS = "blocksOnlyFlyers"
 """The kind's keyword for "can block only creatures with flying" (a `blockRestriction`)."""
@@ -161,6 +161,12 @@ def same_kind(net: PetriNet, side: str, card: Any, *, token: bool, stolen: bool,
                  info["keywords"], info["power"], info["toughness"], bool(info.get("pumped"))) == key:
             return other
     return None
+
+
+def owner_of(side: str, kind: str) -> str:
+    """The player who owns a creature of `kind` on `side`: the other one for a stolen kind
+    (`stolen:`, `NetBuilder.stolen_kind`). It goes to its owner's graveyard, hand or library (CR 400.3)."""
+    return _other(side) if kind.startswith("stolen:") else side
 
 
 def derive_kind(net: PetriNet, side: str, kind: str, added: Iterable[str], *, power: float, toughness: float) -> str:

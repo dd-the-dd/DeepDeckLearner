@@ -22,6 +22,7 @@ from .petri_kinds import (
     _lasting,
     _present,
     lineage,
+    owner_of,
     power_of,
     toughness_left,
     toughness_of,
@@ -99,7 +100,7 @@ class CombatBuilder(AbilitiesBuilder):
         `dying:` until none of the kind is left, so a watcher of "another creature dies" still
         sees the copies that died with it (CR 603.10a, `zone_change_signals`)."""
         for (q, kind), info in sorted(self.net.kinds.items()):
-            definition = self.definitions.get(q, {}).get(str(info.get("card") or kind)) or {}
+            definition = self.definition_of(q, kind, info) or {}
             printed = str(definition.get("toughness", ""))
             shrinks = (q, kind) in self.shrunk or (q, str(info.get("card") or kind)) in self.own_shrinks and \
                 printed.lstrip("-").isdigit()
@@ -129,7 +130,7 @@ class CombatBuilder(AbilitiesBuilder):
                 f"zero:{q}:{kind}:dies{'' if zone == 'bf' else '@' + zone}", "die", q, info.get("card"),
                 f"{kind} dies with no toughness", urgent=True, guards=[zero],
                 inputs=[(f"{zone}:{q}:{kind}", const(1)), *_dies(q)],
-                outputs=[*_to_graveyard(q, info), (dying, const(1))]))
+                outputs=[*_to_graveyard(q, kind, info), (dying, const(1))]))
         others = tuple((-1.0, f"{z}:{q}:{kind}", False) for z in BATTLEFIELD_ZONES if z != "bf")
         self.net.add(Transition(
             f"zero:{q}:{kind}:died", "clear", q, info.get("card"), f"every {kind} with no toughness died",
@@ -213,7 +214,7 @@ class CombatBuilder(AbilitiesBuilder):
                     f"{kind} dies of the fight", urgent=True,
                     guards=[Guard(mark, ">=", const(1)), Guard(marked, ">=", toughness)],
                     inputs=[(f"{zone}:{q}:{kind}", const(1)), *_dies(q), (marked, tokens(marked)), (mark, tokens(mark))],
-                    outputs=_to_graveyard(q, info)))
+                    outputs=_to_graveyard(q, kind, info)))
             self.net.add(Transition(
                 f"fought:{q}:{kind}:lives", "sweep", q, info.get("card"), f"{kind} survives the fight", urgent=True,
                 guards=[Guard(mark, ">=", const(1)), Guard(marked, "<=", Lin(toughness.const - 1, toughness.terms,
@@ -335,7 +336,7 @@ class CombatBuilder(AbilitiesBuilder):
                 # a token a card makes with no kind of its own (`token:card:i`) is a creature token,
                 # not its maker
                 made = kind.startswith("token:")
-                definition = MADE_TOKEN if made else self.definitions.get(q, {}).get(str(info.get("card") or kind))
+                definition = MADE_TOKEN if made else self.definition_of(q, kind, info)
                 if k_side != q or kind in UNKNOWN_KINDS or definition is None or \
                         not self.kind_accepts(definition, info, where) or value is not None and \
                         (0.0 if made or info.get("token") else _mana_value(definition)) != value:
@@ -348,8 +349,9 @@ class CombatBuilder(AbilitiesBuilder):
                     if made or info.get("token") or not info.get("cardCopy"):
                         t.resets.append(place)
                     else:
-                        gone["gy"].append(place)
-                        t.transfers.append((place, f"gy:{q}:{info['card']}"))
+                        owner = owner_of(q, kind)
+                        gone[f"gy:{owner}"].append(place)
+                        t.transfers.append((place, f"gy:{owner}:{info['card']}"))
                 t.resets.append(f"dmg:{q}:{kind}")
                 if not made:
                     cards.add(str(info.get("card")))
@@ -362,7 +364,7 @@ class CombatBuilder(AbilitiesBuilder):
                     place = f"{zone}:{q}:{card}"
                     if place not in self.net.places:
                         continue
-                    gone["gy"].append(place)
+                    gone[f"gy:{q}"].append(place)
                     t.transfers.append((place, f"gy:{q}:{card}"))
                     for card_type, count in (("Land", "lands"), ("Artifact", "artifacts")):
                         if _is_type(definition, card_type):
@@ -378,8 +380,7 @@ class CombatBuilder(AbilitiesBuilder):
             every = Lin(sum(w.const for key, w in counts.items() if key in {"creatures", "noncreature"}), (*counts.get("creatures", Lin(0.0)).terms, *counts.get("noncreature", Lin(0.0)).terms), floor=0.0)
             t.inputs += [(f"perms:{q}", every)] + [(f"{key}:{q}", w) for key, w in counts.items()
                                                    if key in {"creatures", "lands", "artifacts"}]
-            if "gy" in counts:
-                t.outputs.append((f"gy:{q}", counts["gy"]))
+            t.outputs += [(key, w) for key, w in counts.items() if key.startswith("gy:")]
 
     def _same_object_moved(self, a: tuple[str, str], b: tuple[str, str]) -> bool:
         """Whether a creature leaving kind `a` for kind `b` is the same object changing kind: a
@@ -534,7 +535,7 @@ class CombatBuilder(AbilitiesBuilder):
                         f"swept:{q}:{kind}:{fate}{suffix}", "die", q, info.get("card"),
                         f"{kind} dies of the damage to each creature", urgent=True, guards=guards,
                         inputs=[(place, const(1)), *_dies(q), (marked, tokens(marked)), *leaves],
-                        outputs=_to_graveyard(q, info)))
+                        outputs=_to_graveyard(q, kind, info)))
             gone = Lin(0.0, tuple((-1.0, place, False) for place, suffix, _ in wheres if suffix), floor=-1e9)
             self.net.add(Transition(
                 f"swept:{q}:{kind}:marked", "sweep", q, info.get("card"), f"{kind} survives the damage", urgent=True,
@@ -718,7 +719,7 @@ class CombatBuilder(AbilitiesBuilder):
                     "die", q, info["card"], f"{kind} is destroyed (the damage it was dealt)", urgent=True, priority=-1,
                     inputs=[(place, const(1)), (where, const(1)), *blocked, *_dies(q)],
                     guards=[Guard(shield, "<=", const(0))] if shield in self.net.places else [],
-                    outputs=list(_to_graveyard(q, info)), provenance={"card": kind, "doom": True})
+                    outputs=list(_to_graveyard(q, kind, info)), provenance={"card": kind, "doom": True})
                 self.net.add(destroyed)
                 if shield in self.net.places:
                     self.net.add(self._regenerate(destroyed, q, kind, where))

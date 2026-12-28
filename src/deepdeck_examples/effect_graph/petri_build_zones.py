@@ -233,7 +233,7 @@ class ZonesBuilder(TargetsBuilder):
                             continue
                         variants = []
                         for (q, kind), info in sorted(self.net.kinds.items()):
-                            definition_q = self.definitions.get(q, {}).get(str(info.get("card")))
+                            definition_q = self.definition_of(q, kind, info)
                             if q not in sides or kind in UNKNOWN_KINDS or info.get("token") or \
                                     where and not self.kind_accepts(definition_q, info, where):
                                 continue

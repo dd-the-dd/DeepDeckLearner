@@ -45,6 +45,7 @@ from .petri_kinds import (
     _present,
     derive_kind,
     has_keyword,
+    owner_of,
     power_of,
     protected_colors,
     pumped_kind,
@@ -586,7 +587,7 @@ class TargetsBuilder(CountersBuilder):
             where, but = candidates.get("where"), name if candidates.get("excludeSource") else None
         flags: list[tuple[str, str]] = []
         for (q, kind), info in sorted(self.net.kinds.items()):
-            definition = self.definitions.get(q, {}).get(str(info.get("card") or kind))
+            definition = self.definition_of(q, kind, info)
             if q != side or kind in UNKNOWN_KINDS or only is not None and info.get("card") != only or \
                     info.get("card") == but or where and definition is not None and \
                     not self.kind_accepts(definition, info, where):
@@ -641,7 +642,7 @@ class TargetsBuilder(CountersBuilder):
         transfers = list(base.transfers)
         moves: dict[str, str] = {}
         for (q, kind), info in sorted(self.net.kinds.items()):
-            definition = self.definitions.get(q, {}).get(str(info.get("card") or kind))
+            definition = self.definition_of(q, kind, info)
             if q not in sides or kind in UNKNOWN_KINDS or has_keyword(info["keywords"], keyword) or \
                     (target.get("where") and definition is not None and not self.kind_accepts(definition, info, target["where"])):
                 continue
@@ -919,7 +920,7 @@ class TargetsBuilder(CountersBuilder):
                 continue
             if owned and kind.startswith("stolen:"):
                 continue  # "target creature you own": not one its owner lost control of to me
-            definition = self.definitions.get(q, {}).get(str(info.get("card")))
+            definition = self.definition_of(q, kind, info)
             if accepted and not self.kind_accepts(definition, info, accepted):
                 continue
             if becomes is not None:
@@ -1044,19 +1045,19 @@ class TargetsBuilder(CountersBuilder):
             else:
                 inputs = leave
                 zone = {"exilePermanent": "exile", "returnToOwnersHand": "hand"}.get(effect, "gy")
-                outputs = [] if info.get("token") else [(f"{zone}:{q}", const(1))]
+                owner = owner_of(q, kind)
+                outputs = [] if info.get("token") else [(f"{zone}:{owner}", const(1))]
                 if info.get("cardCopy") and zone != "exile":
-                    outputs.append((f"{zone}:{q}:{info['card']}", const(1)))
+                    outputs.append((f"{zone}:{owner}:{info['card']}", const(1)))
                 back = self._returned_from_exile(source, path, effect, q, kind, info)
                 if back is not None:
                     outputs, returned = back
                 elif effect == "exilePermanent" and not info.get("token"):
-                    owner_of = _other(q) if kind.startswith("stolen:") else q
-                    outputs += self._owed_from_exile(source, path, side, str(base.card), owner_of,
+                    outputs += self._owed_from_exile(source, path, side, str(base.card), owner,
                                                      str(info.get("card") or kind))
-                    outputs += self._castable_again(source, path, owner_of, str(info.get("card") or kind))
+                    outputs += self._castable_again(source, path, owner, str(info.get("card") or kind))
                 if not info.get("token"):
-                    outputs += self._exile_link(base, edge, effect, q, str(info.get("card") or kind))
+                    outputs += self._exile_link(base, edge, effect, owner, str(info.get("card") or kind))
             arcs = [arc for arc in base.outputs if face is None or arc is not face]
             # its damage leaves with it, from whichever place it is taken
             marked = [(f"dmg:{q}:{kind}", tokens(f"dmg:{q}:{kind}"))] if finish else []
