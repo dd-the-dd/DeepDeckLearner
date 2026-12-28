@@ -925,19 +925,24 @@ class ZonesBuilder(TargetsBuilder):
                         f"{base}:{card}", "draw", side, card, f"{side} takes {card} ({name})",
                         inputs=[(request, const(1)), (left, const(1)), (library, const(1)), (f"{library}:{card}", const(1))],
                         outputs=[(f"libOut:{side}", const(1))], guards=list(before), provenance={**prov, "takes": card})
-                    if take.to == "hand":
+                    if take.to == "held":
+                        t.outputs += [(f"exile:{side}", const(1)),
+                                      (self.net.place(f"held:{side}:{name}:{side}:{card}", "rule", side), const(1))]
+                        t.provenance["holds"] = True
+                        self.net.add(t)
+                    elif take.to == "hand":
                         t.outputs += [(f"hand:{side}", const(1)), (f"hand:{side}:{card}", const(1))]
                         self.net.add(t)
                     elif not (_is_type(definition, "Instant") or _is_type(definition, "Sorcery")):
                         t.outputs += self.enter_arcs(side, card, definition)
                         t.provenance["picks"] = card
                         self._picked_enter(self.net.add(t))
-                if take.to == "hand":
+                if take.to in {"hand", "held"}:
                     named = tuple((1.0, p, False) for p in sorted(self.net.places) if p.startswith(f"{library}:"))
                     self.net.add(Transition(
                         f"{base}:unknown", "draw", side, None, f"{side} takes an unknown card ({name})",
                         inputs=[(request, const(1)), (left, const(1)), (library, const(1))],
-                        outputs=[(f"libOut:{side}", const(1)), (f"hand:{side}", const(1))],
+                        outputs=[(f"libOut:{side}", const(1)), (f"{'hand' if take.to == 'hand' else 'exile'}:{side}", const(1))],
                         guards=[Guard(library, ">=", Lin(1.0, named)), *before], provenance={**prov, "takes": None}))
                     if take.optional or take.where:
                         self.net.add(nothing)
@@ -1178,7 +1183,7 @@ class ZonesBuilder(TargetsBuilder):
                 taken = [w for p, w in t.inputs if p == library]
                 if not taken or any(p == library for p, _ in t.outputs):
                     continue
-                if t.kind == "draw" and not t.provenance.get("digs"):
+                if t.kind == "draw" and not {"digs", "gives"} & set(t.provenance):
                     t.guards.append(Guard(known, "<=", const(0), ORDER))  # the chance: nothing known on top
                     name = next((p.split(":", 2)[2] for p, _ in t.inputs if p.startswith(f"{library}:")), None)
                     if name is None:

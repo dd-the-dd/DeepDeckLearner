@@ -269,6 +269,9 @@ def cast_profile(definition: Mapping[str, Any]) -> dict[str, Any]:
                         alt["pitchX"] = str(c["declaresX"])  # X is the exiled card's mana value (Blazing Shoal)
                 elif c.get("kind") == "returnPermanentToOwnersHand":
                     alt["returnLand"] = c.get("where") or {"kind": "any"}
+                elif c.get("kind") == "sacrificePermanent" and "sacrifice" not in alt:
+                    count = c.get("count")
+                    alt["sacrifice"] = {"where": c.get("where"), "count": int((count.get("value") if isinstance(count, Mapping) else count) or 1)}
                 elif c.get("kind") == "payMana":
                     alt["mana"] = parse_cost(c.get("manaCost"))
                 else:

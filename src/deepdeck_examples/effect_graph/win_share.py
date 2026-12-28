@@ -381,6 +381,14 @@ class WinShare:
             out[hand] -= 1
             if before.get(library, 0.0) > out.get(library, 0.0):
                 out[library] = out.get(library, 0.0) + 1
+        elif step.provenance.get("exiles"):
+            # exiled to be played from there: one more card to play, which one is not known either
+            for zone in ("playable", "playableNext"):
+                place = f"{zone}:{step.side}:{step.card}"
+                if out.get(place, 0.0) > before.get(place, 0.0):
+                    out[place] -= 1
+            out[library] = out.get(library, 0.0) + 1
+            out[f"hand:{step.side}"] = out.get(f"hand:{step.side}", 0.0) + 1
         return {place: count for place, count in out.items() if count != 0.0}
 
     def fight(self, attacker: str, marking: dict[str, float], root: Mapping[str, float]) -> tuple[

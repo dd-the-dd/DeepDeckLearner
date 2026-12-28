@@ -403,9 +403,11 @@ def _dig(rule: Any) -> Dig | None:
             continue
         move = next((m for m in moves if (m.get("cards") or {}).get("decisionId") == choice.get("id")), None)
         to = str((move.get("to") or {}).get("kind")) if move is not None else ""
+        if move is not None and to == "exile" and move.get("linkToSource"):
+            to = "held"  # exiled with its source, which may let it be cast later (hideaway)
         given = choice.get("count") if choice.get("count") is not None else choice.get("maximum")
         count, more = _dig_count(given)
-        if move is None or to not in {"hand", "battlefield"} or count is None:
+        if move is None or to not in {"hand", "battlefield", "held"} or count is None:
             return None
         least = choice.get("minimum")
         least = least.get("value") if isinstance(least, Mapping) else least
@@ -439,6 +441,116 @@ def _mill_dig(nodes: Sequence[Mapping[str, Any]]) -> Dig | None:
     optional = _number((choice.get("minimum") or {}).get("value")) < 1
     return Dig(mill.get("count"), (Take(count, more, optional, choice.get("where"), to, str(choice.get("id"))),), "graveyard",
                frozenset({id(mill), id(choice), id(move)}), milled=True)
+
+
+class Give(NamedTuple):
+    """A card an ability lets its controller cast at once without paying its mana cost: where it comes from ("held": exiled
+    with its source; "until": the first of the library a filter accepts; "random": one of the graveyard)."""
+
+    source: str
+    where: Any
+    copy: bool = False
+    rest: str = "exile"
+    after: str = "graveyard"
+    declined: str = "exile"
+    cast: int = 0
+    nodes: frozenset[int] = frozenset()
+
+
+def _cascade(mana_value: float) -> Give:
+    """Cascade (CR 702.85): the first nonland card of lesser mana value; the others go to the bottom."""
+    lesser = {"kind": "compare", "left": {"kind": "manaValueOf", "object": {"kind": "candidate"}}, "operator": "<",
+              "right": {"kind": "integer", "value": mana_value}}
+    return Give("until", {"kind": "and", "operands": [{"kind": "not", "operand": {"kind": "cardTypeContains", "value": "Land"}},
+                                                      lesser]}, rest="bottom", declined="bottom")
+
+
+def _gives(rule: Any) -> Give | None:
+    """The card a rule gives its controller to cast for free (`Give`); None when it gives none, or one the net does not read."""
+    if not isinstance(rule, Mapping):
+        return None
+    nodes = list(_walk_effects(rule.get("effects")))
+    cast = next((e for e in nodes if e.get("kind") in {"castAnyNumber", "castOneCard"}), None)
+    if cast is None or not (cast.get("withoutPayingManaCost") or cast.get("normalCostsApply") is False) or \
+            not _controller_of_self(cast.get("player")):
+        return None
+    cards = cast.get("cards") or {}
+    named = str(cards.get("binding") or cards.get("decisionId"))
+    after = "exile" if cast.get("exileInsteadOfGraveyard") else "graveyard"
+    done = {id(cast)}
+    if cards.get("kind") == "cardsExiledWithSource":
+        return Give("held", None, after=after, declined="held", cast=id(cast), nodes=frozenset(done))
+    made = next((e for e in nodes if named in {e.get("bind"), e.get("stopCardBind")} and e is not cast), None)
+    if made is not None and made.get("kind") == "createCardCopy" and (made.get("card") or {}).get("kind") == "cardExiledWithSource":
+        done |= {id(made)} | {id(e) for e in nodes if e.get("kind") == "ceaseToExist"}
+        return Give("held", None, copy=True, cast=id(cast), nodes=frozenset(done))
+    if made is not None and made.get("kind") == "exileFromTopUntil" and named == made.get("stopCardBind") and \
+            _controller_of_self((made.get("zone") or {}).get("player")) and \
+            not any(e.get("kind") == "forEachPlayer" for e in nodes):
+        moves = [e for e in nodes if e.get("kind") == "moveCards" and (e.get("cards") or {}).get("binding") in
+                 {named, made.get("bind")}]
+        to = {(e["cards"]["binding"] == named, str((e.get("to") or {}).get("kind"))) for e in moves}
+        rest = "bottom" if (False, "library") in to else "exile"
+        done |= {id(made), *map(id, moves)}
+        return Give("until", made.get("stopWhere"), rest=rest, after=after, declined="hand" if (True, "hand") in to else rest,
+                    cast=id(cast), nodes=frozenset(done))
+    pick = next((e for e in nodes if e.get("kind") == "chooseCards" and e.get("id") == named), None)
+    zone = ((pick or {}).get("candidates") or {}).get("zone") or {}
+    if pick is not None and (pick.get("selection") or {}).get("kind") == "random" and zone.get("kind") == "graveyard" and \
+            _controller_of_self(zone.get("player")):
+        done |= {id(pick)} | {id(e) for e in nodes if e.get("kind") == "moveCards" and (e.get("cards") or {}).get("decisionId") == named}
+        return Give("random", pick["candidates"].get("where"), after=after, cast=id(cast), nodes=frozenset(done))
+    return None
+
+
+class Exiled(NamedTuple):
+    """Cards an ability exiles that its controller may play from there, at their cost and their timing, until the end of
+    this turn or of their next one (`lasts`): the top `count` of the library, or the whole hand (`count` None)."""
+
+    count: Any
+    lasts: bool
+    grant: int
+    nodes: frozenset[int]
+
+
+def _exiled_to_play(rule: Any) -> Exiled | None:
+    """The cards a rule exiles for its controller to play (`Exiled`); None when it exiles none, or some the net does not read."""
+    if not isinstance(rule, Mapping):
+        return None
+    nodes = list(_walk_effects(rule.get("effects")))
+    for grant in nodes:
+        action = grant["action"] if isinstance(grant.get("action"), Mapping) else {}
+        lasts = {"untilEndOfCurrentTurn": False, "untilEndOfNextTurn": True}.get(str((grant.get("duration") or {}).get("kind")))
+        named = (action.get("card") or {}).get("binding")
+        if grant.get("kind") != "grantPermission" or action.get("kind") not in {"play", "cast"} or named is None or lasts is None or \
+                action.get("withoutPayingManaCost") or action.get("normalCostsApply") is False or \
+                action.get("alternativeManaCost") or not _controller_of_self(grant.get("player")):
+            continue
+        seen = next((e for e in nodes if e.get("kind") == "bind" and e.get("id") == named and
+                     (e.get("value") or {}).get("kind") == "libraryTopCards"), None)
+        away = next((e for e in nodes if e.get("kind") == "moveCards" and (e.get("to") or {}).get("kind") == "exile" and
+                     ((e.get("cards") or {}).get("binding") == named if seen is not None else e.get("bind") == named)), None)
+        if away is None:
+            continue
+        done = {id(grant), id(away)}
+        if seen is not None and _controller_of_self((seen["value"].get("zone") or {}).get("player")):
+            return Exiled(seen["value"].get("count"), lasts, id(grant), frozenset(done | {id(seen)}))
+        cards = away.get("cards") or {}
+        if cards.get("kind") == "cardsInZone" and not cards.get("where") and (cards.get("zone") or {}).get("kind") == "hand" and \
+                _controller_of_self(cards["zone"].get("player")):
+            again = {id(e) for e in nodes if e.get("kind") == "drawCards" and "countObjects" in repr(e.get("count")) and
+                     f"'{named}'" in repr(e.get("count"))}
+            return Exiled(None, lasts, id(grant), frozenset(done | again))
+    return None
+
+
+def _of_opponent(condition: Any) -> Any:
+    """A condition some opponent meets, about `quantifiedPlayer`: the same about the opponent (there is one)."""
+    if isinstance(condition, Mapping):
+        if condition.get("kind") == "quantifiedPlayer":
+            return {"kind": "opponentsOf", "player": {"kind": "controllerOf", "object": {"kind": "self"}}}
+        return {key: _of_opponent(value) for key, value in condition.items()}
+    return [_of_opponent(x) for x in condition] if isinstance(condition, list) else condition
 
 
 def _dig_count(given: Any) -> tuple[int | None, tuple[int, Any] | None]:

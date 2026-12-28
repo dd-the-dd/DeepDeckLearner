@@ -13,6 +13,7 @@ from __future__ import annotations
 from dataclasses import replace
 from math import comb
 from typing import Any
+from zlib import crc32
 
 from .cast_profile import matches, parse_cost
 from .petri import STEPS, Transition, const, phase_place
@@ -22,7 +23,7 @@ from .win_share import ATTACKS, NO_LANDMARKS, put_off
 
 
 class _Base:
-    def __init__(s,e,compte): s.e=e; s.net=e.net; s.c=compte; s.notes={}; s.coups={}; s.trace=None; s.coince=None; s.base=None; s.dus=[t for t in s.net.transitions.values() if (t.kind in('delve','discard','putBack') or t.provenance.get('owes')) and not t.urgent]; s.tirs=[t for t in s.net.transitions.values() if t.kind=='draw' and not t.provenance.get('digs')]; s.fouilles=s.carte_fouilles()
+    def __init__(s,e,compte): s.e=e; s.net=e.net; s.c=compte; s.notes={}; s.coups={}; s.trace=None; s.coince=None; s.base=None; s.dus=[t for t in s.net.transitions.values() if (t.kind in('delve','discard','putBack') or t.provenance.get('owes')) and not t.urgent]; s.tirs=[t for t in s.net.transitions.values() if t.kind=='draw' and not {'digs','gives','exiles'}&set(t.provenance)]; s.exils=s.carte_exils(); s.fouilles=s.carte_fouilles(); s.dons,s.offertes=s.carte_dons()
     def note(s,root: Any,m: Any,q: str) -> float:
         k=marking_key(m)
         if k not in s.notes: s.notes[k]=s.e.signed(s.racine(root,m),m,"me")
@@ -144,7 +145,9 @@ class _Base:
                 for v in vues:
                     t=prises[j].get(v[1])
                     if v in prises_ici or t is None or not s.net.enabled(n,t): continue
-                    x=s.net.fire(n,t); O.append((s.note(s.root,{k:w for k,w in x.items() if not k.startswith(("digReq:","digLeft:"))},q),v[1],v[0] or -1,v,x))
+                    x=s.net.fire(n,t)
+                    if t.provenance.get("holds"): O.append((s.tenue(x,q,v[1]),v[1],v[0] or -1,v,x)); continue
+                    O.append((s.note(s.root,{k:w for k,w in x.items() if not k.startswith(("digReq:","digLeft:"))},q),v[1],v[0] or -1,v,x))
                 if not O: n[r]=0; break
                 b=max(O,key=lambda o:o[:3]); prises_ici.append(b[3]); n=dict(b[4])
         autres=[v for v in vues if v not in prises_ici]
@@ -153,6 +156,66 @@ class _Base:
             for p,d in((f"lib:{q}",-1),(f"lib:{q}:{c}",-1),(f"gy:{q}",1),(f"gy:{q}:{c}",1),(f"libOut:{q}",1)): n[p]=n.get(p,0)+d
         prises_i={i for i,_ in vues}; ordre[q]=[c for i,c in enumerate(L) if i not in prises_i]+([c for _,c in autres] if une.provenance["rest"]=="bottom" else [])
         return s.net.settle({k:v for k,v in n.items() if v and k!=f"known:{q}" and not k.startswith((f"digLeft:{cle}",f"top:{q}:"))})
+    def donne(s,m,ordre):
+        """Une carte donnee a lancer sans payer (`given_casts`): la premiere de l'ordre que le filtre accepte (cascade), ou
+        une du cimetiere au hasard; puis lancee ou laissee, au mieux. None: rien de tel n'attend."""
+        r=next((p for p,v in m.items() if v>=1 and p.startswith(("given:","givenAway:","copied:")) and p.count(":")>=2),None)
+        if r is not None:
+            q=r.split(":")[1]; L=[]
+            for t in s.offertes.get(r,()):
+                if not s.net.enabled(m,t): continue
+                c=s.net.settle(s.net.fire(m,t))
+                if s.net.waiting(c): c=s.net.resolve_held(c)
+                L.append((s.note(s.root,c,q),t.kind=="cast",t.id,c))
+            s.c["cartes donnees"]+=1
+            return max(L,key=lambda x:x[:3])[3] if L else None
+        r=next((p for p,v in m.items() if v>=1 and p in s.dons),None)
+        if r is None: return None
+        T=s.dons[r]; une=next(iter(T.values())); q=une.side
+        if une.provenance["source"]=="random":
+            L=[c for c in sorted(T) for _ in range(int(m.get(f"gy:{q}:{c}",0)))]
+            if not L: return s.net.settle({**m,r:0})
+            return s.net.settle(s.net.fire(m,T[L[crc32("|".join(ordre[q]).encode())%len(L)]]))
+        L=ordre[q]; reste={}; vues=[]; n=dict(m); fond=une.provenance["rest"]=="bottom"
+        dessus=[p.split(":",3)[3] for k in range(1,9) for p,v in m.items() if v>=1 and p.startswith(f"top:{q}:{k}:")]
+        trouve=None
+        for i,c in [*((None,c) for c in dessus),*enumerate(L)]:
+            k=reste.setdefault(c,m.get(f"lib:{q}:{c}",0))
+            if k<1: continue
+            reste[c]=k-1; vues.append((i,c))
+            if c in T: trouve=c; break
+        passees=[c for _,c in(vues[:-1] if trouve else vues)]; pris={i for i,_ in vues}
+        n=dict(s.net.fire(n,T[trouve])) if trouve else {**n,r:0}
+        for c in passees if not fond else ():
+            for p,d in((f"lib:{q}",-1),(f"lib:{q}:{c}",-1),(f"exile:{q}",1),(f"libOut:{q}",1)): n[p]=n.get(p,0)+d
+        ordre[q]=[c for i,c in enumerate(L) if i not in pris]+(passees if fond else [])
+        return s.net.settle({k:v for k,v in n.items() if v and k!=f"known:{q}" and not k.startswith(f"top:{q}:")})
+    def carte_exils(s) -> Any:
+        """Les demandes d'exiler le dessus de la bibliotheque pour y jouer (`play_exiled`): place -> ses transitions."""
+        D: Any={}
+        for t in s.net.transitions.values():
+            if t.kind=="draw" and t.provenance.get("exiles"): D.setdefault(t.provenance["exiles"],[]).append(t)
+        return D
+    def exile(s,m,ordre):
+        """La carte du dessus exilee, jouable de la. None: rien de tel n'est demande."""
+        r=next((r for r in s.exils if m.get(r,0)>=1),None)
+        if r is None: return None
+        q=r.split(":")[1]; L=ordre[q]; T=[t for t in s.exils[r] if s.net.enabled(m,t)]
+        d=next((t for t in T if t.provenance.get("knownTop")),None)
+        if d is not None: return s.net.settle(s.net.fire(m,d))
+        i=next((i for i,c in enumerate(L) if m.get(f"lib:{q}:{c}",0)>=1),None)
+        if i is None: return s.net.settle({**m,r:0})
+        c=L[i]; ordre[q]=L[i+1:]; d=next((t for t in T if t.card==c),None); s.c["cartes exilees"]+=1
+        return s.net.settle(s.net.fire(m,d) if d is not None else {**m,r:m[r]-1})
+    def carte_dons(s) -> Any:
+        """(les demandes tirees au sort: place -> carte -> transition; les cartes offertes: place -> ses transitions)."""
+        D: Any={}; O: Any={}
+        for t in s.net.transitions.values():
+            if t.kind=="draw" and t.provenance.get("gives"): D.setdefault(t.provenance["gives"],{})[t.provenance["given"]]=t
+            elif t.id not in s.net.aimless:
+                for p,_ in t.inputs:
+                    if p.startswith(("given:","givenAway:","copied:")) and p.count(":")>=2: O.setdefault(p,[]).append(t)
+        return D,O
     def anonymes(s,m):
         """Par joueur, les cartes parties de sa bibliotheque sans que le reseau les nomme, et celles de son cimetiere sans nom."""
         T={}
@@ -187,6 +250,8 @@ class _Base:
                 n=s.regarde(m,ordre)
                 if n is not None: m=n; continue
             n=s.fouille(m,ordre)
+            if n is None and (s.dons or s.offertes): n=s.donne(m,ordre)
+            if n is None and s.exils: n=s.exile(m,ordre)
             if n is not None: m=n; continue
             q=next((q for q in("me","opponent") if m.get(f"drawReq:{q}",0)>=1),None)
             if q:
@@ -332,10 +397,10 @@ class TurnTree(_Base):
     # -- un sort en deux morceaux
     def coupe(s,t: Any) -> tuple[Any, Any]:
         if t.id not in s.coupes:
-            q=t.side; mien=lambda p:p.split(":")[1:2]==[q] and p.split(":")[0] in("hand","mana","gy","window","storm","once","fired","adventure","exile","landDrops")
+            q=t.side; mien=lambda p:p.split(":")[1:2]==[q] and p.split(":")[0] in("hand","mana","gy","window","storm","once","fired","adventure","exile","landDrops","given","givenAway","copied","playable")
             rend=t.provenance.get("returns") or (); terre={f"lands:{q}",f"perms:{q}",*(f"{z}:{q}:{c}" for z in("bf","tapped") for c in rend)} if rend else set()
             ci=[(p,w) for p,w in t.inputs if mien(p) or p in terre]; ei=[(p,w) for p,w in t.inputs if not mien(p) and p not in terre]
-            vie=[(p,w) for p,w in t.outputs if p in(f"lifeLost:{q}",f"lostAtTurn:{q}") and "@alt" in t.id]; storm=[(p,w) for p,w in t.outputs if p.startswith("storm:")]
+            vie=[(p,w) for p,w in t.outputs if p in(f"lifeLost:{q}",f"lostAtTurn:{q}") and "@alt" in t.id]; storm=[(p,w) for p,w in t.outputs if p.startswith("storm:") or p.startswith("giveReq:") and p.endswith(":cascade")]
             main=[(p,w) for p,w in t.outputs if rend and p in(f"hand:{q}",*(f"hand:{q}:{c}" for c in rend))]
             tete=[x for x in t.outputs if x in vie or x in storm or x in main]; reste=[x for x in t.outputs if x not in tete]
             s.coupes[t.id]=(replace(t,id=t.id+"~cout",inputs=ci,outputs=tete,resets=[],transfers=[],urgent=False),replace(t,id=t.id+"~effet",inputs=ei,outputs=reste,reads=[],guards=[],generic=None,max_fires=None))

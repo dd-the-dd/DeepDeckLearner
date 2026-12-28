@@ -99,6 +99,10 @@ def marking_from_decision(net: PetriNet, decision: Mapping[str, Any], *,
                     if isinstance(p, Mapping) and p.get("kind") == "adventureCastPermission"}
     castable_from_exile = {str(p.get("cardInstanceId")) for p in observation.get("permissions") or []
                            if isinstance(p, Mapping) and p.get("action") == "cast" and p.get("whileInZone") == "exile"}
+    # the cards a spell exiled for its controller to play (`play_exiled`), and the last turn they may be played
+    playable = {str(p.get("cardInstanceId")): int(_number(p.get("expiresAfterTurn")))
+                for p in observation.get("permissions") or [] if isinstance(p, Mapping) and p.get("action") in {"play", "cast"}
+                and p.get("expiresAfterTurn") is not None and p.get("normalCostsApply") is not False and not p.get("alternativeManaCost")}
     players = [p for p in observation.get("players") or [] if isinstance(p, Mapping)]
     sides: dict[str, Mapping[str, Any]] = {}
     for player in players:
@@ -172,6 +176,11 @@ def marking_from_decision(net: PetriNet, decision: Mapping[str, Any], *,
     if "exiledThisTurn" in net.places:
         marking["exiledThisTurn"] = float(sum(e.get("kind") == "cardEnteredExile" for e in turn_events))
     for side in net.players:
+        if f"damaged:{side}" in net.places:
+            whose = str(sides.get(side, {}).get("id"))
+            if any(e.get("kind") == "damageDealt" and str(e.get("playerId")) == whose for e in turn_events):
+                # the events do not say how much: the life lost this turn, most of it from damage
+                marking[f"damaged:{side}"] = float(lost_this_turn.get(whose) or 0)
         if f"drawnThisTurn:{side}" in net.places:
             marking[f"drawnThisTurn:{side}"] = float(sum(
                 _number((e.get("detail") or {}).get("count", 1)) for e in turn_events
@@ -181,6 +190,10 @@ def marking_from_decision(net: PetriNet, decision: Mapping[str, Any], *,
                              and e.get("turnNumber") == turn and (e.get("detail") or {}).get("wasCreature"))
     for side in net.players:
         player = sides.get(side, {})
+        if f"castThisGame:{side}" in net.places:
+            marking[f"castThisGame:{side}"] = float(sum(
+                e.get("kind") == "spellCast" and str(e.get("playerId")) == str(player.get("id"))
+                for e in observation.get("events") or [] if isinstance(e, Mapping)))
         if attackers_this_turn.get(str(player.get("id"))):
             marking[f"attacked:{side}"] = float(attackers_this_turn[str(player.get("id"))])
         if died_this_turn.get(str(player.get("id"))):
@@ -275,6 +288,10 @@ def marking_from_decision(net: PetriNet, decision: Mapping[str, Any], *,
                 seen[name] += 1
                 if short == "gy" and f"gy:{side}:{name}" in net.places:
                     marking[f"gy:{side}:{name}"] += 1
+                last = playable.get(str(card.get("instanceId")), 0) if short == "exile" and f"playable:{side}:{name}" in net.places else 0
+                if last >= _number(observation.get("turnNumber")) > 0:
+                    marking[f"playable:{side}:{name}"] += 1
+                    marking[f"playableNext:{side}:{name}"] += last > _number(observation.get("turnNumber"))
                 if short == "exile" and f"recast:{side}:{name}" in net.places and \
                         str(card.get("instanceId")) in castable_from_exile:
                     marking[f"recast:{side}:{name}"] += 1  # its owner may cast it from there (`recast_casts`)

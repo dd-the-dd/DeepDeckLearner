@@ -176,6 +176,7 @@ class Resources:
         ready: dict[str, float] = defaultdict(float)
         hand: dict[str, float] = {}
         library: dict[str, float] = {}
+        others = 0.0
         for place, n in marking.items():
             if n <= 0 or (cut := place.find(":")) < 0:
                 continue
@@ -185,18 +186,19 @@ class Resources:
                 if side == q and name:
                     library[name] = n
                 continue
-            if zone != "hand" and zone not in IN_PLAY_ZONES:
+            if zone not in {"hand", "playable"} and zone not in IN_PLAY_ZONES:
                 continue
             side, _, name = place[cut + 1:].partition(":")
             if side != q or not name:
                 continue
-            if zone == "hand":
-                hand[name] = n
+            if zone in {"hand", "playable"}:  # a card that may be played from exile is one in hand, this turn
+                hand[name] = hand.get(name, 0.0) + n
+                others += n if zone == "playable" else 0.0
             else:
                 play[name] += n
                 if zone == "bf" or zone == "new" and name in self.lands[q]:
                     ready[name] += n
-        total = marking.get(f"hand:{q}", 0.0)
+        total = marking.get(f"hand:{q}", 0.0) + others
         step = next((i for i, s in enumerate(STEPS) if marking.get(phase_place(q, s), 0.0) >= 1), None)
         mine = step is not None and step <= STEPS.index("main2")
         keeps = any(marking.get(p, 0.0) >= 1 for p in self._keeps[q])
