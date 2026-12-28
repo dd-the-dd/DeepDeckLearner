@@ -30,6 +30,7 @@ import copy
 from collections import defaultdict
 from collections.abc import Iterable, Mapping
 
+from .numbers import Numbers
 from .pace import breathe
 from .petri import PetriNet, Transition
 from .petri_net import Moves
@@ -123,6 +124,8 @@ def pruned(net: PetriNet, live: set[str]) -> PetriNet:
     pruned from, which the reader reads a position through."""
     out = copy.copy(net)
     out.transitions = Moves({tid: t for tid, t in net.transitions.items() if tid in live})
+    if net.transitions.numbers is not None:
+        out.transitions.numbers = Numbers(out)
     out.resolvers = {place: [t for t in steps if t.id in live] for place, steps in net.resolvers.items()}
     out._urgent = (-1, [])
     out._anchors = {}

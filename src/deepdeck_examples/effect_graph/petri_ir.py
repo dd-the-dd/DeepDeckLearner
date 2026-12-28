@@ -1401,14 +1401,14 @@ def _mentions_x(value: Any) -> bool:
     return False
 
 
-def _x_entering(definition: Mapping[str, Any]) -> list[dict[str, Any]]:
+def _x_entering(definition: Mapping[str, Any], most: int = 10) -> list[dict[str, Any]]:
     """The entering options of a creature whose counters count the X paid (`entering_options`
-    with more than one X), else none."""
+    with more than one X, `most` at the highest), else none."""
     from .cast_profile import entering_options
 
     if not _is_type(definition, "Creature") or "{X}" not in str(definition.get("manaCost") or ""):
         return []
-    options = entering_options(definition)
+    options = entering_options(definition, most)
     return options if len({o["x"] for o in options}) > 1 else []
 
 

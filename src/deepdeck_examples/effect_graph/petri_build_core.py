@@ -717,6 +717,9 @@ class BuilderCore:
         """Event (`spellCast:me`, `landEnters:opponent`, ...) to (trigger place, side, card)."""
         self.statics: list[tuple[str, str, Mapping[str, Any]]] = []
         self._scope: tuple[str, str] | None = None
+        self._locked: bool | None = None
+        self._highest: int | None = None
+        """The highest mana value, power or toughness of the cards of the two decks (`written`)."""
         self._chosen: dict[str, float] = {}
         self._grant_pump = False
         """The picks being expanded grant a keyword that carries a pump (`expand_picks`)."""

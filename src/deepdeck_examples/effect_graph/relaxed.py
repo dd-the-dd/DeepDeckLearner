@@ -69,6 +69,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
+from .numbers import optimistic
 from .petri import STEPS, Expr, Least, PetriNet, Transition, Unless
 
 INF = math.inf
@@ -255,7 +256,8 @@ class Relaxation:
                     wanted.add(p)
                     frontier.append(p)
         compiled: dict[str, _Compiled] = {}
-        for t in relevant.values():
+        for written in relevant.values():
+            t = optimistic(net, written) or written  # an X as large as its controller could pay
             # a card a request asks for (a discard, `discard_requests`; a delve exile, `delves`):
             # one move per card it may take, all applicable at once here, and each would spend its
             # card's budget; only the request's count is spent, or the cards it could take are
