@@ -21,8 +21,10 @@ from deepdeck_examples.net_tree import (
     KEPT_NETS,
     KEPT_TRANSITIONS,
     LARGE,
+    PRIOR,
     TurnTreeAgent,
     _settled,
+    _trust,
     cards_seen,
     deck_list,
     likely,
@@ -315,3 +317,49 @@ def test_every_card_i_can_play_has_a_score_when_the_clock_reads_only_a_pass(monk
     monkeypatch.setattr(agent, "_followed", only_pass)
     monkeypatch.setattr(agent, "_explore", lambda *args: None)
     assert asyncio.run(agent.make_decision(facing_the_wurm(resolved=False))).action_id == "cast"
+
+
+def with_a_land_and_a_bear() -> Any:
+    """My main phase: a Mountain in play, another one and a Bear in hand, nobody else on the table."""
+    land = {"id": "land", "kind": "playLand", "cardInstanceId": "h1", "label": "Play Mountain"}
+    asked = facing_the_wurm(resolved=False, options=[PASS, land])
+    me, them = asked.game.raw["players"]
+    me.update({"life": 20, "battlefield": me["battlefield"][:1], "landPlaysRemaining": 1, "landsPlayedThisTurn": 0,
+               "hand": [{"instanceId": "h1", "definition": {**MOUNTAIN}}, {"instanceId": "h2", "definition": {**BEAR}}]})
+    them["battlefield"] = []
+    return asked
+
+
+def test_a_turn_is_worth_what_it_leaves_once_it_is_over() -> None:
+    # the land is lost if it is not played: the net says so by itself, nothing is written about lands
+    agent = tree_agent(Stub(), BEAR, MOUNTAIN)
+    asked = with_a_land_and_a_bear()
+    asyncio.run(agent.make_decision(asked))
+    seat = agent._seat(asked)
+    tree = agent._tree(seat, asked)
+    root = seat.net.settle(seat.marking)
+    landed = seat.net.settle(seat.net.fire(root, "play:me:Mountain"))
+    assert tree.note(root, root, "me") == pytest.approx(tree.note(root, landed, "me"), abs=0.01)  # it may still be played
+    assert tree.acquis(root, landed, "me") > tree.acquis(root, root, "me")
+    assert tree.ferme(landed, "opponent") is landed  # not their turn
+
+
+def test_the_land_then_the_creature_it_pays_for_is_one_plan(monkeypatch: pytest.MonkeyPatch) -> None:
+    agent = tree_agent(Stub(), BEAR, MOUNTAIN)
+    monkeypatch.setattr(agent, "_explore", lambda *args: None)
+    searched: list[Any] = []
+    whole = agent._every_move
+    monkeypatch.setattr(agent, "_every_move", lambda *args: searched.append(whole(*args)) or searched[-1])
+    assert asyncio.run(agent.make_decision(with_a_land_and_a_bear())).action_id == "land"
+    lines = {li.label: li.value for li in searched[0].lines}
+    both = next(v for label, v in lines.items() if "plays Mountain" in label and "casts Bear" in label)
+    assert both > max(v for label, v in lines.items() if "casts Bear" not in label)
+
+
+def test_lucky_deals_do_not_undo_a_clear_difference() -> None:
+    first = {"land": 0.3, "pass": 0.1}
+    noisy = {"land": [0.9, -0.9, -0.3], "pass": [-0.5, 0.8, 0.0]}
+    assert _trust(noisy, first) > 10
+    # a move ahead on every deal is believed at once, however much the deals themselves differ
+    assert _trust({"land": [-0.9, 0.0, 0.8], "pass": [-0.5, 0.41, 1.2]}, first) < 0.1
+    assert _trust({"land": [0.5], "pass": [0.1]}, first) == PRIOR

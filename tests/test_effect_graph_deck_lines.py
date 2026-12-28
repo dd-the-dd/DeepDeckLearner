@@ -245,6 +245,18 @@ def test_cards_and_the_mana_to_use_them_are_worth_something_with_development_on(
     assert theirs(hand_opponent=3, lands_opponent=3) > theirs(hand_opponent=3)  # so a land is worth something
 
 
+def test_beside_a_board_that_wins_alone_another_threat_still_counts() -> None:
+    # each may be removed: the doubt is on each of them, not on the whole
+    def worth(bears: int, development: bool) -> float:
+        net, marking = setup({"Bear": (BEAR, bears)}, {"Ogre": (OGRE, 1)})
+        root = {**net.settle(marking), "startLife:opponent": 2}
+        return Potential(net, DeckLines([]), development=development).share(root, root, "me")
+
+    # half for one, three quarters for two, and a little for having paid for them
+    assert 0.5 < worth(1, True) < 0.55 and 0.75 < worth(2, True) < 0.8
+    assert worth(1, False) == worth(2, False) == pytest.approx(0.5)  # (Playbook v3.2)
+
+
 def test_a_combo_piece_alone_in_play_is_not_the_combo() -> None:
     # Dark Depths without what copies it: counted as won, no other play could add anything
     net, marking = setup({"Idol": (IDOL, 1)}, {"Ogre": (OGRE, 1)})

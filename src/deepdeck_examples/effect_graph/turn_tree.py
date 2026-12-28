@@ -15,7 +15,7 @@ from math import comb
 from typing import Any
 
 from .cast_profile import matches, parse_cost
-from .petri import STEPS, Transition, const
+from .petri import STEPS, Transition, const, phase_place
 from .scenarios import PLAYS
 from .search import marking_key
 from .win_share import ATTACKS, NO_LANDMARKS, put_off
@@ -390,8 +390,18 @@ class TurnTree(_Base):
         return m
     # -- un tour
     paires=4
-    def liste(s,seat,m,q,root):
-        """Les coups de q a cette position: [note, transition, etapes, position apres]."""
+    def ferme(s,m: Any,q: str) -> Any:
+        """`m` une fois le tour de q fini: ce qu'il n'a pas joue reste en main, sa pose de terrain et son mana sont perdus."""
+        o,i=s.e.where(m)
+        if o!=q or i>=STEPS.index("end"): return m
+        n=dict(m); n.pop(phase_place(q,STEPS[i]),None); n[phase_place(q,"end")]=1.0
+        return n
+    def acquis(s,root: Any,m: Any,q: str) -> float:
+        """La note de q s'il ne joue plus rien ce tour-ci. `note` compte ce qu'il peut encore jouer: les deux ne se
+        comparent pas, et ne rien faire y vaudrait autant que poser son terrain."""
+        return s.note(root,s.ferme(m,q),q)
+    def liste(s,seat: Any,m: Any,q: str,root: Any) -> Any:
+        """Les coups de q a cette position: [note acquise, transition, etapes, position apres, note si le tour continue]."""
         k=marking_key(m); L=s.coups.get(k)
         if L is None:
             L=[]
@@ -399,7 +409,7 @@ class TurnTree(_Base):
                 t=s.net.transitions[mv[-1].transition]
                 if t.kind not in PLAYS or t.id in s.net.aimless: continue
                 if s.net.waiting(c): c=s.net.resolve_held(c)
-                c=s.sien(q,m,c); L.append([s.note(root,c,q)+(.02 if t.kind=="land" else 0),t.id,mv,c])
+                c=s.sien(q,m,c); L.append([s.acquis(root,c,q),t.id,mv,c,s.note(root,c,q)])
             s.coups[k]=L; s.c["positions"]+=1; s.c["coups"]+=len(L)
         return L
     def deux_temps(s,seat,m,q,root,L,v0):
@@ -407,7 +417,7 @@ class TurnTree(_Base):
         k=("2",marking_key(m)); r=s.coups.get(k)
         if r is None:
             P=[]
-            for x in sorted(L,key=lambda x:(-x[0],x[1]))[:s.paires]:
+            for x in sorted(L,key=lambda x:(-x[4],x[1]))[:s.paires]:
                 if x[3].get(f"drawReq:{q}",0)>=1: continue           # la suite depend des cartes pigees
                 y=max((y[0] for y in s.liste(seat,x[3],q,root)),default=None)
                 if y is not None and y>v0+.01: P.append((y,x))
@@ -423,13 +433,13 @@ class TurnTree(_Base):
             m=s.pioche(m,ordre)
             if e.result(m,"me") is not None: return m
             if STEPS[i] in("main1","main2") and joues<5:
-                L=s.liste(seat,m,q,root); v0=s.note(root,m,q); B=sorted((x for x in L if x[0]>v0+.001),key=lambda x:(-x[0],x[1])); b=None
+                L=s.liste(seat,m,q,root); v0=s.acquis(root,m,q); B=sorted((x for x in L if x[0]>v0+(0 if s.net.transitions[x[1]].kind=="land" else .001)),key=lambda x:(-x[0],x[1])); b=None
                 for x in B[:4]:                                     # le risque d'etre contre, vu sans la main de l'autre
                     t=s.net.transitions[x[1]]; v=x[0]
                     if s.actif and t.kind=="cast":
                         n,obj=s.paye(m,x[2]); p=s.risque(q,n,t) if n is not None else 0
-                        if p: v=(1-p)*v+p*s.note(root,s.contre(n,obj),q)
-                    if v>v0+.001 and (b is None or v>b[0]): b=(v,x)
+                        if p: v=(1-p)*v+p*s.acquis(root,s.contre(n,obj),q)
+                    if v>v0+(0 if t.kind=="land" else .001) and (b is None or v>b[0]): b=(v,x)
                 if b is None and s.paires: b=s.deux_temps(seat,m,q,root,L,v0)
                 if b:
                     joues+=1; x=b[1]; t=s.net.transitions[x[1]]; s.trace is not None and s.trace.append((q,x[1],round(b[0],3)))
