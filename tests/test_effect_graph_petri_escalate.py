@@ -97,3 +97,18 @@ def test_the_trample_mode_moves_my_creatures_to_trample_kinds() -> None:
     marking.update({p: 1 for p, _ in trample[0].reads})
     after = net.fire(marking, trample[0])
     assert after.get("bf:me:Bear", 0) == 0 and after["bf:me:Bear+trample"] == 2
+
+
+def test_every_set_of_five_modes_is_a_cast() -> None:
+    modes = ["one", "two", "three", "four", "five"]
+    me = {"kind": "controllerOf", "object": SELF}
+    charm = {"name": "Charm", "typeLine": "Instant", "types": ["Instant"], "manaCost": "{G}", "rules": [
+        {"kind": "keywordAbility", "ability": {"kind": "escalate", "cost": {"kind": "payMana", "manaCost": "{1}"}}},
+        {"kind": "spellAbility", "source": SELF, "declaration": {"kind": "castingDeclaration", "decisions": [
+            {"kind": "chooseModes", "id": "modes", "minimum": 1, "maximum": {"kind": "integer", "value": 5},
+             "options": modes}]},
+         "effects": [_when(mode, {"kind": "gainLife", "player": me, "amount": {"kind": "integer", "value": n + 1}})
+                     for n, mode in enumerate(modes)]}]}
+    casts = _casts(build_petri_net([charm] * 10 + [LAND] * 10, [BEAR] * 20))
+    chosen = {tuple(t.provenance.get("modes") or ()) for t in casts.values()}
+    assert len([c for c in chosen if len(c) > 1]) == 26  # 10 pairs, 10 threes, 5 fours, all five
