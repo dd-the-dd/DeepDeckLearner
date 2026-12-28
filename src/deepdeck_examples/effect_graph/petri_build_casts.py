@@ -55,8 +55,6 @@ SACRIFICING = "~sacrificing:"
 
 MAX_CHOSEN = 10
 """The largest number a variant chooses when only its controller's counters bound it."""
-MAX_MODE_SETS = 16
-"""The most casts of several modes at once read for a spell of "choose one or more" (`modal_casts`)."""
 
 
 ON_STACK = frozenset({"spells", "stackItems"})
@@ -571,16 +569,16 @@ class CastsBuilder(AttachmentsBuilder):
         """"Choose one or more" (CR 700.2): one cast per mode, with that mode's effects only, and
         one per set of several modes, up to the most the spell lets its caster choose, with the
         effects of each mode chosen. Escalate makes each mode beyond the first cost its cost once
-        more (CR 702.120a), read from the IR. Branching stays bounded: a set joins only modes that
-        change something the net reads (an effect the walker gives, a keyword granted), at most
-        `MAX_MODE_SETS` sets. An escalate cost the net cannot pay leaves the one-mode casts only."""
+        more (CR 702.120a), read from the IR. A set joins only modes that change something the net
+        reads (an effect the walker gives, a keyword granted). An escalate
+        cost the net cannot pay leaves the one-mode casts only."""
         decision, options, least, most = choice
         sets: list[tuple[str, ...]] = [(mode,) for mode in options] if least <= 1 else []
         escalate = self._escalate_cost(side, definition)
         if escalate is not None:
             useful = [mode for mode in options if self._mode_reads(side, name, definition, decision, mode)]
             sets += [chosen for k in range(max(2, least), min(most, len(useful)) + 1)
-                     for chosen in combinations(useful, k) if in_order(chosen)][:MAX_MODE_SETS]
+                     for chosen in combinations(useful, k) if in_order(chosen)]
         for chosen in sets:
             more = float(len(chosen) - 1)
             mana, paid, discarded = escalate if escalate is not None and more else ("", [], [])
