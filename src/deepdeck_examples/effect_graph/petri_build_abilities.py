@@ -1027,6 +1027,11 @@ class AbilitiesBuilder(CastsBuilder):
                 for aimed in self.player_variants(transition, side, name):
                     for countered in self.counter_variants(aimed, side, rule):
                         self.net.add(self._event_amount(countered, place, amount))
+        if (pooled := self.event_amounts.get(place)) is not None:
+            for t in self.net.transitions.values():  # declined, or nothing to do: the event's value goes with its trigger
+                spent = {p for p, _ in t.inputs}
+                if t.kind == "trigger" and place in spent and pooled not in spent:
+                    t.inputs.append((pooled, tokens(pooled)))
 
     def _paid_instead(self, t: Transition, side: str, name: str, cost: Mapping[str, Any]) -> None:
         """"Sacrifice this unless you pay ...": beside the trigger that sacrifices, the one whose controller pays."""
@@ -1466,11 +1471,16 @@ class AbilitiesBuilder(CastsBuilder):
                 if event == "declaredAttacker" and t.kind == "attack" or \
                         event == "combatDamageToPlayer" and t.kind == "hit" and t.id.startswith(f"hit:{side}:"):
                     t.outputs.append((place, const(1)))
+                    if place in self.event_amounts and event != "declaredAttacker":
+                        t.outputs += [(self.event_amounts[place], w) for p, w in list(t.outputs)
+                                      if p.startswith("lifeLost:") and p != f"lifeLost:{side}"]
                 elif event == "combatDamageToPlayer" and t.kind == "strike":
                     # a blocked trampler's excess, or what it tramples over several blockers
                     excess = [w for p, w in t.outputs if p.startswith("lifeLost:") and p != f"lifeLost:{side}"]
                     if excess:
                         t.outputs.append((place, Least(const(1), excess[0])))
+                        if place in self.event_amounts:
+                            t.outputs.append((self.event_amounts[place], excess[0]))
         self.block_signals()
 
     def block_signals(self) -> None:

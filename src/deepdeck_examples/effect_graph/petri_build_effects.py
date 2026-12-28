@@ -971,7 +971,7 @@ class EffectsBuilder(StaticsBuilder):
         key = f"{side}:{name}:{index}"
         self.digs[key] = dig
         out: list[tuple[str, Expr]] = [
-            (self.net.place(f"digLeft:{key}", "rule", side), Least(const(dig.look), tokens(f"lib:{side}")))]
+            (self.net.place(f"digLeft:{key}", "rule", side), Least(self.quantity(dig.look, side), tokens(f"lib:{side}")))]
         for j, take in enumerate(dig.takes):
             place = self.net.place(f"digReq:{key}:{j}", "rule", side)
             out.append((place, const(take.most)))

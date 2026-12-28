@@ -371,12 +371,14 @@ class Take(NamedTuple):
 
 
 class Dig(NamedTuple):
-    """"Look at the top N cards, put M of them into your hand and the rest on the bottom" (or in the graveyard)."""
+    """"Look at the top N cards, put M of them into your hand and the rest on the bottom" (or in the graveyard); or
+    "mill N cards, you may put one from among them into your hand" (`milled`). `look`: the quantity N."""
 
-    look: int
+    look: Any
     takes: tuple[Take, ...]
     rest: str
     nodes: frozenset[int]
+    milled: bool = False
 
 
 def _dig(rule: Any) -> Dig | None:
@@ -387,7 +389,9 @@ def _dig(rule: Any) -> Dig | None:
     look = next(((str(e.get("bind")), e) for e in nodes if e.get("kind") == "lookAtTopCards"), None) or \
         next(((str(e.get("id")), e["value"]) for e in nodes if e.get("kind") == "bind" and isinstance(e.get("value"), Mapping)
               and e["value"].get("kind") == "libraryTopCards"), None)
-    if look is None or "dread" in look[0] or (look[1].get("count") or {}).get("kind") != "integer" or \
+    if look is None:
+        return _mill_dig(nodes)
+    if "dread" in look[0] or (look[1].get("count") or {}).get("kind") != "integer" or \
             not _controller_of_self((look[1].get("zone") or {}).get("player")):
         return None
     among = f"'binding': '{look[0]}'"
@@ -417,7 +421,24 @@ def _dig(rule: Any) -> Dig | None:
     where = "bottom" if away.get("kind") == "library" and away.get("position") == "bottom" else str(away.get("kind"))
     if where not in {"bottom", "graveyard"}:
         return None
-    return Dig(int(look[1]["count"]["value"]), tuple(takes), where, frozenset({*used, id(rest)}))
+    return Dig(look[1]["count"], tuple(takes), where, frozenset({*used, id(rest)}))
+
+
+def _mill_dig(nodes: Sequence[Mapping[str, Any]]) -> Dig | None:
+    """A mill with one pick among the cards milled (Barrowgoyf's), as a dig whose rest goes to the graveyard."""
+    mill = next((e for e in nodes if e.get("kind") == "mill" and e.get("bind") and _controller_of_self(e.get("player"))), None)
+    picks = [] if mill is None else [e for e in nodes if e.get("kind") == "chooseCards" and
+                                     (e.get("from") or {}).get("binding") == mill["bind"]]
+    if mill is None or len(picks) != 1:
+        return None
+    choice, (count, more) = picks[0], _dig_count(picks[0].get("count") or picks[0].get("maximum"))
+    move = next((e for e in nodes if e.get("kind") == "moveCards" and (e.get("cards") or {}).get("decisionId") == choice.get("id")), None)
+    to = str(((move or {}).get("to") or {}).get("kind"))
+    if move is None or count is None or to not in {"hand", "battlefield"}:
+        return None
+    optional = _number((choice.get("minimum") or {}).get("value")) < 1
+    return Dig(mill.get("count"), (Take(count, more, optional, choice.get("where"), to, str(choice.get("id"))),), "graveyard",
+               frozenset({id(mill), id(choice), id(move)}), milled=True)
 
 
 def _dig_count(given: Any) -> tuple[int | None, tuple[int, Any] | None]:
@@ -787,8 +808,8 @@ def _node_at(root: Any, path: str) -> Any:
     return node
 
 
-EVENT_AMOUNTS = {"lifeGained": "lifeGainedAmount"}
-"""The value a player event gives its triggers ("that much"), by the decision id they read it from."""
+EVENT_AMOUNTS = {"lifeGained": "lifeGainedAmount", "combatDamageToPlayer": "damageAmount"}
+"""The value an event gives its triggers ("that much"), by the decision id they read it from."""
 
 OWN_REMOVALS = frozenset({"destroyPermanent", "exilePermanent", "returnToOwnersHand", "modifyPowerToughness"})
 

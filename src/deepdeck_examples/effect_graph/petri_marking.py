@@ -283,12 +283,7 @@ def marking_from_decision(net: PetriNet, decision: Mapping[str, Any], *,
                     # an adventurer exiled on an adventure (castable from there), not one exiled otherwise
                     marking[f"adventure:{side}:{name}"] += 1
                     marking[f"adventure:{side}"] += 1
-        for t in net.transitions.values() if f"gyTypes:{side}" in net.places else ():
-            # the card types in the graveyard (`graveyard_types`), before a static on the
-            # battlefield reads their count
-            if t.id.startswith(f"gyType:{side}:") and t.id.endswith(":gains") and all(g.holds(marking) for g in t.guards):
-                for place, weight in t.outputs:
-                    marking[place] += weight.value(marking)
+        _count_types(net, marking, side)  # before a static on the battlefield reads their count
         boosts: dict[str, list[float]] = defaultdict(list)
         toughs: dict[str, list[float]] = defaultdict(list)
         gated: list[Any] = []  # what the statics with a condition add while it holds
@@ -531,6 +526,7 @@ def marking_from_decision(net: PetriNet, decision: Mapping[str, Any], *,
         if place.startswith(f"once:{active}:"):
             marking[place] = 0 if place.split(":", 2)[2] in used else 1
     _held_links(net, marking, sides)
+    _count_types(net, marking, "any")
     for counted_place, counted_expr in net.counted.items():
         # the count bonuses are in the bonuses the Engine shows; a kind with none out keeps its own
         marking[counted_place] = counted_expr.value(marking)
@@ -554,6 +550,17 @@ def marking_from_decision(net: PetriNet, decision: Mapping[str, Any], *,
             marking[f"landNames:{q}"] = float(sum(
                 any(marking.get(f"{zone}:{q}:{name}", 0) >= 1 for zone in ("bf", "tapped")) for name in lands))
     return {k: v for k, v in marking.items() if v}
+
+
+def _count_types(net: PetriNet, marking: dict[str, float], whose: str) -> None:
+    """The card types in a player's graveyard, or in every graveyard (`any`), as `graveyard_types` counts them."""
+    if f"gyTypes:{whose}" not in net.places:
+        return
+    for start in (f"gyType:{whose}:", f"gyTypesFrom:{whose}:"):
+        for t in net.transitions.values():
+            if t.id.startswith(start) and t.id.endswith(":gains") and all(g.holds(marking) for g in t.guards):
+                for place, weight in t.outputs:
+                    marking[place] += weight.value(marking)
 
 
 def _mark_granted_abilities(net: PetriNet, marking: dict[str, float], observation: Mapping[str, Any],

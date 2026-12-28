@@ -223,7 +223,7 @@ def _hand_at_most(condition: Any) -> float | None:
     return _number(right.get("value"))
 
 
-COUNTED = frozenset({"integer", "countCards", "countPermanents", "countEventsThisTurn", "spellsCastThisTurn", "devotion", "boundValue",
+COUNTED = frozenset({"integer", "countDistinctCardTypes", "countCards", "countPermanents", "countEventsThisTurn", "spellsCastThisTurn", "devotion", "boundValue",
                      "countOpponentCounters", "countPlayerCounters", "add", "subtract", "multiply"})
 """The quantities a condition may compare: what the net counts, and numbers."""
 
@@ -478,15 +478,17 @@ class StaticsBuilder(BuilderCore):
         cards in your graveyard", `_static_gate`): per card type, `gyHas:player:type` is 1 while a
         card of that type is in the graveyard by name (`gy:player:card`), and `gyTypes:player`
         counts those types; urgent moves keep both as the graveyard changes. Cards the net does not
-        name there (an unlisted card) add no type: the count may be short, never long."""
+        name there (an unlisted card) add no type: the count may be short, never long. `any` for the
+        player: the cards in every graveyard together (`gyTypes:any`)."""
         for q in sorted(self.graveyard_type_counts):
             by_type: dict[str, list[str]] = defaultdict(list)
-            for name, definition in sorted(self.definitions.get(q, {}).items()):
-                kind = self.net.kinds.get((q, name)) or {}
-                if kind.get("token") or definition.get("isToken") or name in self.pieces[q]:
-                    continue  # a token never stays in a graveyard (CR 111.7)
-                for card_type in _card_types(definition):
-                    by_type[card_type].append(self.net.place(f"gy:{q}:{name}", "card", q))
+            for owner in self.net.players if q == "any" else (q,):
+                for name, definition in sorted(self.definitions.get(owner, {}).items()):
+                    kind = self.net.kinds.get((owner, name)) or {}
+                    if kind.get("token") or definition.get("isToken") or name in self.pieces[owner]:
+                        continue  # a token never stays in a graveyard (CR 111.7)
+                    for card_type in _card_types(definition):
+                        by_type[card_type].append(self.net.place(f"gy:{owner}:{name}", "card", owner))
             count = self.net.place(f"gyTypes:{q}", "rule", q, conserved=False)
             for card_type, places in sorted(by_type.items()):
                 has = self.net.place(f"gyHas:{q}:{card_type}", "rule", q, conserved=False)
@@ -499,6 +501,39 @@ class StaticsBuilder(BuilderCore):
                     f"gyType:{q}:{card_type}:loses", "static", q, None, f"no {card_type} card is in the graveyard",
                     urgent=True, inputs=[(has, const(1)), (count, const(1))],
                     guards=[Guard(first, "<=", Lin(0.0, rest, floor=-BIG_GUARD))], provenance={"cardType": card_type}))
+        for q, least in sorted(self.type_thresholds):
+            enough = f"gyTypesFrom:{q}:{least}"
+            for change, there, op, bound in (("gains", "<=", ">=", least), ("loses", ">=", "<=", least - 1)):
+                self.net.add(Transition(
+                    f"{enough}:{change}", "static", None, None, f"{least} card types in a graveyard: {change}", urgent=True,
+                    guards=[Guard(enough, there, const(float(change == "loses"))), Guard(f"gyTypes:{q}", op, const(bound))],
+                    inputs=[(enough, const(1))] if change == "loses" else [],
+                    outputs=[(enough, const(1))] if change == "gains" else []))
+
+    def types_from(self, side: str, condition: Any) -> str | None:
+        """The place that is 1 while there are N or more card types in a graveyard, for a condition that asks it."""
+        if not isinstance(condition, Mapping) or condition.get("kind") != "compare" or condition.get("operator") != ">=" or \
+                (condition.get("right") or {}).get("kind") != "integer":
+            return None
+        count = self.graveyard_types_of(condition.get("left"), side)
+        if count is None:
+            return None
+        q, least = count.split(":")[1], int(_number(condition["right"].get("value")))
+        self.type_thresholds.add((q, least))
+        return self.net.place(f"gyTypesFrom:{q}:{least}", "rule", None if q == "any" else q, conserved=False)
+
+    def _own_body(self, side: str, name: str, modifier: Mapping[str, Any]) -> bool:
+        """A power and a toughness the card counts from the game (CR 604.3: "equal to the number of card types among
+        cards in all graveyards", and that number plus 1): its printed body is the constant part, the rest its bonus."""
+        info = self.net.kinds.get((side, name))
+        rest: dict[str, Any] = {}
+        for key in ("power", "toughness"):
+            quantity = modifier.get(key)
+            form = self._linear(quantity, side)
+            if info is None or form is None or form[0] != info[key]:
+                return False
+            rest[key] = {"kind": "subtract", "left": quantity, "right": {"kind": "integer", "value": form[0]}}
+        return self._linear_bonus(side, name, rest)
 
     def classify_statics(self) -> None:
         """Sort every static modifier; permissions and prohibitions become places the source's
@@ -768,6 +803,9 @@ class StaticsBuilder(BuilderCore):
                     # a power counted from the board (a characteristic-defining ability, CR 604.3):
                     # its printed "*" is 0, and the count is its bonus
                     self.net.families["count:setPower"] += 1
+                elif kind == "setBasePowerToughness" and (modifier.get("objects") or {}).get("kind") == "self" and \
+                        not rule.get("condition") and self._own_body(side, name, modifier):
+                    self.net.families["count:setBasePowerToughness"] += 1
                 elif kind == "replaceLifeGain" and self._life_gain_plus(side, name, modifier):
                     self.net.families["replace:lifeGain"] += 1
                 else:
@@ -1133,6 +1171,8 @@ class StaticsBuilder(BuilderCore):
         player = quantity.get("player") or zone.get("player") or {}
         own = player.get("kind") in {"you", "abilityController"} or \
             player.get("kind") == "controllerOf" and (player.get("object") or {}).get("kind") == "self"
+        if (types := self.graveyard_types_of(quantity, side)) is not None:
+            return 0.0, {types: 1.0}
         if kind == "lifeTotal" and (own or player.get("kind") in {"opponent", "opponentsOf"}):
             return 0.0, {f"life:{side if own else other(side)}": 1.0}
         short = {"hand": "hand", "graveyard": "gy", "library": "lib"}.get(str(zone.get("kind")))

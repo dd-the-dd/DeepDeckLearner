@@ -908,7 +908,7 @@ class ZonesBuilder(TargetsBuilder):
             for j, take in enumerate(dig.takes):
                 request, base = asked[j], f"dig:{key}:{j}"
                 before = [Guard(p, "<=", const(0), ORDER) for p in asked[:j]]
-                prov = {"card": name, "digs": key, "take": j, "looks": dig.look, "rest": dig.rest, "request": request}
+                prov = {"card": name, "digs": key, "take": j, "rest": dig.rest, "request": request, **({"milled": True} if dig.milled else {})}
                 self.net.add(Transition(
                     f"{base}:empty", "clear", side, name, f"{side} has no card left to take", urgent=True,
                     inputs=[(request, tokens(request))], provenance=dict(prov),

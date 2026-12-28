@@ -523,6 +523,10 @@ class TurnTreeAgent(NetValueAgent):
             # the cards shown are no longer the top ones: taken, or put away
             m = {p: v for p, v in m.items() if p != "known:me" and not p.startswith("top:me:")}
             m.update({f"digReq:{dug}:{j}": float(count), f"digLeft:{dug}": float(count)})
+            for i in options[key] if moves[named[options[key][0]]].provenance.get("milled") else ():
+                # milled already: the net takes them from the library as it mills
+                for place, step in ((f"lib:me:{named[i]}", 1.0), ("lib:me", 1.0), (f"gy:me:{named[i]}", -1.0), ("gy:me", -1.0)):
+                    m[place] = max(0.0, m.get(place, 0.0) + step)
             for i in options[key]:
                 m = dict(tree.net.fire(m, moves[named[i]]))
             mine = list(order["me"])

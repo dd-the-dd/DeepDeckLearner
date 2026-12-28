@@ -674,6 +674,8 @@ class BuilderCore:
         """Owed place -> (owner, card, step, the source a reward goes to or None, its +1/+1
         counters): a card exiled that returns at the beginning of the next such step."""
         self.graveyard_type_counts: set[str] = set()
+        self.type_thresholds: set[tuple[str, int]] = set()
+        """Whose graveyard, and how many card types there, a damage amount depends on (`types_from`)."""
         """The players whose graveyard's card types a static counts (`graveyard_types`)."""
         self._entering: tuple[str, str] | None = None
         """(side, card) whose enter trigger's arcs are being built (`trigger`)."""
@@ -726,6 +728,21 @@ class BuilderCore:
         if copies := self.wished[side].get(name):
             self.net.wished[self.net.place(f"side:{side}:{name}", "card", side, "outside the game")] = float(copies)
 
+    def graveyard_types_of(self, quantity: Any, side: str) -> str | None:
+        """The place that counts the card types a quantity names, in one player's graveyard or in all; None for another quantity."""
+        from .graph import other
+
+        zone = quantity.get("zone") or {} if isinstance(quantity, Mapping) else {}
+        if not zone or quantity.get("kind") != "countDistinctCardTypes" or quantity.get("where"):
+            return None
+        player = (zone.get("player") or quantity.get("player") or {}).get("kind")
+        q = "any" if zone.get("kind") == "anyGraveyard" else None if zone.get("kind") != "graveyard" else \
+            side if player in {"controllerOf", "you"} else other(side) if player in {"opponentsOf", "opponent"} else None
+        if q is None:
+            return None
+        self.graveyard_type_counts.add(q)
+        return self.net.place(f"gyTypes:{q}", "rule", None if q == "any" else q, conserved=False)
+
     def quantity(self, quantity: Any, side: str) -> Expr:
         """An IR quantity as an arc weight: counts of what the net tracks read its places;
         otherwise the v1 expected value against the side's library; otherwise 1."""
@@ -747,6 +764,8 @@ class BuilderCore:
                     return const(float(value))
                 self.net.unclassified["quantity:integerNotANumber"] += 1  # read as 1, like any unknown
                 return const(1)
+            if (types := self.graveyard_types_of(quantity, side)) is not None:
+                return tokens(types)
             if kind in {"countPermanents", "countObjects", "countCards"}:
                 objects = quantity.get("objects") or quantity
                 zone = (objects.get("zone") or quantity.get("zone") or {}).get("kind") \
