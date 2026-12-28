@@ -279,6 +279,7 @@ def _runner(
         policy_path, shared_playbooks=shared_playbooks, cast_equity=cast_equity,
         net_planner=net_planner,
     )
+    submits = getattr(agent, "submits", False) is True
     if on_agent is not None:  # The pilot itself, to load the playbooks later games need.
         on_agent(agent)
     if recorder is not None:
@@ -286,6 +287,8 @@ def _runner(
             agent, recorder, decision_interval_ms=decision_interval_ms, table_hold_ms=table_hold_ms
         )
     config = programmatic_config(policy)
+    if submits:
+        config = replace(config, priority_submissions=True)
     if namespace:
         config = replace(config, agent_id=f"{config.agent_id}.local.{namespace}")
     if extra_formats:

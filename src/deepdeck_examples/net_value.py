@@ -766,7 +766,7 @@ class NetValueAgent(Agent):
             return await self._fall_back(decision, "stack")  # the net has no stack
         others = [a for a in decision.actions if a.kind != "passPriority"
                   and not (a.raw.get("decisions") or {}).get("manaAbility")]
-        if passing is not None and not others:
+        if passing is not None and not others and not decision.deferred:
             self.value_counters["forced"] += 1
             self._explanation = {"kind": decision.kind, "choice": passing.label,
                                  "reason": f"{passing.label}: nothing else to play.",
@@ -785,7 +785,7 @@ class NetValueAgent(Agent):
                     return self._premoved(decision, plan, decision.choose(passing))
                 self._lost("policy")
             else:
-                actions = planner._action_for(decision, seat.net, point.steps)
+                actions = await self._offered(decision, seat.net, point.steps)
                 if actions:
                     base: Mapping[str, object] = {}
                     played = decision.choose(actions[0])
@@ -796,6 +796,10 @@ class NetValueAgent(Agent):
                 self._lost("unmapped")
                 plan = None  # the Engine is not where the plan thinks
         return await self._decide(decision, seat, plan, point if plan is not None else None, response)
+
+    async def _offered(self, decision: Decision, net: PetriNet, steps: Sequence[Step]) -> list[Action] | None:
+        """The Engine's actions for a line's first move."""
+        return self.planner._action_for(decision, net, steps)
 
     async def _plan_passes(self, decision: Decision, others: Sequence[Action], plan: Plan) -> DecisionResponse | None:
         """The plan passes: Playbook v2's action when it has another one, not refused yet; None to pass."""
