@@ -258,6 +258,10 @@ whatever the clock says, and the playouts choose their own turns the same way.
 playouts (`_trust`): the chance left in them once what each deal is worth to every move is taken out,
 against what sets the moves apart. Three lucky deals do not undo a clear difference.
 
+**Nets on disk** (`net_store.py`). A net and its tables are kept in `.deepdeck/nets` (`DEEPDECK_NET_STORE`:
+another folder, or `0`), named by the cards with their rules and by the code that makes nets: a card whose
+rules changed or a new version makes a new one. The folder keeps 512 MB, the least lately used go first.
+
 **Several threats.** For v5 the doubt (blocked, removed, too late) is on each threat and not on their
 total (`Potential.share`), so a second threat counts beside a board that would win alone.
 

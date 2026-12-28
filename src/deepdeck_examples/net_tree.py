@@ -59,6 +59,7 @@ from .net_adversary import AdversarialPlannerAgent, _card_name
 from .net_ahead import Job
 from .net_mulligan import HAND, SMALLEST, OpeningHands, clearly_worse
 from .net_planner import _fold
+from .net_store import NetStore, store_here
 from .net_value import NetValueAgent, _NoNet, _Ready, _Seat
 
 V5 = "turn-tree-v5"
@@ -91,6 +92,8 @@ GUESSES = 2
 SURE = 0.25
 """A deck is guessed from this probability on (the decks that share its list counted with it)."""
 TRACE = "DEEPDECK_AGENT_TRACE"
+READ_BY_TABLES = ("DEEPDECK_BLOCK_ORDER", "DEEPDECK_PROOF_MEMORY_MB", "DEEPDECK_LOOP_ACCELERATION")
+"""The settings a net's tables are made with (`search_state`)."""
 OPEN_STEPS = {"upkeep", "draw", "precombatMain", "postcombatMain", "end", "endStep"}
 
 
@@ -228,6 +231,14 @@ class _TreePlanner(AdversarialPlannerAgent):
             built = None
             gc.collect()  # (a net and its builder hold each other: they would stay until the next full collection)
 
+    def _named(self, deck: Sequence[Mapping[str, Any]], mine: Sequence[Mapping[str, Any]],
+               seen: Sequence[Mapping[str, Any]], depth: int) -> str:
+        """What `_built` makes, for the store: all it reads."""
+        decks = tuple(d.id for d in self.assumed)
+        return NetStore.key([deck, mine, seen, self._wished], depth, self.light, LARGE,
+                            [self._place.get(id(c), 0) for c in seen], self._limits.get(decks, len(decks)),
+                            [os.environ.get(name) for name in READ_BY_TABLES])
+
     def _set_deck(self, cards: Sequence[Any]) -> None:
         main = [c for c in cards if not isinstance(c, Mapping)
                 or not c.get("isSideboard") and c.get("section", "main") != "sideboard"]
@@ -291,6 +302,8 @@ class TurnTreeAgent(NetValueAgent):
         """The last main phase weighed: its turn and step."""
         self._cost = 0.15
         """The seconds of a playout, from the last decision's."""
+        self.store = store_here()
+        """The nets kept on disk; None: none is."""
         self._ids: dict[str, set[str]] = {}
         """The ids of the cards each seat brought: which seat is mine, before the game says so."""
         self._at: tuple[Decision, _Seat, Mapping[str, float]] | None = None
@@ -568,9 +581,23 @@ class TurnTreeAgent(NetValueAgent):
         key, mine, seen = planner._listed(raw, player_id)
         if key in planner._nets or key in self._failed:
             return None
-        deck, lines, depth = planner._deck, self._lines, planner._known_depth
-        return self.ahead.ask((id(deck), key, True), lambda: self._fitted(
-            _Ready(planner._built(deck, mine, seen, depth), lines=lines)))
+        assert isinstance(planner, _TreePlanner)
+        deck, lines, depth, store = planner._deck, self._lines, planner._known_depth, self.store
+        named = planner._named(deck, mine, seen, depth) if store is not None else ""
+
+        def make() -> _Ready:
+            found = store.load(named) if store is not None else None
+            if found is not None:
+                self.value_counters["net.stored"] += 1
+                built, andor = found
+                return self._fitted(_Ready(built, andor=andor, lines=lines))
+            ready = _Ready(planner._built(deck, mine, seen, depth), lines=lines)
+            if store is not None:
+                ready.andor = planner._tables(ready.built[0])
+                store.save(named, (ready.built, ready.andor))  # (before the compiled net is attached: it stays out)
+            return self._fitted(ready)
+
+        return self.ahead.ask((id(deck), key, True), make)
 
     async def on_game_start(self, game: Any, known_deck: list[dict[str, object]]) -> None:
         self._trees.clear()

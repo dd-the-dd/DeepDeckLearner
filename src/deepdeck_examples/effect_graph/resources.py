@@ -82,6 +82,8 @@ class Resources:
         self.net = net
         self.sources: dict[str, dict[str, list[Source]]] = {q: defaultdict(list) for q in net.players}
         self.costs: dict[str, dict[str, list[Way]]] = {q: defaultdict(list) for q in net.players}
+        self._ways: dict[tuple[object, ...], Way] = {}
+        """Each way to cast a card, by all that tells it from the others but the cards it takes."""
         self.lands: dict[str, set[str]] = {q: set() for q in net.players}
         untapped = {a for t in net.transitions.values() if t.kind == "pass" for a, b in t.transfers
                     if a.startswith("tapped:") and b.startswith("bf:")}
@@ -121,12 +123,12 @@ class Resources:
         way = Way(sum(w.constant() or 0.0 for p, w in t.inputs if p == f"mana:{q}"),
                   t.generic[1] if t.generic is not None else None, others, tuple(sorted({*asks, *lands})),
                   tuple(g for g in t.guards if g.family != "order" and not g.place.startswith("lifeLost:")), set(taken))
-        for known in self.costs[q][card]:
-            if (known.mana, known.generic, known.others, known.asks, known.guards) == \
-                    (way.mana, way.generic, way.others, way.asks, way.guards):
-                known.pitched |= way.pitched
-                return
-        self.costs[q][card].append(way)
+        known = self._ways.setdefault((q, card, way.mana, way.generic, way.others, way.asks,
+                                       tuple(tuple(vars(g).values()) for g in way.guards)), way)
+        if known is way:
+            self.costs[q][card].append(way)
+        else:
+            known.pitched |= way.pitched
 
     def _source(self, q: str, t: Transition, untapped: set[str]) -> None:
         made = sum(w.constant() or 0.0 for p, w in t.outputs if p == f"mana:{q}") \

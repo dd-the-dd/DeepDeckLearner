@@ -603,7 +603,8 @@ class NetValueAgent(Agent):
             net = ready.pruned.net
         if self.fast:
             netkernel.attach(net, wanted=True)
-        ready.andor = self.planner._tables(net)
+        if ready.andor is None or ready.andor.net is not net:
+            ready.andor = self.planner._tables(net)
         ready.search = self._scenarios_on(net, ready.andor, ready.lines)
         ready.search.e.warm()
         return ready
