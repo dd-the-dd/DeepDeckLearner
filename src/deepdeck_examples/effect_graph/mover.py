@@ -10,6 +10,9 @@ from __future__ import annotations
 
 from collections import Counter, defaultdict
 from collections.abc import Callable, Mapping, Sequence
+from functools import cached_property
+from heapq import heappop, heappush
+from itertools import count
 from typing import Any
 
 from .landmarks import expr_places
@@ -125,6 +128,15 @@ class Mover:
             else:
                 self._free.append((order, t))
         self._first_forced = len(self.choices)
+        self._ways: dict[tuple[Any, ...], tuple[list[Step] | None, bool]] = {}
+        """`best_payment` by cost, by what is asked for of each colour and by all that the mana
+        abilities and the cost read of the marking: two positions alike there are paid alike."""
+        self._sources_now: tuple[float, ...] | None = None
+        """What the mana abilities read of the marking `moves` is listing."""
+        self._asked: dict[str | None, dict[str, float]] = {}
+        """`_demand` of that marking, by the card cast."""
+        self._costs: dict[str, tuple[Any, ...]] = {}
+        """`_cost` by move."""
         self.tick: Callable[[], None] | None = None
         """Called for each move looked at and each payment tried: it may raise to stop (nothing is left
         half made). A position with many targets and mana sources takes long to go through."""
@@ -254,10 +266,186 @@ class Mover:
         walk(dict(marking), 0, [])
         return out
 
-    def scarce_first(self, marking: Mapping[str, float], payments: list[list[Step]], t: Transition) -> list[Step]:
-        """The payment searched first: the one that leaves the most of the scarcest colour, as
-        untapped sources making it less the pips the cards in my hand and those known in my
-        library need of it, the card `t` casts left out (the greedy one, first, on a tie)."""
+    def _cost(self, t: Transition) -> tuple[Any, ...]:
+        """What of `t` a mana ability can change: its arcs and guards on the places they write (its
+        mana, the permanents they tap). Two moves of one cost are paid in the same ways."""
+        known = self._costs.get(t.id)
+        if known is None:
+            written = self._written
+            known = self._costs[t.id] = (
+                tuple(sorted(repr((k, p, w)) for k, arcs in (("in", t.inputs), ("read", t.reads)) for p, w in arcs
+                             if p in written or not written.isdisjoint(expr_places(w)))),
+                tuple(sorted(repr((g.place, g.op, g.rhs)) for g in t.guards
+                             if g.place in written or not written.isdisjoint(expr_places(g.rhs)))),
+                repr(t.generic), bool(t.provenance.get("convoke")), t.max_fires is not None and t.id)
+            read = set() if t.generic is None else expr_places(t.generic[1])
+            for p, w in (*t.inputs, *t.reads, *((g.place, g.rhs) for g in t.guards)):
+                around = {p, *expr_places(w)}
+                if not written.isdisjoint(around):
+                    read |= around
+            self._read_by[known] = tuple(sorted(read))
+        return known
+
+    @cached_property
+    def _read_by(self) -> dict[tuple[Any, ...], tuple[str, ...]]:
+        """The places each `_cost` reads."""
+        return {}
+
+    @cached_property
+    def _mana_reads(self) -> tuple[str, ...]:
+        """The places the mana abilities of this player read or write."""
+        out = set(self._written) | set(self.mana_places)
+        for m in self.mana:
+            for p, w in (*m.inputs, *m.reads, *m.outputs, *((g.place, g.rhs) for g in m.guards)):
+                out |= {p, *expr_places(w)}
+            if m.generic is not None:
+                out |= expr_places(m.generic[1])
+            if m.max_fires is not None:
+                out.add(f"fired:{m.id}")
+        return tuple(sorted(out))
+
+    @cached_property
+    def _written(self) -> set[str]:
+        """The places some mana ability of this player writes."""
+        return {p for m in self.mana for p in (*(p for p, _ in (*m.inputs, *m.outputs)), *m.resets,
+                                               *(p for pair in m.transfers for p in pair))}
+
+    @cached_property
+    def _sources(self) -> list[tuple[tuple[str, ...], list[Transition], bool]]:
+        """The permanents that make mana: the places each is tapped from, its mana abilities, and
+        whether they write something named after it other than its being tapped (a counter it spends).
+        Those my other moves use least first: of two that make the same mana, that one is tapped."""
+        permanents: dict[tuple[str, ...], list[Transition]] = defaultdict(list)
+        for m in self.mana:
+            permanents[tuple(sorted(p for p, _ in m.inputs if not p.startswith("mana:"))) or (m.id,)].append(m)
+        uses = Counter(p for t in self.choices if t.kind != "mana" for p in self.needs[t.id])
+        out = []
+        for places, abilities in sorted(permanents.items(), key=lambda item: (sum(uses[p] for p in item[0]), item[0])):
+            named = any(str(m.card) in p.split(":")[1:] and p.split(":", 1)[0] not in BATTLEFIELD_ZONES
+                        for m in abilities for p, _ in (*m.inputs, *m.outputs))
+            out.append((places, sorted(abilities, key=lambda m: m.id), named or len(places) != 1))
+        return out
+
+    def _left(self, current: Mapping[str, float], convoke: bool, last: frozenset[str]) -> \
+            tuple[dict[tuple[Any, ...], tuple[int, list[Transition]]], dict[str, float]]:
+        """The sources that can still be tapped, by what they make now, each kind with how many and
+        the abilities of the one to tap (one of `last`, that the move itself needs, only when no other
+        is left), and how many sources make each colour, the mana an ability costs taken as there."""
+        rich = dict(current)
+        for place in self.mana_places:
+            rich[place] = PLENTY
+        kinds: dict[tuple[Any, ...], tuple[int, list[Transition]]] = {}
+        supply: dict[str, float] = defaultdict(float)
+        for needed in (False, True):
+            for places, abilities, named in self._sources:
+                if (not last.isdisjoint(places)) != needed or any(current.get(p, 0.0) <= 0 for p in places
+                                                                  if ":" in p and p not in self.makes):
+                    continue
+                ready = [m for m in abilities if (convoke or not m.provenance.get("convoke")) and self.net.enabled(rich, m)]
+                if not ready:
+                    continue
+                copies = int(current.get(places[0], 1.0))
+                for m in ready:
+                    for colour in self.makes[m.id]:
+                        supply[colour] += copies
+                own = set(places)
+                kind = (places if named or needed else (), tuple(
+                    (m.kind, m.batch, m.max_fires and m.id,
+                     tuple(sorted((p, w.value(current)) for p, w in m.inputs if p not in own)),
+                     tuple(sorted((p, w.value(current)) for p, w in m.outputs
+                                  if p.split(":", 1)[0] not in BATTLEFIELD_ZONES or p.split(":")[1:] != places[0].split(":")[1:])),
+                     tuple(sorted(m.resets)), tuple(sorted(m.transfers))) for m in ready))
+                known = kinds.get(kind)
+                kinds[kind] = (copies + (known[0] if known else 0), known[1] if known else ready)
+        return kinds, supply
+
+    def best_payment(self, marking: Mapping[str, float], t: Transition) -> tuple[list[Step] | None, bool]:
+        """The payment searched first, and whether `t` may be paid otherwise: (None, False) when no
+        mana pays for it. Of every payment, the one that leaves the most of the scarcest colour
+        (`_slack`), the greedy one on a tie. Payments that leave the same mana and the same kinds of
+        source are one (`_left`), and the moves of one cost are paid once per marking (`_ways`)."""
+        if self.net.enabled(marking, t):
+            return [], False
+        if not self.mana or t.generic is None and not any(p.startswith("mana:") for p, _ in t.inputs):
+            return None, False
+        rich = dict(marking)
+        for place in self.mana_places:
+            rich[place] = PLENTY
+        if not self.net.enabled(rich, t):
+            return None, False
+        if self._sources_now is None:
+            self._sources_now = tuple(marking.get(p, 0.0) for p in self._mana_reads)
+            self._asked.clear()
+        card = t.card if t.kind == "cast" else None  # (its card counts in what is asked for)
+        demand = self._asked.get(card)
+        if demand is None:
+            demand = self._asked[card] = self._demand(marking, t)
+        cost = self._cost(t)
+        key = (cost, self._sources_now, tuple(marking.get(p, 0.0) for p in self._read_by[cost]),
+               tuple(sorted(demand.items())))
+        if key not in self._ways:
+            if len(self._ways) >= SETTLE_CACHE:
+                self._ways.clear()
+            self._ways[key] = self._best(marking, t, demand)
+        return self._ways[key]
+
+    def _best(self, marking: Mapping[str, float], t: Transition,
+              demand: Mapping[str, float]) -> tuple[list[Step] | None, bool]:
+        greedy = self.with_mana(marking, t)
+        if greedy is None:
+            return None, False
+        convoke = bool(t.provenance.get("convoke"))
+        last = frozenset(p for p, _ in (*t.inputs, *t.reads) if not p.startswith("mana:"))
+        spread = [p for p in self._written if p.split(":", 1)[0] not in BATTLEFIELD_ZONES]
+        kinds, supply = self._left(marking, convoke, last)
+        # another payment: some source the greedy one leaves, or another ability of one it taps (said
+        # too often rather than missed: a disproof must have tried every payment)
+        ready = [m for m in self.sources(t) if self.net.enabled(marking, m) or any(
+            p.startswith("mana:") for p, _ in m.inputs)]
+        others = len({self.mana_group[m.id] for m in ready}) > 1 and (
+            sum(copies for copies, _ in kinds.values()) > len(greedy)
+            or any(len(abilities) > 1 for _, abilities in kinds.values())
+            or not self._minimal(marking, t, [self.net.transitions[s.transition] for s in greedy]))
+        if not demand:
+            return greedy, others
+        value = self._slack(marking, greedy, demand)
+        # best first: a source tapped never leaves more of a colour, so what a part of a payment
+        # leaves bounds what the whole one does, and the first whole payment taken is the best
+        seen: set[Any] = set()
+        order = count()
+        heap: list[Any] = [(tuple(n - supply[c] for c, n in demand.items()), 0.0, 0, marking, (), kinds)]
+        while heap:
+            bound, _, _, current, taps, kinds = heappop(heap)
+            if kinds is None:
+                return list(taps), others
+            for _, abilities in kinds.values():
+                for m in abilities:
+                    if not self.net.enabled(current, m):
+                        continue
+                    if self.tick is not None:
+                        self.tick()
+                    after = self.net.fire(current, m)
+                    steps = (*taps, Step(m.id))
+                    if self.net.enabled(after, t):
+                        left = self._slack(marking, steps, demand)
+                        if left > value:
+                            heappush(heap, (tuple(-x for x in left), 0.0, next(order), after, steps, None))
+                        continue
+                    kinds_after, supply = self._left(after, convoke, last)
+                    key = (tuple(after.get(p, 0.0) for p in spread),
+                           frozenset((kind, n) for kind, (n, _) in kinds_after.items()))
+                    if key in seen:
+                        continue
+                    seen.add(key)
+                    left = tuple(sorted(supply[c] - n for c, n in demand.items()))
+                    if left > value:
+                        heappush(heap, (tuple(-x for x in left), -after.get(f"mana:{self.player}", 0.0),
+                                        next(order), after, steps, kinds_after))
+        return greedy, others
+
+    def _demand(self, marking: Mapping[str, float], t: Transition) -> dict[str, float]:
+        """The pips the cards in my hand and those known in my library need of each colour, the
+        card `t` casts left out."""
         p = self.player
         demand: dict[str, float] = defaultdict(float)
         for card, need in self.pips.items():
@@ -266,23 +454,23 @@ class Mover:
                 copies = max(0.0, copies - 1.0)
             for colour, n in need.items():
                 demand[colour] += copies * n
-        if not demand:
-            return payments[0]
+        return demand
 
-        def slack(steps: list[Step]) -> tuple[float, ...]:
-            current: Mapping[str, float] = marking
-            for step in steps:
-                current = self.net.fire(current, step.transition)
-            supply: dict[str, float] = defaultdict(float)
-            for m in self.mana:
-                if self.makes[m.id] and self.net.enabled(current, m):
-                    source = m.inputs[0][0] if m.inputs else None
-                    count = current.get(source, 1.0) if source else 1.0
-                    for colour in self.makes[m.id]:
-                        supply[colour] += count
-            return tuple(sorted(supply[c] - n for c, n in demand.items()))
-
-        return max(payments, key=slack)  # max keeps the first of equal ones
+    def _slack(self, marking: Mapping[str, float], steps: Sequence[Step],
+               demand: Mapping[str, float]) -> tuple[float, ...]:
+        """What a payment leaves of each colour asked for, the scarcest first: the untapped sources
+        making it less the pips that need it."""
+        current: Mapping[str, float] = marking
+        for step in steps:
+            current = self.net.fire(current, step.transition)
+        supply: dict[str, float] = defaultdict(float)
+        for m in self.mana:
+            if self.makes[m.id] and self.net.enabled(current, m):
+                source = m.inputs[0][0] if m.inputs else None
+                count = current.get(source, 1.0) if source else 1.0
+                for colour in self.makes[m.id]:
+                    supply[colour] += count
+        return tuple(sorted(supply[c] - n for c, n in demand.items()))
 
     def _payment_key(self, steps: Sequence[Step]) -> tuple[int, ...]:
         return tuple(sorted(self.mana_group[s.transition] for s in steps))
@@ -347,6 +535,7 @@ class Mover:
         greedy payment alone (`held_back` says whether there were others)."""
         out: list[tuple[tuple[Step, ...], dict[str, float]]] = []
         self.held_back = False
+        self._sources_now = None
         pool, held = self._pool(marking, choices, forced)
         ids = {t.id for t in choices or ()}
         assigns: list[Transition] = []
@@ -384,11 +573,12 @@ class Mover:
         """`moves` of one transition: one per distinct payment, and per number of repeats of a batch.
         `reached`: the positions the move's payments left so far (two that leave the same one are one)."""
         out: list[tuple[tuple[Step, ...], dict[str, float]]] = []
-        if self.all_payments:
+        if self.all_payments and greedy_only:
+            best, others = self.best_payment(marking, t)
+            payments = [] if best is None else [best]
+            self.held_back = self.held_back or others
+        elif self.all_payments:
             payments = self.payments(marking, t)
-            if greedy_only and len(payments) > 1:
-                payments = [self.scarce_first(marking, payments, t)]
-                self.held_back = True
         else:
             greedy = self.with_mana(marking, t)
             payments = [] if greedy is None else [greedy]
