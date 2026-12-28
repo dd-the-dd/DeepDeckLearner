@@ -30,6 +30,8 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import gc
+import heapq
+import itertools
 import json
 import math
 import os
@@ -46,9 +48,10 @@ from deepdeck_agent import Action, Agent, Decision, DecisionResponse, Game
 
 from .effect_graph.holdings import Holdings
 from .effect_graph.petri_ir import _wished
-from .effect_graph.petri_net import NetTooLarge
+from .effect_graph.petri_net import NetTooLarge, PetriNet
 from .effect_graph.premove import Plan, Point
 from .effect_graph.scenarios import PLAYS, Choice, Line
+from .effect_graph.search import Step, marking_key
 from .effect_graph.turn_tree import TurnTree
 from .effect_graph.win_share import EPS, OutOfTime
 from .net_adversary import AdversarialPlannerAgent
@@ -62,6 +65,8 @@ CANDIDATES = 8
 TURNS = 4
 LEAST = 3
 """The playouts per move aimed at; with fewer, only the deals every move was played on count."""
+TURN_SHARE = 1 / 3
+"""The part of the time left that searches my turn as a whole; the playouts have the rest."""
 LAND_DROP = 0.005
 """What a land played adds to a score when the moves are ranked: enough to break a tie, no more."""
 PRIOR = 2
@@ -90,6 +95,22 @@ OPEN_STEPS = {"upkeep", "draw", "precombatMain", "postcombatMain", "end", "endSt
 
 def _front(name: str) -> str:
     return name.split(" // ")[0]
+
+
+def _trust(got: Mapping[str, Sequence[float]], first: Mapping[str, float]) -> float:
+    """How many playouts the first scores count for: the chance in a playout over what sets the moves apart, both read
+    from the playouts. The deals are the same for every move, so what a deal is worth to all of them is not chance.
+    Three lucky deals do not undo a clear difference; a move the playouts put far ahead every time needs no more."""
+    n = min(map(len, got.values()))
+    if n < 2 or len(got) < 2:
+        return PRIOR
+    rows = {k: list(v[:n]) for k, v in got.items()}
+    middle = statistics.mean(x for v in rows.values() for x in v)
+    deal = [statistics.mean(v[i] for v in rows.values()) - middle for i in range(n)]
+    chance = sum((x - statistics.mean(v) - deal[i]) ** 2 for v in rows.values() for i, x in enumerate(v)) \
+        / ((len(rows) - 1) * (n - 1))
+    apart = statistics.mean((statistics.mean(v) - first[k]) ** 2 for k, v in rows.items()) - chance / n
+    return chance / max(apart, statistics.pvariance(first.values()), 1e-9)
 
 
 def _names_of(cards: Iterable[Any]) -> Counter[str]:
@@ -631,29 +652,53 @@ class TurnTreeAgent(NetValueAgent):
         return replace(choice, lines=lines, best=max(
             lines, key=lambda li: (li.value + (LAND_DROP if id(li) in drops else 0.0), Choice.rank(li))))
 
+    @staticmethod
+    def _waits(net: PetriNet, line: Line) -> bool:
+        """Whether the line plays nothing and does not attack."""
+        return not any(net.transitions[s.transition].kind in (*PLAYS, "attack") for s in line.steps)
+
     def _every_move(self, choice: Choice, tree: TurnTree, seat: _Seat, root: dict[str, float]) -> Choice:
-        """`choice` with a line for each first move the clock left unread, scored at once: what holding back is worth,
-        and what the position just after the move is worth more (or less) than the one before. A move is never left
-        out for want of time; the playouts refine its score."""
+        """`choice` with the best way found to go on from each of my first moves: the turn is searched as a whole (a
+        land, then the creature it pays for), the most promising position first, until its share of the clock is spent.
+        A position is worth what it is once my turn is over: a land kept in hand and mana not spent are lost. The first
+        moves are all scored whatever the clock says, and the playouts refine the scores."""
         net, e = seat.net, tree.e
-        held = [li.value for li in choice.lines if not self._acts(net, li)]
-        before = tree.note(root, root, "me")
-        idle = max(held, default=before)
-        added: list[Line] = []
-        for steps, after in e.s.all_my_moves.moves(root, greedy_only=True):
-            move = net.transitions[steps[-1].transition]
-            if move.kind not in PLAYS or move.id in net.aimless or \
-                    any(move.id == s.transition for li in choice.lines for s in li.steps[:len(steps)]):
-                continue
-            position = net.resolve_held(after) if net.waiting(after) else after
-            gain = tree.note(root, tree.sien("me", root, position), "me") - before
-            added.append(Line(tuple(steps), position, e.label(steps), value=idle + gain, plays=1))
+        held = [li for li in choice.lines if self._waits(net, li)]
+        until = time.perf_counter() + self._left() * TURN_SHARE
+        over = tree.acquis(root, root, "me")
+        idle = max((li.value for li in held), default=over)
+
+        def played(steps: Sequence[Step]) -> tuple[str, ...]:
+            return tuple(s.transition for s in steps if net.transitions[s.transition].kind in PLAYS)
+
+        # a line of plays read already keeps its value; a longer one is worth it, and what its other moves add
+        read = {played(li.steps): li for li in sorted(choice.lines, key=lambda li: (li.weighed, li.value))
+                if li.plays and not any(net.transitions[s.transition].kind == "attack" for s in li.steps)}
+        found: dict[str, Line] = {}  # by first move
+        seen = {marking_key(root)}
+        count = itertools.count()
+        ahead: list[tuple[float, int, Line, float]] = [(0.0, next(count), Line((), root, "", value=idle), over)]
+        while ahead and (not found or time.perf_counter() < until):
+            _, _, line, worth = heapq.heappop(ahead)
+            for gain, _, steps, after, hope in tree.liste(e.seat("me"), line.position, "me", root):
+                moves = (*line.steps, *steps)
+                known = read.get(names := played(moves))
+                longer = Line(moves, after, e.label(moves), value=known.value if known else line.value + gain - worth,
+                              plays=line.plays + 1, weighed=known.weighed if known else line.weighed)
+                best = found.get(names[0]) or read.get(names[:1])
+                if known is None and (best is None or longer.value > best.value + EPS):
+                    found[names[0]] = longer
+                key = marking_key(after)
+                if key not in seen and after.get("drawReq:me", 0.0) < 1:  # (else what follows depends on the draw)
+                    seen.add(key)
+                    heapq.heappush(ahead, (-hope, next(count), longer, gain))
+        added = list(found.values())
         if not added:
             return choice
-        self.value_counters["score.unread"] += len(added)
+        self.value_counters["turn.searched"] += len(seen)
         lines = [*choice.lines, *added]
         if not held:
-            lines.append(Line((), root, "no attack", value=before, settled=True))
+            lines.append(Line((), root, "no attack", value=over, settled=True))
         return replace(choice, lines=lines, best=max(lines, key=Choice.rank))
 
     def _explore(self, tree: TurnTree, prior: dict[str, float], play: Callable[[str, Any], tuple[float, int]],
@@ -702,7 +747,9 @@ class TurnTreeAgent(NetValueAgent):
         if rounds < LEAST:
             got = {k: v[:rounds] for k, v in got.items()}
         about = statistics.mean(x for v in got.values() for x in v)
-        means = {k: (sum(v) + PRIOR * (prior[k] - centre + about)) / (len(v) + PRIOR) for k, v in got.items()}
+        first = {k: prior[k] - centre + about for k in got}
+        trust = _trust(got, first)
+        means = {k: (sum(v) + trust * first[k]) / (len(v) + trust) for k, v in got.items()}
         self.value_counters["tree.weighed"] += 1
         self.tree["moves"] = [[names.get(k, k), round(means[k], 3), len(got[k])] for k in sorted(means, key=lambda k: -means[k])]
         return means
@@ -784,7 +831,7 @@ class TurnTreeAgent(NetValueAgent):
         best = choice.best if choice is not None else None
         ranked = lines if best is None else [best, *(li for li in lines if li is not best)]
         passing = decision.first("passPriority")
-        idle = max((li.value for li in lines if not self._acts(seat.net, li)), default=choice.standing if choice else 0.0)
+        idle = max((li.value for li in lines if self._waits(seat.net, li)), default=choice.standing if choice else 0.0)
         unread = self._unread(decision, seat, marking, lines, idle)
         actions: list[Action] = []
         played: Line | None = None

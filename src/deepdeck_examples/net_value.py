@@ -723,13 +723,13 @@ class NetValueAgent(Agent):
               refused: set[str] | None = None) -> None:
         """`line` is the plan from here on: its first move is the one being played."""
         self._plan = None
-        if not self.premove or line is None or line.base is None:
-            return
+        if not self.premove or line is None or line.base is None and not line.plays:
+            return  # (a line of plays not read further is followed to its last play)
         evaluator = self._search(seat.net, seat.andor).e
         evaluator.deadline = self._started + self._budget / 1000
         try:
             plan = make_plan(evaluator, line, choice.root, origin=origin if line.start is None else line.start,
-                             cap=self.moves, observed=seat.observed)
+                             cap=self.moves if line.base is not None else line.plays, observed=seat.observed)
         except OutOfTime:
             return  # (the next decision is weighed)
         finally:

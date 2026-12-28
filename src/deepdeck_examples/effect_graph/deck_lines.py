@@ -657,8 +657,14 @@ class Potential:
         return found
 
     def share(self, marking: Mapping[str, float], root: Mapping[str, float], player: str) -> float:
-        """The share of the win `player` has coming at `marking`, in [0, `weight`]."""
+        """The share of the win `player` has coming at `marking`. Each thing on its own may be blocked, removed or
+        come too late (`weight`), so with one threat ready a second one still counts. Without `development` (Playbook
+        v3.2) the doubt is on the whole, in [0, `weight`]: nothing counts any more beside a board that wins alone."""
         left = 1.0
+        if self.development:
+            for _, worth in self.worths(marking, root, player):
+                left *= 1.0 - self.weight * worth
+            return 1.0 - left
         for _, worth in self.worths(marking, root, player):
             left *= 1.0 - worth
         return self.weight * (1.0 - left)

@@ -247,9 +247,19 @@ is weighed again when something unexpected shows, and `replan.<reason>` counts w
 | `main` | my main phase is here and v5 has not weighed it yet: a plan made before it only stands in until then |
 | `noPlan`, `unmapped` | there was no plan; the Engine does not offer the planned move |
 
-When the clock runs out before every line is read, v5 (`net_tree.py`) scores the first moves left at
-once, by the position just after each of them (`_every_move`): a spell is never left out for want of
-time, and the playouts then refine its score.
+**v5 searches its turn as a whole** (`net_tree.py`, `_every_move`): a land, then the creature it pays
+for, then the next play, the most promising position first, for a third of the time left. Each position
+is worth what it is once the turn is over (`TurnTree.acquis`): a land kept in hand and mana not spent are
+lost. Without that, doing nothing had the credit of everything that could still be played, and a land was
+worth nothing. No rule says to play lands or creatures: the net does. The first moves are all scored
+whatever the clock says, and the playouts choose their own turns the same way.
+
+**Playouts and first scores.** How much the first scores weigh against the playouts is read from the
+playouts (`_trust`): the chance left in them once what each deal is worth to every move is taken out,
+against what sets the moves apart. Three lucky deals do not undo a clear difference.
+
+**Several threats.** For v5 the doubt (blocked, removed, too late) is on each threat and not on their
+total (`Potential.share`), so a second threat counts beside a board that would win alone.
 
 What was read stays in the evaluator's tables, by position: a plan taken up again at its horizon
 goes on in the same tree, with values that count from the same start.
