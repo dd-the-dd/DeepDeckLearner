@@ -1510,3 +1510,33 @@ async def test_a_search_for_cards_with_different_names_takes_no_name_twice(minim
     result = await ForgeReferenceAgent().make_decision(search)
 
     assert set(result.card_instance_ids) == taken
+
+
+@pytest.mark.asyncio
+async def test_an_escape_that_asks_for_card_types_exiles_the_fewest_cards_that_have_them() -> None:
+    goyf = card("goyf", "Type Eater", "Creature — Lhurgoyf", mana_cost="{B}", rules=[
+        {"kind": "keywordAbility", "ability": {"kind": "escape", "costs": [
+            {"kind": "exileGraveyardCards", "decisionId": "escapeExileCards", "quantity": {"kind": "anyNumber"},
+             "aggregateCondition": {"kind": "distinctCardTypesAtLeast", "count": {"kind": "integer", "value": 4}}}]}}])
+    yard = [card("i1", "Push", "Instant"), card("i2", "Bolt", "Instant"), card("l1", "Mire", "Land"),
+            card("b1", "Bauble", "Artifact"), card("c1", "Wraith", "Creature"), card("a1", "Golem", "Artifact Creature")]
+    choice = Decision(
+        "castingCost:goyf:escapeExileCards",
+        "p1",
+        {
+            "kind": "resolutionChoice",
+            "choice": {
+                "kind": "cardSelection",
+                "decisionId": "escapeExileCards",
+                "candidateCardInstanceIds": [c["instanceId"] for c in yard],
+                "minimum": 1,
+                "maximum": 6,
+            },
+            "options": [],
+        },
+        _with_zones(game(), graveyard=[goyf, *yard]),
+    )
+
+    result = await ForgeReferenceAgent().make_decision(choice)
+
+    assert len(result.card_instance_ids) == 3 and "a1" in result.card_instance_ids and "l1" in result.card_instance_ids
