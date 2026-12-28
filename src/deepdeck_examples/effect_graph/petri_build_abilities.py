@@ -20,6 +20,7 @@ from .petri_ir import (
     OPTIONAL_EFFECTS,
     OWN_COUNTERS_ELSEWHERE,
     RETURNED_AS,
+    WAS_CAST,
     _copied_keywords,
     _copies_for_each_target,
     _creature_count_guards,
@@ -599,6 +600,8 @@ class AbilitiesBuilder(CastsBuilder):
                         self._trigger_moves(side, name, index, rule, item, waits, "enters", ([], [], []))
                 elif condition is None:
                     self.etb[f"{side}:{name}"].append(arcs)
+                elif condition.get("kind") == "wasCast" and (condition.get("object") or {}).get("kind") == "self":
+                    self.etb_if[f"{side}:{name}"].append((arcs, (WAS_CAST, 1.0)))
                 elif (check := _events_this_turn(condition, side)) is not None:
                     self.etb_if[f"{side}:{name}"].append((arcs, check))
                 else:
@@ -1282,6 +1285,8 @@ class AbilitiesBuilder(CastsBuilder):
             inputs += list(ins)
             outputs += list(outs)
         for k, ((ins, outs, more), (place, least)) in enumerate(self.etb_if.get(f"{side}:{card}") or []):
+            if place == WAS_CAST:
+                continue  # (it was not cast)
             outputs.append((self._pending_enter(side, card, f"if{k}", ins, outs, more, condition=(place, least)),
                             const(1)))
         return inputs, outputs

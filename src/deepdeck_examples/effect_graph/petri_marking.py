@@ -12,7 +12,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from .petri_combat import _strike_steps
-from .petri_ir import RETURNED_AS, _definition, _keywords, _main_deck, _number
+from .petri_ir import PROTECTED, RETURNED_AS, _definition, _keywords, _main_deck, _number
 from .petri_kinds import (
     ANIMATED,
     UNKNOWN_KIND,
@@ -23,7 +23,7 @@ from .petri_kinds import (
     same_kind,
     toughness_left,
 )
-from .petri_net import PetriNet
+from .petri_net import BIG_GUARD, PetriNet
 from .petri_turn import _set_phase
 from .petri_zones import (
     BATTLEFIELD_ZONES,
@@ -456,6 +456,12 @@ def marking_from_decision(net: PetriNet, decision: Mapping[str, Any], *,
         step = "firstStrikeDamage"
     _set_phase(marking, net.players, active, step)
     _combat_progress(net, marking, combat, placed, step)
+    for modifier in observation.get("ruleModifiers") or []:
+        # a player with protection from everything until their next turn (The One Ring)
+        if isinstance(modifier, Mapping) and modifier.get("kind") == "protectionFromEverything":
+            held = "me" if str(modifier.get("playerId")) == me_id else "opponent"
+            marking.update({place: BIG_GUARD for source in net.players
+                            if (place := f"prevent:{held}:{source}:{PROTECTED}") in net.places})
     # a regeneration shield on a creature (CR 701.15a): on its kind, when the net reads shields
     for modifier in observation.get("ruleModifiers") or []:
         if isinstance(modifier, Mapping) and modifier.get("kind") == "regenerationShield" and \

@@ -19,6 +19,7 @@ from .petri_build_core import (
 )
 from .petri_build_targets import TargetsBuilder
 from .petri_ir import (
+    WAS_CAST,
     _is_type,
     _kicker_branch,
     _mana_value,
@@ -430,6 +431,8 @@ class ZonesBuilder(TargetsBuilder):
                 entering.append((card, entries, stolen is not None))
             for k, ((ins, outs, more), (place, least)) in enumerate(
                     (self.etb_if.get(f"{owner}:{card}") or []) if owner else []):
+                if place == WAS_CAST:
+                    continue  # (it was not cast)
                 # an enter trigger with a condition ("if ..., "): it waits on the stack and
                 # does its effect if the condition holds as it resolves, else nothing (CR 603.4)
                 conditioned.append(self._pending_enter(str(t.side), card, f"if{k}", ins, outs, more,

@@ -13,6 +13,7 @@ from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from typing import Any, NamedTuple
 
+from .game_pieces import separate_modes
 from .petri_kinds import (
     BLOCKS_ONLY_FLYERS,
     COMBAT_KEYWORDS,
@@ -44,6 +45,14 @@ def _creatures_may_match(where: Any) -> bool:
     return True
 
 
+WAS_CAST = "wasCast"
+"""The condition of an enter trigger that works only for a permanent its controller cast (`etb_if`)."""
+
+PROTECTED = "protected"
+"""`prevent:side:source:protected`: the player has protection from everything (CR 702.16), damage from `source`
+prevented. More than any damage dealt."""
+
+
 def _definition(card: Mapping[str, Any]) -> Mapping[str, Any]:
     definition = card.get("definition", card)
     return definition if isinstance(definition, Mapping) else card
@@ -54,7 +63,7 @@ def _main_deck(deck: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
     for card in deck:
         if card.get("isSideboard") or str(card.get("section", "main")) in {"sideboard", "considering"}:
             continue
-        definition = _definition(card)
+        definition = separate_modes(_definition(card))
         out += [definition] * max(1, int(card.get("quantity") or 1)) if "quantity" in card else [definition]
     return out
 

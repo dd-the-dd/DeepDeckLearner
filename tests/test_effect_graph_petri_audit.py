@@ -68,7 +68,7 @@ def _pass_to(net: Any, marking: dict[str, float], place: str) -> dict[str, float
     for _ in range(30):
         if marking.get(place, 0) >= 1:
             return marking
-        move = next(t for t in net.transitions.values() if t.kind == "pass" and net.enabled(marking, t))
+        move = next(t for t in net.transitions.values() if t.kind in {"pass", "draw"} and net.enabled(marking, t))
         marking = net.settle(net.fire(marking, move.id))
     raise AssertionError(place)
 
@@ -218,3 +218,83 @@ def test_mana_empties_at_each_step_but_what_is_kept_until_the_end_of_the_turn() 
     assert _pass_to(net, later, "phase:opponent:untap").get("mana:me", 0) == 0
     spent = _pass_to(net, {**cast, "mana:me": 0.0, "mana:me:R": 0.0, "mana:me:U": 0.0}, "phase:me:main2")
     assert spent.get("retained:me:R", 0) == 0
+
+
+def test_a_mode_may_be_chosen_several_times_when_the_card_says_so() -> None:
+    def mode(value: str, nth: int, effect: dict[str, Any]) -> dict[str, Any]:
+        return {"kind": "conditional", "then": [effect], "condition": {
+            "kind": "selectionCountAtLeast", "minimum": _n(nth), "value": value,
+            "selection": {"kind": "decisionResult", "decisionId": "modes"}}}
+
+    drain = {"kind": "dealDamage", "amount": _n(2), "recipient": {"kind": "opponentsOf", "player": ME}, "source": SELF}
+    gain = {"kind": "gainLife", "amount": _n(3), "player": ME}
+    choose = {"kind": "chooseModes", "id": "modes", "allowRepeated": True, "options": ["burn", "heal"],
+              "minimum": 3, "maximum": _n(3)}
+    thrice = _spell("Thrice", "{R}", *[mode("burn", n, drain) for n in (1, 2, 3)], *[mode("heal", n, gain) for n in (1, 2, 3)],
+                    kind="Sorcery", declaration={"kind": "castingDeclaration", "decisions": [choose]})
+    net = build_petri_net([thrice, ISLAND], [ISLAND])
+    start = _with(net, {"hand": ["Thrice"]}, **_mana(R=1))
+    results = {}
+    for t in net.transitions.values():
+        if t.kind == "cast" and t.card == "Thrice" and net.enabled(start, t):
+            after = net.fire(start, t.id)
+            results[tuple(t.provenance["modes"])] = (after.get("lifeLost:opponent", 0), after.get("lifeGained:me", 0))
+    assert results == {("burn",) * 3: (6, 0), ("burn", "burn", "heal"): (4, 3), ("burn", "heal", "heal"): (2, 6),
+                       ("heal",) * 3: (0, 9)}
+
+
+def test_protection_from_everything_stops_damage_and_targeting_until_my_next_turn_when_cast_only() -> None:
+    ward = _card("Ward", "Artifact", "{4}", {
+        "kind": "triggeredAbility", "source": SELF, "event": {"kind": "enterBattlefield", "object": SELF},
+        "condition": {"kind": "wasCast", "object": SELF},
+        "effects": [{"kind": "grantPlayerProtection", "from": ["everything"], "player": ME,
+                     "duration": {"kind": "untilNextTurn", "player": ME}}]})
+    rob = _spell("Rob", "{B}", {"kind": "discardCards", "count": _n(1), "player": {"kind": "chosenTarget", "id": "who"}},
+                 declaration={"kind": "castingDeclaration", "decisions": [
+                     {"kind": "chooseTargets", "id": "who", "minimum": 1, "maximum": 1, "candidates": {"kind": "players"}}]})
+    thief = _spell("Thief", "{U}", {"kind": "moveCards", "cards": {"kind": "chosenTargets", "id": "it"},
+                                    "to": {**_zone("battlefield"), "tapped": False}}, kind="Sorcery",
+                   declaration={"kind": "castingDeclaration", "decisions": [
+                       {"kind": "chooseTargets", "id": "it", "minimum": 1, "maximum": 1, "candidates": {
+                           "kind": "cards", "where": {"kind": "cardTypeContains", "value": "Artifact"},
+                           "zone": _zone("graveyard")}}]})
+    net = build_petri_net([ward, thief, ISLAND], [BEAR, rob])
+    shield = "prevent:me:opponent:protected"
+    safe = _do(net, _with(net, {"hand": ["Ward"]}, **_mana(C=4), lib__opponent=30), "cast:me:Ward")
+    assert safe[shield] > 0
+    theirs = _pass_to(net, safe, "phase:opponent:main1")
+    theirs.update({"hand:opponent": 1, "hand:opponent:Rob": 1, "mana:opponent": 1, "mana:opponent:B": 1})
+    robs = [t for t in net.transitions.values() if t.kind == "cast" and t.card == "Rob" and t.side == "opponent"]
+    assert {t.id for t in robs if net.enabled(theirs, t)} == {t.id for t in robs if "^self" in t.id}
+    hit = net.transitions["hit:opponent:Bear:combatDamage"]
+    struck = {**theirs, "phase:opponent:main1": 0, "phase:opponent:combatDamage": 1, "atk:opponent:Bear": 1}
+    assert net.fire(struck, hit.id).get("lifeLost:me", 0) == 0
+    assert net.fire({**struck, shield: 0}, hit.id)["lifeLost:me"] == 2
+    assert not _pass_to(net, theirs, "phase:me:untap").get(shield)
+    back = _do(net, _with(net, {"hand": ["Thief"], "gy": ["Ward"]}, **_mana(U=1)), "cast:me:Thief:Ward")
+    assert back["bf:me:Ward"] == 1 and not back.get(shield)  # it was not cast
+
+
+def test_a_creature_grows_for_the_spells_it_delves_and_those_that_leave_the_graveyard_later() -> None:
+    spells = {"kind": "or", "operands": [{"kind": "cardTypeContains", "value": v} for v in ("Instant", "Sorcery")]}
+    drake = _card("Drake", "Creature — Dragon", "{2}{U}", {
+        "kind": "keywordAbility", "source": SELF, "ability": {"kind": "delve"}}, {
+        "kind": "replacementEffect", "source": SELF, "event": {"kind": "wouldEnterBattlefield", "object": SELF},
+        "replacement": [{"kind": "putEnteringCounters", "counter": "+1/+1", "count": {
+            "kind": "countDecisionCardsMatching", "decisionId": "delveCards", "where": spells}}]}, {
+        "kind": "triggeredAbility", "source": SELF, "event": {
+            "kind": "cardsLeftGraveyard", "aggregation": "perCard", "player": ME, "where": spells},
+        "effects": [{"kind": "putCounters", "count": _n(1), "counter": "+1/+1", "permanent": SELF}]},
+        power="3", toughness="3")
+    net = build_petri_net([drake, _spell("Bolt", "{R}", DRAW), BEAR, ISLAND], [ISLAND])
+    start = _with(net, {"hand": ["Drake"], "gy": ["Bolt", "Bolt", "Bear"]}, **_mana(U=1))
+    cast = _do(net, start, "cast:me:Drake+delve2")
+    asked = {t.id for t in net.transitions.values() if t.kind == "delve" and net.enabled(cast, t)}
+    assert asked == {"delve:me@Drake:Bolt", "delve:me@Drake:spare?"}
+    both = _do(net, cast, "delve:me@Drake:Bolt", "delve:me@Drake:Bolt")
+    assert (both["boost:me:Drake"], both["tough:me:Drake"], both["gy:me"]) == (2, 2, 1)
+    one = _do(net, cast, "delve:me@Drake:Bolt", "delve:me@Drake:spare?")
+    assert (one["boost:me:Drake"], one["gy:me:Bolt"]) == (1, 1)
+    another = _do(net, {**one, "hand:me": 1.0, "hand:me:Drake": 1.0, "mana:me": 2.0, "mana:me:U": 2.0},
+                  "cast:me:Drake+delve1", "delve:me@Drake:Bolt")
+    assert another.get("gy:me", 0) == 0

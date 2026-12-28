@@ -81,6 +81,8 @@ class NetBuilder(LinesBuilder):
                     # that puts them)
                     if (own := _own_counter(node)) is not None:
                         self.net.place(f"pctr:{side}:{name}:{own}", "counter", side)
+                    if node.get("kind") == "grantPlayerProtection" and node.get("from") == ["everything"]:
+                        self.protections(side)  # (there before any damage is read)
                 self.net.cards[f"{side}:{name}"] = {"presence": [], "power": _power(definition),
                                                     "creature": _is_type(definition, "Creature"),
                                                     "land": _is_type(definition, "Land"),
@@ -236,6 +238,7 @@ class NetBuilder(LinesBuilder):
         self.draws_at_once()
         self.discard_requests()
         self.put_back_requests()
+        self.player_protection()
         self.dredges()
         self.delayed_exile_moves()
         self.undying_returns()
@@ -267,6 +270,7 @@ class NetBuilder(LinesBuilder):
         self.self_pumps_shared()
         self.lost_players_triggers()
         self.delves()
+        self.graveyard_leave_counters()
         self.attacks_declared_first()
         self.conditions_read_after_costs()
         self.marks_follow()

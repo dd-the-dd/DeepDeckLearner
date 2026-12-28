@@ -44,7 +44,7 @@ from .petri_ir import (
     _walk_effects,
 )
 from .petri_kinds import ANIMATED, GRANTED, _protection_choices, is_combat_keyword, register_kind
-from .petri_net import APPROX_PREFIX, Expr, Least, Lin, Transition, const, tokens
+from .petri_net import APPROX_PREFIX, BIG_GUARD, Expr, Least, Lin, Transition, const, tokens
 from .petri_zones import BATTLEFIELD_ZONES, ENGINE_STEPS
 
 TARGET_EFFECTS = frozenset({"destroyPermanent", "exilePermanent", "returnToOwnersHand", "dealDamage",
@@ -394,6 +394,10 @@ class EffectsBuilder(StaticsBuilder):
             q = edge.get("quantity")
             if self._other_mode(ability_card, str(edge.get("provenance", {}).get("path", ""))):
                 continue  # an effect of a mode this move does not choose
+            if kind == "protects" and edge.get("everything"):
+                # protection from everything until my next turn: no damage reaches me, nothing targets me
+                outputs += [(place, const(BIG_GUARD)) for place in self.protections(side)]
+                continue
             branch = _kicker_branch(ability_card, str(edge.get("provenance", {}).get("path", "")))
             if branch is not None and (branch == "then") != self._kicked:
                 # "if this spell was kicked": the cast with its kicker paid (`@kicked`, `casts`)

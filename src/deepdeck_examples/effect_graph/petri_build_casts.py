@@ -11,10 +11,12 @@ from dataclasses import replace
 from itertools import combinations
 from typing import Any
 
+from .game_pieces import in_order
 from .graph import other
 from .petri_build_attachments import AttachmentsBuilder
 from .petri_ir import (
     GRAVEYARD_CASTS,
+    WAS_CAST,
     X_DECISION,
     _controller_of_self,
     _event_cost,
@@ -382,7 +384,7 @@ class CastsBuilder(AttachmentsBuilder):
         if escalate is not None:
             useful = [mode for mode in options if self._mode_reads(side, name, definition, decision, mode)]
             sets += [chosen for k in range(max(2, least), min(most, len(useful)) + 1)
-                     for chosen in combinations(useful, k)][:MAX_MODE_SETS]
+                     for chosen in combinations(useful, k) if in_order(chosen)][:MAX_MODE_SETS]
         for chosen in sets:
             more = float(len(chosen) - 1)
             mana, paid, discarded = escalate if escalate is not None and more else ("", [], [])
@@ -499,7 +501,7 @@ class CastsBuilder(AttachmentsBuilder):
             outputs=[(f"storm:{side}", const(1)), *[(f"lifeLost:{side}", w) for _, w in life], *paid_out],
             provenance={"card": name, "path": "manaCost",
                         **({"mode": "+".join(sorted(self._only_mode[1]))} if self._only_mode else {}),
-                        **({"modes": sorted(self._only_mode[1])} if self._only_mode and len(self._only_mode[1]) > 1
+                        **({"modes": sorted(mode.split("*")[0] for mode in self._only_mode[1])} if self._only_mode and len(self._only_mode[1]) > 1
                            else {}),
                         **({"faceOf": card} if card and card != name else {}),  # a face of the card `card`
                         **({"modePlayers": players} if players else {}),
@@ -791,6 +793,14 @@ class CastsBuilder(AttachmentsBuilder):
             return [(t, picks)]
         cases = [(t, list(picks))]
         for (ins, outs, more), (place, least) in self.etb_if.get(f"{side}:{name}", []):
+            if place == WAS_CAST:
+                # "if you cast it": what the card's own cast does, and no other way in
+                if t.kind == "cast" and t.card == name:
+                    for case, case_picks in cases:
+                        case.inputs += ins
+                        case.outputs += outs
+                        case_picks += more
+                continue
             split = []
             for case, case_picks in cases:
                 met = Transition(

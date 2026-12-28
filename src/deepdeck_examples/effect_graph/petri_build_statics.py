@@ -18,6 +18,7 @@ from typing import Any
 from .petri_build_core import STATIC_FLAGS, TOKEN_TIMES, BuilderCore
 from .petri_ir import (
     FLAG_KEYWORDS,
+    PROTECTED,
     _blocks_only_flyers,
     _creature_count_guards,
     _gives_free_casts,
@@ -772,6 +773,46 @@ class StaticsBuilder(BuilderCore):
             f"{on}:fails", "static", side, name, f"{name}'s condition no longer holds", urgent=True,
             guards=[fails], inputs=[(on, const(1)), *arcs],
             provenance={"card": name, "path": "staticAbility.condition"}))
+
+    def protections(self, side: str) -> list[str]:
+        """The places that say player `side` has protection from everything, one per side damage comes from, each a
+        shield every damage arc to that player reads (`shielded`)."""
+        places = []
+        for source in self.net.players:
+            place = self.net.place(f"prevent:{side}:{source}:{PROTECTED}", "rule", side, conserved=False)
+            if (place, False) not in self.net.shields[(side, source)]:
+                self.net.shields[(side, source)].append((place, False))
+            places.append(place)
+        return places
+
+    def player_protection(self) -> None:
+        """Protection from everything lasts until the player's next turn begins, and meanwhile the player is no
+        legal target (CR 702.16b): a spell or an ability that chooses a target player does not choose them."""
+        for q in self.net.players:
+            place = f"prevent:{q}:{q}:{PROTECTED}"
+            if place not in self.net.places:
+                continue
+            both = self.protections(q)
+            for t in self.net.transitions.values():
+                if t.kind == "pass" and any(p == phase_place(q, "untap") for p, _ in t.outputs):
+                    t.resets += both
+                elif t.side is not None and t.kind in {"cast", "activate"} and self._aims_at(t) == q:
+                    t.guards.append(Guard(place, "<=", const(0)))
+
+    def _aims_at(self, t: Transition) -> str | None:
+        """The player a move's spell or ability must target ("target player", "target opponent"), or None."""
+        from .graph import other
+
+        definition = self.definitions.get(str(t.side), {}).get(str(t.card)) or {}
+        index = t.provenance.get("ability")
+        for i, rule in enumerate(definition.get("rules") or []):
+            if not isinstance(rule, Mapping) or (index != i if t.kind == "activate" else rule.get("kind") != "spellAbility"):
+                continue
+            for choice in (rule.get("declaration") or {}).get("decisions") or []:
+                if isinstance(choice, Mapping) and choice.get("kind") == "chooseTargets" and not choice.get("condition") and \
+                        choice.get("minimum") and (choice.get("candidates") or {}).get("kind") == "players":
+                    return str(t.side) if "^self" in t.id else other(str(t.side))
+        return None
 
     def _damage_shield(self, side: str, name: str, modifier: Mapping[str, Any], presence: list[Any]) -> bool:
         """"If a source an opponent controls would deal damage to you, prevent N of that damage"
