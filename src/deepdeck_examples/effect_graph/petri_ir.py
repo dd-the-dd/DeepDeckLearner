@@ -1050,6 +1050,34 @@ def _creature_count_guards(condition: Any, side: str) -> tuple[list[Guard], list
     return _threshold_guards(f"creatures:{other(side)}", op, _number(right.get("value")))
 
 
+def _moves_itself(rule: Mapping[str, Any]) -> str | None:
+    """Where a triggered ability of a card in a graveyard puts that card ("return this card from your graveyard to the
+    battlefield", "exile this card"): "battlefield" or "exile"; None when it does not move it."""
+    arrival = _arrival(rule.get("event"))
+    if rule.get("triggerZone") != "graveyard" and not (arrival is not None and arrival["self"]):
+        return None
+    for effect in _walk_effects(rule.get("effects")):
+        cards = effect.get("cards") or {}
+        cards = cards.get("object") or {} if cards.get("kind") == "referencedObject" else cards
+        to = (effect.get("to") or {}).get("kind")
+        if effect.get("kind") == "moveCards" and cards.get("kind") == "self" and to in {"battlefield", "exile"}:
+            return str(to)
+    return None
+
+
+def _arrival(event: Any) -> dict[str, Any] | None:
+    """"Whenever one or more lands are put into your graveyard from anywhere", "when this is put into a graveyard from your
+    library": {"self", "owner" (the player's kind), "where", "from", "once" (one or more at a time)}; None for another event."""
+    if not isinstance(event, Mapping) or event.get("kind") != "eventPattern" or event.get("lemma") != "move" or \
+            event.get("to") != "graveyard" or event.get("counterpart"):
+        return None
+    moved = (event.get("subject") or {}).get("object") or {}
+    if moved.get("kind") not in {"self", "cards"}:
+        return None
+    return {"self": moved["kind"] == "self", "owner": (moved.get("owner") or {}).get("kind"), "where": moved.get("where"),
+            "from": event.get("from"), "once": event.get("aggregation") == "oneOrMore"}
+
+
 def _imprint(rule: Mapping[str, Any]) -> Mapping[str, Any] | None:
     """The filter of the card of my hand this permanent may exile with it as it enters ("imprint": Chrome Mox), {} for
     any card; None for another ability."""

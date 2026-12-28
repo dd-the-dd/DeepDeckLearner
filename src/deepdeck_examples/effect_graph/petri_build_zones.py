@@ -455,6 +455,9 @@ class ZonesBuilder(TargetsBuilder):
                 # does its effect if the condition holds as it resolves, else nothing (CR 603.4)
                 conditioned.append(self._pending_enter(str(t.side), card, f"if{k}", ins, outs, more,
                                                        condition=(place, least)))
+            if owner and any(p == f"gy:{owner}:{card}" for p, _ in t.inputs):
+                conditioned += [self._pending_enter(str(t.side), card, f"gy{k}", ins, outs, more, optional=may)
+                                for k, (ins, outs, more), may in self.graveyard_etb.get(f"{owner}:{card}", [])]
         if not entering and not conditioned:
             return
         del self.net.transitions[t.id]

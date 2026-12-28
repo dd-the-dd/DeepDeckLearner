@@ -250,6 +250,9 @@ class PetriNet:
         """The casts of a spell that must have a target (CR 601.2c) which name none: a spell or an ability
         on the stack, or a permanent the net has no variant for (`CastsBuilder.cast`). They stay moves
         of the net; a reader that lists the plays of a position with an empty stack leaves them out."""
+        self.arrivals: dict[tuple[str, str], list[tuple[str, Expr, str | None]]] = {}
+        """Per card put into a graveyard, (player, name): the trigger places it feeds, with how many tokens, and the
+        zone it must come from (`graveyard_arrivals`). The moves that name the card feed them already."""
         self.shields: dict[tuple[str, str], list[tuple[str, bool]]] = defaultdict(list)
         """Per (protected player, source side): the places holding how much of each damage a
         source of that side deals to the player is prevented, and whether only combat damage

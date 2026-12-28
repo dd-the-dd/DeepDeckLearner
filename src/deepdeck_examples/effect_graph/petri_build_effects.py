@@ -750,6 +750,9 @@ class EffectsBuilder(StaticsBuilder):
                 elif source == "sideboard" and target == "hand" and owner == owner_to:
                     if self.wished[owner]:  # a wish; with nothing to take, the spell does the rest
                         picks.append((edge, source, target))
+                elif source == "graveyard" and target in {"lands", "creatures", "permanents", "artifacts"} and \
+                        _returns_itself(own_rules, index):
+                    picks.append(({**edge, "filter": {"kind": "self", "name": name}}, source, target))  # the card itself (unearth)
                 elif source in {"library", "graveyard", "hand"} and \
                         target in {"hand", "lands", "creatures", "permanents", "artifacts"} and owner == owner_to:
                     picks.append((edge, source, target))

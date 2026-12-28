@@ -13,6 +13,7 @@ from typing import Any
 
 from .petri_build_attachments import _enchants_own
 from .petri_build_casts import CastsBuilder
+from .petri_build_effects import _times
 from .petri_ir import (
     EVENT_AMOUNTS,
     FLAG_KEYWORDS,
@@ -21,6 +22,7 @@ from .petri_ir import (
     OWN_COUNTERS_ELSEWHERE,
     RETURNED_AS,
     WAS_CAST,
+    _arrival,
     _copied_keywords,
     _copies_for_each_target,
     _counter_lock,
@@ -36,6 +38,7 @@ from .petri_ir import (
     _lifted_condition,
     _mana_added,
     _mana_value,
+    _moves_itself,
     _number,
     _own_entry,
     _permanent_types,
@@ -612,10 +615,14 @@ class AbilitiesBuilder(CastsBuilder):
             kind = item.get("kind")
             obj = (item.get("object") or {}).get("kind")
             departure = _attached_departure(item)
+            arrival: dict[str, Any] | None = None
             block: tuple[str, Any, bool] | None = None
             if kind == "enterBattlefield" and obj == "self":
                 if (item.get("entryState") or {}).get("tapped") is False and _own_entry(self.definitions[side][name]) is not None:
                     self.ready_etb[f"{side}:{name}"].append((index, arcs, _optional(rule)))
+                    continue
+                if item.get("fromZone") == "graveyard" and rule.get("condition") is None:
+                    self.graveyard_etb[f"{side}:{name}"].append((index, arcs, _optional(rule)))
                     continue
                 if (imprinted := _imprint(rule)) is not None and rule.get("condition") is None:
                     self._imprints(side, name, index, imprinted)
@@ -706,6 +713,8 @@ class AbilitiesBuilder(CastsBuilder):
             elif kind == "sagaChapterReached" and obj == "self":
                 chapters = {int(_number(c.get("value"))) for c in item.get("chapters") or [] if isinstance(c, Mapping)}
                 label = "chapter " + ", ".join(str(c) for c in sorted(chapters))
+            elif (arrival := _arrival(item)) is not None:
+                label = "put into a graveyard"
             else:
                 self.net.unclassified[f"trigger:{kind}"] += 1
                 continue
@@ -739,6 +748,8 @@ class AbilitiesBuilder(CastsBuilder):
             elif kind == "spellCast":
                 for s in sides:
                     self.listeners[f"spellCast:{s}"].append((places[s], side, name))
+                    if (zone := item.get("fromZone") or item.get("fromZoneNot")) is not None:
+                        self.cast_origins[places[s]] = (item.get("fromZone") is not None, str(zone))
                     if item.get("where"):
                         self.cast_filters[places[s]] = item["where"]  # the spells it watches (`cast_signal`)
             elif kind in {"landPlayed", "permanentEntered"}:
@@ -756,6 +767,9 @@ class AbilitiesBuilder(CastsBuilder):
                     continue  # resolved by `graveyard_enter_returns`, once the casts made the attachments
             elif attached:
                 pass  # registered above
+            elif arrival is not None:
+                self.arrivals.append({**arrival, "place": place, "side": side, "card": name,
+                                      "yard": rule.get("triggerZone") == "graveyard"})
             elif kind == "permanentDealtDamage":
                 self.damage_triggers.append((place, side, name, item))  # `damage_signals`
             elif kind == "sagaChapterReached":
@@ -917,6 +931,21 @@ class AbilitiesBuilder(CastsBuilder):
                         **({"mode": "+".join(sorted(self._only_mode[1]))} if self._only_mode else {})},
         )
         self.self_pumps(t, side, name, rule)  # "this creature gets +N/+N": on its own kind
+        if (goes := _moves_itself(rule)) is not None and not any(p == f"gy:{side}:{name}" for p, _ in t.inputs):
+            # the card itself, if it is still there; gone, nothing happens
+            t.inputs += [(f"gy:{side}:{name}", const(1)), (f"gy:{side}", const(1))]
+            if goes == "exile":
+                t.outputs.append((f"exile:{side}", const(1)))
+            else:
+                entry = self.enter_arcs(side, name, self.definitions[side][name])
+                if any((e.get("to") or {}).get("tapped") for e in _walk_effects(rule.get("effects")) if e.get("kind") == "moveCards"):
+                    entry = [(f"tapped:{side}:{name}" if p in {f"new:{side}:{name}", f"bf:{side}:{name}"} else p, w) for p, w in entry]
+                t.outputs += entry
+                t.provenance = {**t.provenance, "picks": name}
+            self.net.add(Transition(
+                f"{t.id}:gone", "trigger", side, name, f"{name} trigger (the card is gone)", urgent=True,
+                inputs=[(place, const(1))], guards=[Guard(f"gy:{side}:{name}", "<=", const(0))],
+                provenance={"card": name, "ability": index, "path": f"rules[{index}].effects", "declined": True}))
         returns = _delayed_return_step(rule)
         if returns is not None:
             # "return it to its owner's hand at the beginning of the next end step": owed
@@ -1487,6 +1516,57 @@ class AbilitiesBuilder(CastsBuilder):
                             continue
                     t.outputs.append((fired, presence))
                     t.provenance = {**t.provenance, "fires": [*t.provenance.get("fires", []), fired]}
+
+    def from_elsewhere(self) -> None:
+        """"Whenever you cast a spell from anywhere other than your hand" (`cast_origins`): the casts from another zone
+        than the one asked do not fire it. Run once every cast is built."""
+        for t in self.net.transitions.values() if self.cast_origins else ():
+            if t.kind != "cast" or t.side is None:
+                continue
+            zones = {{"hand": "hand", "gy": "graveyard", "lib": "library", "exile": "exile"}.get(p.split(":", 1)[0])
+                     for p, _ in t.inputs if p.split(":", 1)[1:] and p.split(":", 1)[1].startswith(f"{t.side}:{t.card}")}
+            t.outputs = [arc for arc in t.outputs if (asked := self.cast_origins.get(arc[0])) is None
+                         or (asked[1] in zones) == asked[0]]
+
+    def graveyard_arrivals(self) -> None:
+        """Cards put into a graveyard fire the triggers that watch it (`_arrival`): each move that puts one there by name
+        (a death, a discard, a sacrifice, a spell that resolved), one token per copy of the watching card. "One or more"
+        fires once for the whole move (`:any`). `net.arrivals` says the same for the cards a mill turns over, which the
+        order of the library names (`turn_tree`). Run once every move is built, before the forced triggers."""
+        from .graph import other
+
+        own: set[str] = set()
+        for watch in self.arrivals:
+            side, card = str(watch["side"]), str(watch["card"])
+            here = tokens(self.net.place(f"gy:{side}:{card}", "card", side)) if watch["yard"] else self.on_battlefield(side, card)
+            whose = self.net.players if watch["owner"] is None else \
+                (other(side),) if watch["owner"] in {"opponentsOf", "opponent"} else (side,)
+            watched = {(q, name) for q in ((side,) if watch["self"] else whose) for name, d in self.definitions.get(q, {}).items()
+                       if (name == card if watch["self"] else not watch["where"] or self._matches(d, watch["where"]))}
+            place = str(watch["place"])
+            fired = place
+            if watch["once"]:
+                fired = self.net.place(f"{place}:any", "event", side)
+                self.net.add(Transition(f"trigger:{side}:{card}:any:{place.rsplit(':', 1)[1]}", "clear", side, card, f"{card} triggers once",
+                                        inputs=[(fired, const(1))], outputs=[(place, here)], resets=[fired], urgent=True,
+                                        provenance={"card": card, "fires": [place]}))
+            weight: Expr = const(1) if watch["self"] or watch["once"] else here
+            if watch["self"] and not watch["once"]:
+                own.add(fired)
+            for q, name in watched:
+                self.net.arrivals.setdefault((q, name), []).append((fired, weight, watch["from"]))
+        for t in self.net.transitions.values() if self.net.arrivals else ():
+            left = {p.split(":", 1)[1] for p, _ in t.inputs if p.startswith("lib:") and p.count(":") >= 2}
+            died = {(q, str((self.net.kinds.get((q, kind)) or {}).get("card") or kind)) for q, kind, zone in self._leaving(t) if zone == "gy"}
+            for p, w in list(t.outputs):
+                zone, _, rest = p.partition(":")
+                q, _, name = rest.partition(":")
+                for fired, weight, origin in self.net.arrivals.get((q, name), []) if zone == "gy" else ():
+                    if origin == "library" and rest not in left or origin == "battlefield" and (q, name) not in died:
+                        continue
+                    if w.constant() != 1.0:  # its own: as many times as there are copies; another's: the watching copies, if any came
+                        weight = w if fired in own else Least(_times(w, BIG_GUARD), weight)
+                    t.outputs.append((fired, weight))
 
     def damage_signals(self) -> None:
         """"Whenever this creature is dealt damage" (CR 120.3, 603.2): a token on its trigger

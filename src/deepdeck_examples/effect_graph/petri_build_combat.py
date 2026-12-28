@@ -12,6 +12,7 @@ from dataclasses import replace
 from typing import Any
 
 from .petri_build_abilities import AbilitiesBuilder
+from .petri_build_core import _counters_entered_with
 from .petri_combat import _dies, _gains_life, _to_graveyard
 from .petri_ir import _counted_value, _is_type, _kind_matches, _mana_value, _number, _x_entering
 from .petri_kinds import (
@@ -113,7 +114,8 @@ class CombatBuilder(AbilitiesBuilder):
                 continue
             # tough + toughEot <= -printed; a creature entering with X counters has its toughness
             # read over its kind's (`x_variants`, as a live one's is): tough + toughEot <= -kind's
-            base = float(info["toughness"]) if _x_entering(definition) else float(printed)
+            base = float(info["toughness"]) if _x_entering(definition) or _counters_entered_with(definition, sizes=True) \
+                else float(printed)
             left = Lin(-base, ((-1.0, f"toughEot:{q}:{kind}", False),), floor=-1e9)
             self._zero_dies(q, kind, info, Guard(f"tough:{q}:{kind}", "<=", left))
 

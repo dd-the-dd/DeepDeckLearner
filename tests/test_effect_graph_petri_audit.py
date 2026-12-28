@@ -793,3 +793,43 @@ def test_a_mox_gives_the_colours_of_the_card_exiled_with_it() -> None:
     assert _do(net, lent, "mana:me:Mox:1:R")["mana:me:R"] == 1 and _do(net, lent, "mana:me:Mox:1:G")["mana:me:G"] == 1
     bare = _do(net, entered, "trigger:me:Mox:0:declined")
     assert not any(t.kind == "mana" and t.card == "Mox" and net.enabled(bare, t) for t in net.transitions.values())
+
+
+def _moved(to: str, owner: dict = ME, **event: object) -> dict:
+    return {"kind": "eventPattern", "lemma": "move", "to": "graveyard", "subject": {"object": {"kind": "cards", "owner": owner, "where": {
+        "kind": "cardTypeContains", "value": to}}}, **event}
+
+
+BACK = {"kind": "moveCards", "cards": SELF, "from": {"kind": "graveyard", "player": ME}, "to": {"kind": "battlefield", "player": ME}}
+
+
+def test_a_creature_loses_a_minus_counter_when_a_land_goes_to_the_graveyard() -> None:
+    shade = _card("Shade", "Creature", "{B}", {
+        "kind": "replacementEffect", "source": SELF, "event": {"kind": "wouldEnterBattlefield", "object": SELF},
+        "replacement": [{"kind": "putEnteringCounters", "counter": "-1/-1", "count": _n(2)}]}, {
+        "kind": "triggeredAbility", "source": SELF, "event": _moved("Land", aggregation="oneOrMore"),
+        "effects": [{"kind": "removeCounters", "count": 1, "counter": "-1/-1", "permanent": SELF}]}) | {"power": "4", "toughness": "4"}
+    mine = _card("Mine", "Land", None, {
+        "kind": "activatedAbility", "source": SELF, "costs": [{"kind": "sacrificePermanent", "permanent": SELF}],
+        "effects": [{"kind": "gainLife", "amount": _n(1), "player": ME}]})
+    net = build_petri_net([shade, mine, ISLAND], [ISLAND])
+    assert (net.kinds[("me", "Shade")]["power"], net.kinds[("me", "Shade")]["toughness"]) == (2.0, 2.0)
+    m = _do(net, _with(net, {"hand": ["Shade"], "mana": {"B": 1}, "bf": ["Mine"]}), "cast:me:Shade")
+    assert m["mctr:me:Shade"] == 2
+    m = net.settle(_do(net, m, "act:me:Mine:0"))
+    assert (m["mctr:me:Shade"], m["boost:me:Shade"], m["tough:me:Shade"]) == (1, 1, 1)
+
+
+def test_a_card_that_dies_or_is_turned_over_brings_back_itself_only() -> None:
+    ghast = _card("Ghast", "Creature", "{B}", {
+        "kind": "triggeredAbility", "source": SELF, "triggerZone": "graveyard",
+        "event": {"kind": "permanentEntered", "player": ME, "where": {"kind": "cardTypeContains", "value": "Land"}},
+        "effects": [{"kind": "optionalEffects", "player": ME, "effects": [BACK]}]})
+    engine = _card("Engine", "Artifact", "{1}", {
+        "kind": "activatedAbility", "source": SELF, "activationZone": "graveyard", "costs": [{"kind": "payMana", "manaCost": "{B}"}],
+        "effects": [BACK]})
+    net = build_petri_net([ghast, engine, ISLAND], [ISLAND])
+    m = _do(net, _with(net, {"hand": ["Island"], "gy": ["Ghast"]}), "play:me:Island")
+    m = _do(net, m, "trigger:me:Ghast:0")
+    assert m["new:me:Ghast"] == 1 and not m.get("gy:me")
+    assert [t.id for t in net.transitions.values() if t.kind == "activate" and t.card == "Engine"] == ["act:me:Engine:0:Engine"]

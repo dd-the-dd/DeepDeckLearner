@@ -11,6 +11,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from .graph import other
+from .petri_build_core import _counters_entered_with
 from .petri_build_lines import LinesBuilder
 from .petri_ir import (
     _animation,
@@ -96,7 +97,9 @@ class NetBuilder(LinesBuilder):
                         name not in self.borrowed[side]:  # its faces are the kinds; a borrowed card has none
                     register_kind(self.net, side, name, power=_power(definition) if _x_entering(definition)
                                   else _entering_power(definition),
-                                  toughness=_toughness(definition), keywords=_keywords(definition))
+                                  toughness=_toughness(definition) + sum(n if c == "+1/+1" else -n for c, n in
+                                                                         _counters_entered_with(definition, sizes=True)),
+                                  keywords=_keywords(definition))
                     if definition.get("transformedFrom"):
                         self.net.kinds[(side, name)]["card"] = str(definition["transformedFrom"])  # dies as its card
                     elif name in self.pieces[side] or definition.get("isToken") or \
@@ -281,6 +284,8 @@ class NetBuilder(LinesBuilder):
         self.library_seen_leaves()
         self.milled_names()
         self.known_library_order()
+        self.from_elsewhere()
+        self.graveyard_arrivals()
         self.unseen_draws()
         self.forced_triggers()
         self.countered_triggers()
