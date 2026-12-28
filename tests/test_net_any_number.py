@@ -4,6 +4,7 @@ first are read backward from what the move is for."""
 
 from __future__ import annotations
 
+import itertools
 import pickle
 from typing import Any
 
@@ -14,8 +15,10 @@ from deepdeck_examples.effect_graph.adversarial import AndOrSearch
 from deepdeck_examples.effect_graph.mover import Mover
 from deepdeck_examples.effect_graph.petri import build_petri_net, initial_marking
 from deepdeck_examples.effect_graph.prune import pruned
-from deepdeck_examples.effect_graph.relevant_numbers import Watch, number_of, split
+from deepdeck_examples.effect_graph.relevant import postponed
+from deepdeck_examples.effect_graph.relevant_numbers import Watch, number_of, order, split
 from deepdeck_examples.effect_graph.search import NetSearch, marking_key
+from deepdeck_examples.effect_graph.turn_tree import Possibles
 
 SELF = {"kind": "self"}
 ME = {"kind": "controllerOf", "object": SELF}
@@ -100,3 +103,48 @@ def test_the_numbers_worth_trying_come_from_what_the_move_is_for() -> None:
     assert first == [0, 1, 14, 21, 23]
     assert sorted(first + later) == list(range(24))  # the others stay, after them
     assert _useful(24, "Drain", life=30, taxes=(3,))[0] == [0, 1, 20, 23]  # mana kept for a tax
+
+
+VAULT = {"name": "Vault", "typeLine": "Land", "rules": [
+    {"kind": "manaAbility", "source": SELF, "costs": [{"kind": "tap", "object": SELF}],
+     "effects": [{"kind": "addMana", "mana": "{C}{C}{C}", "player": ME}]}]}
+ISLE = {"name": "Isle", "typeLine": "Basic Land — Island", "rules": []}
+BLUE = _spell("Blue", "{U}{U}", {"kind": "gainLife", "amount": {"kind": "integer", "value": 1}, "player": ME})
+
+
+def _in_play(net: Any, lands: dict[str, int], *hand: str) -> dict[str, float]:
+    marking = initial_marking(net, active="me", step="main1", life=20)
+    marking.update({f"bf:me:{name}": n for name, n in lands.items()})
+    marking.update({f"hand:me:{name}": 1 for name in hand})
+    marking.update({"hand:me": len(hand), "lands:me": sum(lands.values()), "perms:me": sum(lands.values())})
+    return marking
+
+
+@pytest.mark.parametrize("lands", [{"Vault": 2, "Isle": 2, "Peak": 1}, {"Vault": 4, "Isle": 2, "Peak": 2}, {"Vault": 1, "Isle": 3, "Peak": 3}])
+def test_the_last_number_that_leaves_enough_is_found_whatever_the_lands_tapped(
+        lands: dict[str, int], monkeypatch: pytest.MonkeyPatch) -> None:
+    net = build_petri_net([DRAIN, BLUE, VAULT, ISLE, PEAK], [WOLF])
+    marking = _in_play(net, lands, "Drain", "Blue")
+    mover = Mover(net, "me", relevant=None, own_turn_moves=False)
+    pool = [t for t in net.transitions.values() if t.id.startswith("cast:me:Drain")]
+    with monkeypatch.context() as patch:  # the numbers to read are chosen with no payment made
+        patch.setattr(Mover, "best_payment", lambda *_: pytest.fail("a payment was made"))
+        assert order(mover, Watch(net), marking, pool).first
+    paid = [t for t in pool if mover.can_pay(marking, t)]
+    assert len(paid) > 4
+    kept = {t.id for t in split(mover, Watch(net), marking, pool)[0]}
+    every = [((steps[-1].transition,), net.resolve_held(after)) for steps, after in mover.moves(marking, forced=False, greedy_only=True)
+             if steps[-1].transition.startswith("cast:me:Drain")]
+    late = postponed(mover, every)
+    assert {names[0] for i, (names, _) in enumerate(every) if i not in late} <= kept
+    # read one at a time, the moves are the same, those that matter first
+    seen = Possibles(net, mover, marking)
+    read = []
+    for i in itertools.count():
+        if i >= len(seen):
+            break
+        read += [(i, steps[-1].transition) for steps, _ in seen.lire(i)]
+    assert len({name for _, name in read}) == len(read)
+    drains = {name: i for i, name in read if name.startswith("cast:me:Drain")}
+    assert set(drains) == {names[0] for names, _ in every}
+    assert all(drains[name] < seen.utiles for name in kept)

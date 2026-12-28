@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import re
 from collections import defaultdict
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import Any
 
@@ -175,8 +175,8 @@ class Numbers:
                     for b, g in zip(before.guards, last.guards, strict=True)],
             resets=list(last.resets), transfers=list(last.transfers), provenance=provenance)
 
-    def larger(self, t: Transition, payable: Callable[[Transition], bool]) -> Iterator[Transition]:
-        """After the last move written of a choice, the moves of its larger numbers, while the next one is payable."""
+    def larger(self, t: Transition) -> Iterator[Transition]:
+        """After the last move written of a choice, the moves of its larger numbers, without end when they cost more."""
         family = self.families.get(t.id)
         if family is None or not any(kind in ("in", "generic") and more > 0 for kind, _, more in family.slopes()):
             return
@@ -184,7 +184,7 @@ class Numbers:
         while True:
             n += 1
             made = self.make(re.sub(rf":{family.letter}{family.n}(?![^:~@^#])", f":{family.letter}{n}", t.id))
-            if made is None or not payable(made):
+            if made is None:
                 return
             yield made
 
