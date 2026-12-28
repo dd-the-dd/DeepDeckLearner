@@ -50,6 +50,7 @@ from .effect_graph.holdings import Holdings
 from .effect_graph.petri_ir import _dig, _wished
 from .effect_graph.petri_net import NetTooLarge, PetriNet
 from .effect_graph.premove import Plan, Point
+from .effect_graph.relevant import postponed
 from .effect_graph.scenarios import PLAYS, Choice, Line
 from .effect_graph.search import Step, marking_key
 from .effect_graph.turn_tree import TurnTree
@@ -708,6 +709,9 @@ class TurnTreeAgent(NetValueAgent):
                 own = key
             moves.setdefault(key, line)
             names.setdefault(key, name)
+        # of a move's numbers (an X), those that change nothing in kind come after every other move
+        later = self._postponed(tree, seat, list(moves.values()))
+        moves = {k: moves[k] for k in sorted(moves, key=lambda k: id(moves[k]) in later)}
         most = max(2, min(CANDIDATES, int(self._left() / self._cost / LEAST)))
         kept = list(moves)[:most]
         if own is not None and own not in kept:
@@ -732,6 +736,15 @@ class TurnTreeAgent(NetValueAgent):
         drops = {id(li) for li in lines if any(seat.net.transitions[x.transition].kind == "land" for x in li.steps)}
         return replace(choice, lines=lines, best=max(
             lines, key=lambda li: (li.value + (LAND_DROP if id(li) in drops else 0.0), Choice.rank(li))))
+
+    def _postponed(self, tree: TurnTree, seat: _Seat, lines: list[Line]) -> set[int]:
+        """The ids of the lines whose chosen number only sits between two that matter (`relevant`)."""
+        taxes = {int(x["taxe"]) for x in tree.contres["opponent"].values() if x["taxe"]}
+        plays = [(tuple(s.transition for s in li.steps if seat.net.transitions[s.transition].kind in PLAYS), li.position)
+                 for li in lines]
+        found = postponed(tree.e.seat("me").all_my_moves, plays, taxes, [li.value for li in lines])
+        self.value_counters["tree.postponed"] += len(found)
+        return {id(lines[i]) for i in found}
 
     @staticmethod
     def _waits(net: PetriNet, line: Line) -> bool:
