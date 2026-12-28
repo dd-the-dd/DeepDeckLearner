@@ -742,7 +742,7 @@ class TurnTreeAgent(NetValueAgent):
         taxes = {int(x["taxe"]) for x in tree.contres["opponent"].values() if x["taxe"]}
         plays = [(tuple(s.transition for s in li.steps if seat.net.transitions[s.transition].kind in PLAYS), li.position)
                  for li in lines]
-        found = postponed(tree.e.seat("me").all_my_moves, plays, taxes)
+        found = postponed(tree.e.seat("me").all_my_moves, plays, taxes, [li.value for li in lines])
         self.value_counters["tree.postponed"] += len(found)
         return {id(lines[i]) for i in found}
 

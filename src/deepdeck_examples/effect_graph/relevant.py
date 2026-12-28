@@ -7,9 +7,11 @@ that matter are read from the net, from what the move leads to back to the move,
 - the least value that changes what is there: a creature dies, a hand or a library is empty, a player has
   lost, another move's condition is met (a place that held tokens is empty, or an empty one holds some);
 - for each level of mana left, the most that keeps it: another card of the hand or an ability can still be
-  paid (this turn, or in the opponent's), or a soft counterspell of the opponent's (its tax).
+  paid (this turn, or in the opponent's), or a soft counterspell of the opponent's (its tax);
+- the best score so far, when the moves have one: the lands left are not all told by what they pay.
 
-The others are postponed, never dropped: they keep their score, and are explored once the rest is.
+The others are postponed, never dropped: they keep their score, and come after every
+other move when the playouts are shared out.
 """
 
 from __future__ import annotations
@@ -57,7 +59,7 @@ def bills(mover: Mover, marking: Mapping[str, float], taxes: Iterable[int] = ())
 
 
 def postponed(mover: Mover, moves: Sequence[tuple[tuple[str, ...], Mapping[str, float]]],
-              taxes: Iterable[int] = ()) -> set[int]:
+              taxes: Iterable[int] = (), values: Sequence[float] | None = None) -> set[int]:
     """The indices of the `moves` (the plays made, the position they lead to) that differ from others
     only by a number that changes nothing in kind."""
     groups: dict[tuple[str, ...], list[tuple[int, int]]] = defaultdict(list)
@@ -84,6 +86,8 @@ def postponed(mover: Mover, moves: Sequence[tuple[tuple[str, ...], Mapping[str, 
             there = now
             level[frozenset(t.id for t in owed if mover.with_mana(position, t) is not None)] = i
         kept |= set(level.values())
+        if values is not None:
+            kept.add(max((i for _, i in group), key=values.__getitem__))
         out |= {i for _, i in group} - kept
     return out
 

@@ -60,3 +60,14 @@ def test_the_least_number_that_wins_comes_first() -> None:
 def test_a_family_is_its_moves_without_their_numbers() -> None:
     assert family(("land:me:Peak", "cast:me:Drain:n4@Wolf")) == (("land:me:Peak", "cast:me:Drain:n@Wolf"), 4)
     assert family(("cast:me:Small",)) == (("cast:me:Small",), -1)
+
+
+def test_the_best_score_so_far_is_never_postponed() -> None:
+    net = build_petri_net([DRAIN], [WOLF])
+    mover = AndOrSearch(net, "me").all_my_moves
+    marking = {**initial_marking(net, active="me", step="main1", life=20),
+               "hand:me:Drain": 1, "hand:me": 1, "mana:me": 8, "mana:me:R": 8}
+    moves = [((steps[-1].transition,), after) for steps, after in mover.moves(marking, greedy_only=True)]
+    at = next(i for i, (names, _) in enumerate(moves) if family(names)[1] == 3)
+    assert at in postponed(mover, moves)
+    assert at not in postponed(mover, moves, values=[float(i == at) for i in range(len(moves))])
