@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import itertools
 import json
 import re
 import time
@@ -896,7 +897,7 @@ class ForgeReferenceAgent(Agent):
             # exile instants and sorceries first (delve payoffs count them).
             count = max(0, int(choice.get("minimum", 0)))
             exiled = sorted(cards, key=lambda item: (graveyard_keep_value(item[1]), item[0]))
-            selected = [instance_id for instance_id, _ in exiled[:count]]
+            selected = _with_types([i for i, _ in exiled], dict(cards), count, _exiled_types(decision))
         elif choice_kind == "cardOrder" and _all_on_top_of_our_library(decision, cards):
             # Reordering the top of our library (Ponder): the first card
             # chosen is drawn first, so order by the equity of drawing each.
@@ -1367,6 +1368,37 @@ LOSING_DESTINATIONS = (
     "surveilmove",
     "surveilgraveyard",
 )
+
+
+CARD_TYPES = ("Artifact", "Battle", "Creature", "Enchantment", "Instant", "Kindred", "Land", "Planeswalker", "Sorcery")
+
+
+def _exiled_types(decision: Decision) -> int:
+    """How many card types the cards exiled to escape must have among them (Nethergoyf), read from the IR of the
+    card being cast; 0 when its cost asks for a number of cards only."""
+    source = decision.game.card(decision.request_id.removeprefix("castingCost:").rpartition(":")[0])
+    for node in _ir_dicts(source.rules if source is not None else []):
+        asked = node.get("aggregateCondition")
+        if node.get("kind") == "exileGraveyardCards" and isinstance(asked, Mapping) and asked.get("kind") == "distinctCardTypesAtLeast":
+            count = asked.get("count")
+            return int(count.get("value") or 0) if isinstance(count, Mapping) else 0
+    return 0
+
+
+def _with_types(ordered: Sequence[str], cards: Mapping[str, Card], count: int, types: int) -> list[str]:
+    """The `count` first cards of `ordered`, or the fewest cards (the first ones among equals) with `types` card
+    types among them; when none has them, all: the Engine offered a cost that can be paid."""
+    if not types:
+        return list(ordered[:count])
+    of = {i: frozenset(t for t in CARD_TYPES if cards[i].is_type(t)) for i in ordered}
+    first: dict[frozenset[str], str] = {}
+    for i in ordered:
+        first.setdefault(of[i], i)
+    for size in range(1, types + 1):
+        for group in itertools.combinations(first.values(), size):
+            if len(frozenset().union(*(of[i] for i in group))) >= types:
+                return [*group, *(i for i in ordered if i not in group)][:max(count, size)]
+    return list(ordered)
 
 
 def _names_must_differ(decision: Decision, choice: Mapping[str, Any], minimum: int) -> bool:
