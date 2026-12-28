@@ -526,6 +526,18 @@ def _own_counter(node: Any) -> str | None:
     return counter
 
 
+def _mana_value(definition: Mapping[str, Any]) -> float:
+    """A card's mana value off the stack (CR 202.3): X is 0, a hybrid or Phyrexian symbol counts in full."""
+    given = definition.get("manaValue")
+    if isinstance(given, int | float) and not isinstance(given, bool):
+        return float(given)
+    total = 0.0
+    for symbol in re.findall(r"\{([^}]+)\}", str(definition.get("manaCost") or "").split("//")[0]):
+        parts = symbol.split("/")
+        total += max((float(p) for p in parts if p.isdigit()), default=0.0 if symbol in {"X", "Y", "Z"} else 1.0)
+    return total
+
+
 def _node_at(root: Any, path: str) -> Any:
     """The IR node at a provenance path (`rules[1].effects[0]`), or None."""
     node: Any = {"rules": root}

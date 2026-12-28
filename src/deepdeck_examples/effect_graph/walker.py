@@ -763,7 +763,7 @@ class CardWalker:
         aim at itself is left out (an under-approximation of its choices)."""
         performer = effect.get("performer") or {}
         each = self.players.get(str(performer.get("id", ""))) if performer.get("kind") == "boundValue" else None
-        if each is None or effect.get("kind") not in {"discardCards", "mill", "loseLife"}:
+        if each is None or effect.get("kind") not in {"discardCards", "mill", "loseLife", "drawCards"}:
             return effect
         if each.get("kind") == "chosenTargets":
             each = {"kind": "opponentsOf", "player": {"kind": "controllerOf", "object": {"kind": "self"}}}
@@ -1374,7 +1374,11 @@ class CardWalker:
                 continue
             self.chooser = other(self.side)
             try:
-                self.effect(_as_player(inner, theirs), f"{path}.effects[{e}]", optional)
+                done = _as_player(inner, theirs)
+                to = done.get("to") or {}
+                if ((to.get("player") or {}).get("object") or {}).get("kind") == "candidate":
+                    done = {**done, "to": {**to, "player": theirs}}  # (its owner's: that player's own cards)
+                self.effect(done, f"{path}.effects[{e}]", optional)
             finally:
                 self.chooser = None
 

@@ -94,6 +94,7 @@ from .effect_graph.petri_ir import _outside_game
 from .effect_graph.prune import Pruned, prune
 from .effect_graph.relaxed import Relaxation
 from .effect_graph.search import SearchResult, Step
+from .forge_reference import _puts_hand_on_library_top
 from .forge_reference import target_players as _target_players
 from .loop_shortcut import loop_shortcut_response
 from .net_planner import (
@@ -248,6 +249,9 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         """The discards the plan makes as its next move resolves (`_plan_discards`): (the card
         whose effect asks them, None for any; the card discarded; discarded instead of the whole
         count, "unless you discard ..."), in order."""
+        self._put_backs: list[str] = []
+        """The cards the plan puts back on top of my library as its next move resolves
+        (`_plan_put_backs`), the last one being the top one."""
         self._held_node: Node | None = None
         """The line's node `_held_line` found, for the decision being answered."""
         self._later: list[Step] = []
@@ -449,6 +453,7 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         self._dredge = _dredge_after(net, plan, step)
         self._convoke = _convoke_payment(net, plan, step)
         self._discards = _plan_discards(net, plan, step)
+        self._put_backs = _plan_put_backs(net, plan, step)
         start = next((i for i, s in enumerate(plan) if s is step), None)
         rest = [*plan[start + 1:], *self._later] if start is not None else []
         self._later = []
@@ -1420,6 +1425,7 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         self._equip = _equip_aim(net, steps, step)
         self._convoke = _convoke_payment(net, steps, step)  # the expectimax move's own payment
         self._discards = _plan_discards(net, steps, step)
+        self._put_backs = _plan_put_backs(net, steps, step)
         return self._matching(decision, net, step) or None
 
     def _match_actions(self, decision: Decision, net: PetriNet, step: Step) -> list[Action]:
@@ -1757,7 +1763,7 @@ class AdversarialPlannerAgent(NetPlannerAgent):
             super()._planned_sacrifice(decision) or self._planned_copy(decision) or \
             self._planned_colour(decision) or self._planned_trigger_target(decision) or \
             self._planned_trigger_player(decision) or self._planned_dredge(decision) or \
-            self._planned_return(decision) or self._planned_discards(decision) or \
+            self._planned_return(decision) or self._planned_discards(decision) or self._planned_put_backs(decision) or \
             self._planned_proliferate(decision) or self._planned_delve(decision) or \
             self._planned_trigger_order(decision) or self._planned_copy_target(decision)
         if planned is None and decision.kind == "resolutionChoice" and self._aimed is not None:
@@ -2017,6 +2023,35 @@ class AdversarialPlannerAgent(NetPlannerAgent):
                 return self._aimed_choice(decision, action, "planned.discard",
                                           f"{action.label or action.id}: the plan's discards.")
         return None
+
+    def _planned_put_backs(self, decision: Decision) -> DecisionResponse | None:
+        """The cards the plan puts back from my hand on top of my library (`_put_backs`): the selection that holds
+        exactly them, then their order, the first card given being the top one. Any other hand (the draws were not
+        the ones the plan saw) is left to the usual answer."""
+        choice = decision.choice or {}
+        kind = choice.get("kind")
+        if not self._put_backs or decision.kind != "resolutionChoice" or kind not in {"cardSelection", "cardOrder"}:
+            return None
+        if kind == "cardSelection" and not _puts_hand_on_library_top(decision, choice):
+            return None
+        shown = choice.get("candidateCardInstanceIds" if kind == "cardSelection" else "cardInstanceIds") or []
+        left, picked = [str(i) for i in shown], []
+        for name in reversed(self._put_backs):
+            found = next((i for i in left if name in _names(_card_name(decision, i))), None)
+            if found is None:
+                return None
+            left.remove(found)
+            picked.append(found)
+        if kind == "cardOrder":
+            if left:
+                return None
+            self._put_backs = []
+        elif not int(choice.get("minimum", 0)) <= len(picked) <= int(choice.get("maximum", len(shown))):
+            return None
+        self.counters["planned.putBack"] += 1
+        self._explanation = {"kind": decision.kind, "choice": ", ".join(str(_card_name(decision, i)) for i in picked),
+                             "reason": "The cards the plan puts back.", "netPlan": {"model": MODEL}}
+        return decision.choose_cards(*picked)
 
     def _planned_proliferate(self, decision: Decision) -> DecisionResponse | None:
         """A proliferate choice (of permanents, of players) as the net proliferates
@@ -2564,6 +2599,24 @@ def _plan_discards(net: PetriNet, plan: Sequence[Step], step: Step | None) -> li
         request = str(t.provenance.get("request") or "")
         source = _fold(request.split(":", 1)[1].split("@", 1)[0]) if request.startswith("discardUnless:") else None
         out += [(source, _fold(card), bool(t.provenance.get("instead")))] * max(1, s.times)
+    return out
+
+
+def _plan_put_backs(net: PetriNet, plan: Sequence[Step], step: Step | None) -> list[str]:
+    """The cards I put back on top of my library right after `step` in `plan` (before my next move), in order; none
+    when the plan does not name one of them."""
+    out: list[str] = []
+    start = next((i for i, s in enumerate(plan) if s is step), None)
+    for s in plan[start + 1:] if start is not None else ():
+        t = net.transitions[s.transition]
+        if t.kind not in NOT_ACTIONS:
+            break
+        if t.kind != "putBack" or t.side != "me" or t.provenance.get("putsBack") != "top":
+            continue
+        card = t.provenance.get("puts")
+        if not isinstance(card, str):
+            return []
+        out += [_fold(card)] * max(1, s.times)
     return out
 
 

@@ -57,7 +57,7 @@ from .petri_turn import rules_net
 from .petri_zones import BATTLEFIELD_ZONES, IN_PLAY_ZONES, KNOWN_DEPTH, KNOWN_DEPTH_CAP, _other
 
 BOUND_COUNTS = frozenset({"countPermanents", "countCards", "countPlayerCounters", "countOpponentCounters",
-                          "integer", "add", "multiply", "subtract", "devotion"})
+                          "integer", "add", "multiply", "subtract", "devotion", "manaValueOf"})
 """The kinds of a `bind` value read as a number (`_bindings`), not as objects."""
 
 
@@ -253,6 +253,7 @@ CREATURES: Mapping[str, Any] = {"kind": "cardTypeContains", "value": "Creature"}
 STATIC_FLAGS = ("entersTapped:", "staticKw:")
 """The places a static holds while its source is on the battlefield (`anthems_leave` takes them back)."""
 TARGET_POWER = "bound:target:power"
+TARGET_MANA = "bound:target:manaValue"
 """The amount of a life gain equal to the target's power, until `expand_targets` knows the target."""
 TOKEN_TIMES = "tokenTimes:"
 
@@ -626,6 +627,11 @@ class BuilderCore:
         self.edict_filters: dict[str, Any] = {}
         """Side to the filter of the creature it may owe (`edicts`)."""
         self.discard_unless: dict[str, tuple[str, Expr, Any]] = {}
+        self.later: dict[str, tuple[str, str, int, str, str, bool]] = {}
+        """Each delayed trigger that stands on its own (`later_triggers`): its place, then (side, card, ability, the
+        path of its effect, the step it waits for, in its controller's turn only)."""
+        self.delayed_how: dict[tuple[str, str, str], str] = {}
+        """How what a delayed trigger takes away leaves (`delayed_exiles`): "exile" or "sacrifice", for a card."""
         """A discard request with a way out ("discard two unless you discard a land"): its place
         to the discarding player, the count and the filter of the one card discarded instead."""
         self.combat_triggers: list[tuple[str, str, str, str]] = []
@@ -858,6 +864,8 @@ class BuilderCore:
             return self.quantity(bindings["values"][str(quantity.get("id"))], side)
         if (kind == "boundValue" or kind == "powerOf" and obj.get("kind") == "chosenTarget") and _target_power_life(scoped):
             return tokens(TARGET_POWER)  # one value per target (`expand_targets`)
+        if kind == "manaValueOf" and obj.get("kind") in {"chosenTarget", "singleBoundObject"}:
+            return tokens(TARGET_MANA)  # one value per target (`target_mana_values`)
         if kind in {"powerOf", "toughnessOf"} and obj.get("kind") == "self":
             # the source's own power or toughness: its creature kind's when the net tracks one,
             # else the printed value
