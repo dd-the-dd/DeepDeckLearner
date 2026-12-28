@@ -13,6 +13,7 @@ from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from typing import Any, NamedTuple
 
+from ..own_subtypes import with_own_subtypes
 from .game_pieces import paid_as_it_resolves, separate_modes
 from .petri_kinds import (
     BLOCKS_ONLY_FLYERS,
@@ -63,7 +64,7 @@ def _main_deck(deck: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
     for card in deck:
         if card.get("isSideboard") or str(card.get("section", "main")) in {"sideboard", "considering"}:
             continue
-        definition = paid_as_it_resolves(separate_modes(_definition(card)))
+        definition = paid_as_it_resolves(separate_modes(with_own_subtypes(_definition(card))))
         out += [definition] * max(1, int(card.get("quantity") or 1)) if "quantity" in card else [definition]
     return out
 
@@ -73,7 +74,7 @@ def _wished(deck: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
     the game", Burning Wish), one entry per copy; those of a sideboard card one of them takes, too."""
     from .cast_profile import _walk, matches
 
-    side = [_definition(c) for c in deck if (c.get("isSideboard") or str(c.get("section", "main")) == "sideboard")
+    side = [with_own_subtypes(_definition(c)) for c in deck if (c.get("isSideboard") or str(c.get("section", "main")) == "sideboard")
             and _definition(c).get("name") for _ in range(max(1, int(c.get("quantity") or 1)))]
     if not side:
         return []

@@ -794,12 +794,16 @@ class BuilderCore:
                     attached = self._attached_count(where)
                     if attached is not None:
                         return attached
-                    named = self._named_count(where, quantity.get("player") or objects.get("controller"), side)
-                    if named is not None:
-                        return named
+                    others = bool(quantity.get("excludeSource") or objects.get("excludeSource"))
+                    named = self._named_count(where, quantity.get("player") or objects.get("controller"), side, others)
                     name = {"lands": "lands", "creatures": "creatures", "artifacts": "artifacts"}.get(
                         battlefield_resource(where), "perms")
-                    return tokens(f"{name}:{side}")
+                    if quantity.get("allPlayers"):  # "for each Locus on the battlefield": both sides'
+                        theirs = self._named_count(where, {"kind": "opponentsOf"}, side)
+                        mine = self._named_count(where, None, side, others)
+                        return Lin(mine.const, (*mine.terms, *theirs.terms), floor=0.0) if mine is not None and theirs is not None \
+                            else Lin(0.0, tuple((1.0, f"{name}:{q}", False) for q in self.net.players), floor=0.0)
+                    return named if named is not None else tokens(f"{name}:{side}")
                 if zone in {"hand", "graveyard", "library", "exile"}:
                     short = {"hand": "hand", "graveyard": "gy", "library": "lib", "exile": "exile"}[zone]
                     whose = self._player_side((objects.get("zone") or quantity.get("zone") or {}).get("player"), side)
@@ -921,11 +925,12 @@ class BuilderCore:
             if entering is not None and entering[0] == side else 0
         return Lin(float(own), tuple(terms), floor=0.0)
 
-    def _named_count(self, where: Any, player: Any, side: str) -> Expr | None:
+    def _named_count(self, where: Any, player: Any, side: str, others: bool = False) -> Lin | None:
         """The permanents a filter finer than a card type accepts ("the number of Swamps you
         control"), counted on the battlefield places of the cards and creature kinds it accepts,
         of the player it names (its controller's unless an opponent's). None for a bare card type
-        or no filter, which the side's counts read; a filter no card meets counts 0."""
+        or no filter, which the side's counts read; a filter no card meets counts 0. A permanent whose
+        enter trigger counts is there too, unless it counts `others` (as `devotion`)."""
         from .graph import other
 
         if not isinstance(where, Mapping) or where.get("kind") in {None, "cardTypeContains"}:
@@ -942,7 +947,10 @@ class BuilderCore:
             definition = self.definitions.get(q, {}).get(card)
             if definition is not None and self._matches(definition, where):
                 terms.append((1.0, place, False))
-        return Lin(0.0, tuple(terms), floor=0.0)
+        entering = self._entering
+        there = entering is not None and not others and entering[0] == q and \
+            self._matches(self.definitions.get(q, {}).get(entering[1]) or {}, where)
+        return Lin(1.0 if there else 0.0, tuple(terms), floor=0.0)
 
     def _bound_quantity(self, quantity: Mapping[str, Any], side: str) -> Expr | None:
         """A quantity read on the creature the ability sacrifices (its power or toughness: an

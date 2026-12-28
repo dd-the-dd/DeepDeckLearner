@@ -66,6 +66,7 @@ CODE_MODULES = (
     "effect_graph/matchup_report.py", "effect_graph/quantities.py", "effect_graph/routes.py",
     "effect_graph/spell_loops.py", "effect_graph/versus.py", "effect_graph/walker.py",
     "effect_graph/win.py",
+    "own_subtypes.py",
     "playbook/compiler.py", "playbook/hand_model.py", "playbook/inference.py", "playbook/sources.py",
 )
 """The modules a compiled playbook depends on, so the only ones in its code key: the compile's
