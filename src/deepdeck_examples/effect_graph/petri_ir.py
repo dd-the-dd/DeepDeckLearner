@@ -13,7 +13,7 @@ from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from typing import Any, NamedTuple
 
-from .game_pieces import separate_modes
+from .game_pieces import paid_as_it_resolves, separate_modes
 from .petri_kinds import (
     BLOCKS_ONLY_FLYERS,
     COMBAT_KEYWORDS,
@@ -63,7 +63,7 @@ def _main_deck(deck: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
     for card in deck:
         if card.get("isSideboard") or str(card.get("section", "main")) in {"sideboard", "considering"}:
             continue
-        definition = separate_modes(_definition(card))
+        definition = paid_as_it_resolves(separate_modes(_definition(card)))
         out += [definition] * max(1, int(card.get("quantity") or 1)) if "quantity" in card else [definition]
     return out
 
@@ -417,6 +417,8 @@ def _dig(rule: Any) -> Dig | None:
     orders = {str(e.get("id")) for e in nodes if e.get("kind") == "chooseOrder" and among in repr(e.get("objects"))}
     rest = next((m for m in moves if id(m) not in used and
                  (among in repr(m.get("cards")) or str((m.get("cards") or {}).get("decisionId")) in orders)), None)
+    if not takes and (turned := _turned_by(nodes, look[0])) is not None:
+        return Dig(look[1]["count"], (Take(1, None, True, turned[0], "turns", ""),), "top", turned[1])
     if not takes or rest is None:
         return None
     away = rest.get("to") or {}
@@ -424,6 +426,20 @@ def _dig(rule: Any) -> Dig | None:
     if where not in {"bottom", "graveyard"}:
         return None
     return Dig(look[1]["count"], tuple(takes), where, frozenset({*used, id(rest)}))
+
+
+def _turned_by(nodes: Sequence[Mapping[str, Any]], looked: str) -> tuple[Any, frozenset[int]] | None:
+    """"If an instant or sorcery card is revealed this way, transform this" (Delver): the filter of the card looked at
+    that turns the ability's source over, and the effects this reads."""
+    for node in nodes:
+        test, then = node.get("condition") or {}, node.get("then") or []
+        counted = ((test.get("left") or {}).get("objects") or {}) if test.get("kind") == "compare" else {}
+        if node.get("kind") == "conditional" and not node.get("else") and test.get("operator") == ">=" and \
+                (test.get("right") or {}).get("value") == 1 and counted.get("kind") == "filterObjects" and \
+                (counted.get("objects") or {}).get("binding") == looked and len(then) == 1 and \
+                then[0].get("kind") == "transformPermanent" and (then[0].get("object") or {}).get("kind") == "self":
+            return counted.get("where"), frozenset({id(node), id(then[0])})
+    return None
 
 
 def _mill_dig(nodes: Sequence[Mapping[str, Any]]) -> Dig | None:

@@ -272,6 +272,10 @@ class PetriNet:
         self._anchors: dict[str | None, list[tuple[int, Transition]]] = {}
         self.kernel: Any = None
         """The compiled integer net (`netkernel.attach`); None: the Python code below runs."""
+        self.cast_counts: dict[str, tuple[str, bool, frozenset[str] | None]] = {}
+        """Per place that counts spells cast: (by whom, this game or this turn, the cards counted or None for all)."""
+        self.fired_once: dict[str, tuple[str, str]] = {}
+        """Per `fired:` place of a trigger limited to once each turn, its card's only trigger: (side, card)."""
         self.wished: dict[str, float] = {}
         """`side:<player>:<card>` -> its copies in the sideboard, for the cards a wish can take."""
         self.full: PetriNet | None = None

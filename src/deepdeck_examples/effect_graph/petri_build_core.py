@@ -476,6 +476,8 @@ class BuilderCore:
         self.gives: dict[str, tuple[str, str, Give]] = {}
         """The requests of the cards given to cast for free (`giveReq:side:card:...`): whose, the source, which (`given_casts`)."""
         self.nth_draws: dict[str, tuple[str, int]] = {}
+        self.nth_casts: dict[str, tuple[str, int]] = {}
+        """Per trigger place on the Nth spell a player casts: (the place that counts those before it, N)."""
         """Triggers on a player's Nth card drawn in a turn: their place, (whose draws, N) (`draw_signals`)."""
         self.free_when: list[tuple[str, str, str, Mapping[str, Any]]] = []
         """Alternative costs with a condition (`free_cost_gates`): side, card, how their casts' names start, the condition."""
@@ -592,6 +594,8 @@ class BuilderCore:
                     break
         self.listeners: dict[str, list[tuple[str, str, str]]] = defaultdict(list)
         self.enter_suppressions: list[tuple[str, str, str, str, Any]] = []
+        self.given_up_if: dict[str, tuple[str, Any]] = {}
+        """Per placeholder of a quantity read on a sacrificed creature that passes a filter: (stat, filter)."""
         self.abilities_lost: set[str] = set()
         """The places of the statics by which every creature loses its abilities (`_lose_abilities`)."""
         self._putting: dict[int, tuple[Mapping[str, Any], bool]] = {}
@@ -954,6 +958,11 @@ class BuilderCore:
         obj: Mapping[str, Any] = named if isinstance(named, Mapping) else {}
         if kind in {"powerOf", "toughnessOf"} and obj.get("kind") == "sacrificed":
             stat = str(quantity.get("stat") or ("power" if kind == "powerOf" else "toughness"))
+            if quantity.get("where"):
+                # nothing unless the creature given up passes the filter ("if it was a Hamster, draw X")
+                place = f"bound:{stat}:if:{repr(quantity['where'])}"
+                self.given_up_if[place] = (stat, quantity["where"])
+                return tokens(place)
             return tokens(f"bound:{stat}")
         scoped = self.definitions.get(self._scope[0], {}).get(self._scope[1]) or {}
         if kind == "decisionResult" and str(quantity.get("decisionId")) == X_DECISION and \
@@ -1264,9 +1273,29 @@ class BuilderCore:
         created = [(spec["pending"], tokens(listener)) for listener, spec in self.installed.items()
                    if spec["event"].get("kind") == "spellCast" and side in self.event_sides(spec["event"], spec["side"])
                    and self._matches(definition, spec["event"].get("where"))]
-        return [*((place, weight) for place, weight in self.signal(f"spellCast:{side}")
+        return [*((place, Least(weight, self._nth(*self.nth_casts[place])) if place in self.nth_casts else weight)
+                  for place, weight in self.signal(f"spellCast:{side}")
                   if place.split("@", 1)[0] not in self.cast_filters
                   or self._matches(definition, self.cast_filters[place.split("@", 1)[0]])), *created]
+
+    @staticmethod
+    def _nth(counted: str, n: int) -> Expr:
+        """A gate that holds as the Nth thing `counted` counts happens: N - 1 did before it."""
+        return Least(Lin(BIG_GUARD * (2 - n), ((BIG_GUARD, counted, False),), floor=0.0),
+                     Lin(BIG_GUARD * n, ((-BIG_GUARD, counted, False),), floor=0.0))
+
+    def count_casts(self, side: str, period: str, where: Any) -> str:
+        """The place that counts the spells `side` cast this turn (or this game), those a filter accepts
+        (`counted_casts`, `net.cast_counts`): the storm count without a filter."""
+        if period != "game" and not where:
+            return f"storm:{side}"
+        key = "" if not where else ":" + repr(sorted(
+            name for name, d in self.definitions.get(side, {}).items() if self._matches(d, where)))
+        place = self.net.place(f"{'castThisGame' if period == 'game' else 'castOf'}:{side}{key}", "counter", side,
+                               conserved=False)
+        self.net.cast_counts[place] = (side, period == "game", None if not where else frozenset(
+            name for name, d in self.definitions.get(side, {}).items() if self._matches(d, where)))
+        return place
 
     @staticmethod
     def event_sides(event: Mapping[str, Any], side: str) -> list[str]:

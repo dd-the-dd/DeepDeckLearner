@@ -185,15 +185,36 @@ def marking_from_decision(net: PetriNet, decision: Mapping[str, Any], *,
             marking[f"drawnThisTurn:{side}"] = float(sum(
                 _number((e.get("detail") or {}).get("count", 1)) for e in turn_events
                 if e.get("kind") == "cardDrawn" and str(e.get("playerId")) == str(sides.get(side, {}).get("id"))))
+    named = {str(card.get("instanceId")): faces.get(_card_name(card), _card_name(card))
+             for zone in ([item.get("card") for item in observation.get("stack") or [] if isinstance(item, Mapping)],
+                         *(z for p in players for z in p.values())) if isinstance(zone, list)
+             for card in zone if isinstance(card, Mapping) and card.get("instanceId") and not _hidden_card(card)} \
+        if net.cast_counts or net.fired_once or any(p.startswith("installed:") for p in net.places) else {}
+    for place, (side, name) in net.fired_once.items():
+        marking[place] = float(sum(
+            e.get("kind") == "triggeredAbilityResolved" and named.get(str(e.get("cardInstanceId"))) == name
+            and str(e.get("playerId")) == str(sides.get(side, {}).get("id")) for e in turn_events))
     died_this_turn = Counter(str(e.get("playerId")) for e in observation.get("events") or []
                              if isinstance(e, Mapping) and e.get("kind") == "permanentDied"
                              and e.get("turnNumber") == turn and (e.get("detail") or {}).get("wasCreature"))
     for side in net.players:
         player = sides.get(side, {})
-        if f"castThisGame:{side}" in net.places:
-            marking[f"castThisGame:{side}"] = float(sum(
-                e.get("kind") == "spellCast" and str(e.get("playerId")) == str(player.get("id"))
-                for e in observation.get("events") or [] if isinstance(e, Mapping)))
+        cast = [e for e in observation.get("events") or [] if isinstance(e, Mapping) and e.get("kind") == "spellCast"
+                and str(e.get("playerId")) == str(player.get("id"))]
+        marking[f"storm:{side}"] = float(sum(e.get("turnNumber") == turn for e in cast))
+        for place, (caster, game, names) in net.cast_counts.items():
+            if caster == side:
+                marking[place] = float(sum(
+                    (game or e.get("turnNumber") == turn) and (names is None or named.get(str(e.get("cardInstanceId"))) in names)
+                    for e in cast))
+        # what an effect installed for the turn ("whenever you cast a creature spell this turn"): once per time it resolved
+        for place in [p for p in net.places if p.startswith(f"installed:{side}:")]:
+            marking[place] = float(sum(
+                e.get("kind") in {"spellResolved", "activatedAbilityResolved"} and str(e.get("playerId")) == str(player.get("id"))
+                and place.startswith(f"installed:{side}:{named.get(str(e.get('cardInstanceId')))}:") for e in turn_events))
+        if (gone := sum(e.get("kind") == "permanentLeftBattlefield" and str(e.get("playerId")) == str(player.get("id"))
+                        for e in turn_events)):
+            marking[f"leftThisTurn:{side}"] = float(gone)
         if attackers_this_turn.get(str(player.get("id"))):
             marking[f"attacked:{side}"] = float(attackers_this_turn[str(player.get("id"))])
         if died_this_turn.get(str(player.get("id"))):

@@ -693,6 +693,8 @@ class AbilitiesBuilder(CastsBuilder):
                 label = f"step:{step}" if side in sides else f"step:{step}@{other(side)}"
             elif kind in {"spellCast", "landPlayed"} or (kind == "permanentEntered"):
                 label = None
+                if kind == "spellCast" and item.get("opponentOfSourceController"):
+                    sides = [other(side)]
             elif kind in LEAVE_EVENTS and not item.get("damagedBySourceThisTurn"):
                 label = "dies" if kind == "permanentDied" else "leaves the battlefield"
             elif kind in PLAYER_EVENTS:
@@ -755,8 +757,18 @@ class AbilitiesBuilder(CastsBuilder):
                     self.listeners[f"spellCast:{s}"].append((places[s], side, name))
                     if (zone := item.get("fromZone") or item.get("fromZoneNot")) is not None:
                         self.cast_origins[places[s]] = (item.get("fromZone") is not None, str(zone))
+                    asked = rule.get("condition") or {}
                     if item.get("where"):
                         self.cast_filters[places[s]] = item["where"]  # the spells it watches (`cast_signal`)
+                    if (n := _number(item.get("spellCastOrdinal"))) >= 1:
+                        self.nth_casts[places[s]] = (self.count_casts(
+                            s, str(item.get("spellCastOrdinalPeriod")), item.get("where")), int(n))
+                    elif asked.get("kind") == "spellCastOrdinal" and (asked.get("spell") or {}).get("kind") == "triggeringSpell":
+                        # "if it's the second creature spell you cast this turn"
+                        if asked.get("where"):
+                            self.cast_filters[places[s]] = asked["where"]
+                        self.nth_casts[places[s]] = (self.count_casts(
+                            s, str(asked.get("period")), asked.get("where")), int(_number(asked.get("ordinal"))))
             elif kind in {"landPlayed", "permanentEntered"}:
                 # listening since `watch_enters` (a graveyard trigger zone, `from_graveyard`, too)
                 from .walker import _types_in
@@ -960,8 +972,11 @@ class AbilitiesBuilder(CastsBuilder):
         if (rule.get("triggerLimit") or {}).get("kind") == "onceEachTurn":
             # "this ability triggers only once each turn": its first resolution of the turn (one
             # per copy in play) does it, the others nothing. A position read in the middle of a
-            # turn does not say it already did: it may do it once more there
+            # turn says so when it is the card's only trigger (its events name the card alone)
             fired = self.net.place(f"fired:{side}:{name}:{index}", "rule", side, conserved=False)
+            if sum(isinstance(r, Mapping) and r.get("kind") == "triggeredAbility"
+                   for r in self.definitions[side][name].get("rules") or []) == 1:
+                self.net.fired_once[fired] = (side, name)
             copies = tuple((1.0, p, False) for _, p, _ in self.on_battlefield(side, name).terms)
             t.guards.append(Guard(fired, "<=", Lin(-1.0, copies, floor=0.0)))
             t.outputs.append((fired, const(1)))
@@ -1377,9 +1392,7 @@ class AbilitiesBuilder(CastsBuilder):
     def _nth_draw(self, place: str) -> Expr:
         """A gate that holds as the Nth card of the turn is drawn: N - 1 were drawn before it."""
         side, n = self.nth_draws[place]
-        drawn = f"drawnThisTurn:{side}"
-        return Least(Lin(BIG_GUARD * (2 - n), ((BIG_GUARD, drawn, False),), floor=0.0),
-                     Lin(BIG_GUARD * n, ((-BIG_GUARD, drawn, False),), floor=0.0))
+        return self._nth(f"drawnThisTurn:{side}", n)
 
     def turn_draws(self) -> None:
         """The place that counts a player's cards drawn this turn, for the triggers on the Nth one (`nth_draws`). Run
@@ -1410,6 +1423,16 @@ class AbilitiesBuilder(CastsBuilder):
                 outputs=[*t.outputs, *entry], reads=list(t.reads), guards=list(t.guards), resets=list(t.resets),
                 transfers=list(t.transfers), provenance={**t.provenance, "turnsOver": after}))
         return out
+
+    def turned_by_digs(self) -> None:
+        """The permanent a card looked at turns over (`_turned_by`): done at once, wherever it is on the battlefield."""
+        for place in [p for p in self.net.places if p.startswith("turns:")]:
+            _, side, name = place.split(":", 2)
+            if name in self.backs.get(side, {}):
+                for t in self._other_face(Transition(
+                        f"turns:{side}:{name}", "clear", side, name, f"{name} transforms", urgent=True,
+                        inputs=[(place, const(1))], provenance={"card": name}), side, name, "transforms"):
+                    self.net.add(t)
 
     def damage_dealt(self) -> None:
         """The damage dealt to a player this turn (`damaged:side`), for the abilities that ask how much: from every combat

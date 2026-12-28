@@ -46,6 +46,79 @@ def separate_modes(definition: Mapping[str, Any]) -> Mapping[str, Any]:
     return {**definition, "rules": [read(rule, most) if (most := repeats(rule)) else rule for rule in rules]}
 
 
+def paid_as_it_resolves(definition: Mapping[str, Any]) -> Mapping[str, Any]:
+    """An activated ability whose effect is "(you may) sacrifice a creature; when you do, ..." is read as one that
+    costs that sacrifice: what follows is its effect, with the target chosen then and the power of the creature
+    given up (`sacrificed`). A process that may start over is read once (a repeat needs the card milled). Any
+    other card is returned as it is."""
+    rules = definition.get("rules") or []
+    read = [_sacrifice_first(rule) if isinstance(rule, Mapping) and rule.get("kind") == "activatedAbility" else rule
+            for rule in rules]
+    return definition if all(new is old for new, old in zip(read, rules, strict=True)) else {**definition, "rules": read}
+
+
+def _sacrifice_first(rule: Mapping[str, Any]) -> Mapping[str, Any]:
+    effects = rule.get("effects") or []
+    first = effects[0] if len(effects) == 1 and isinstance(effects[0], Mapping) else {}
+    if first.get("kind") == "repeatableProcess":
+        once = [e for e in first.get("effects") or [] if "'repeatProcess'" not in repr(e)]
+        return {**rule, "effects": once} if any(e.get("kind") == "createTokens" for e in once) else rule
+    if first.get("kind") == "optionalPayCostPerformEffects" and not first.get("declineEffects"):
+        given, then = first.get("cost") or {}, first.get("effects") or []
+    elif first.get("kind") == "performAction":
+        given, then = first.get("action") or {}, first.get("onPerformed") or []
+    else:
+        return rule
+    count = given.get("count") or {"kind": "integer", "value": 1}
+    if given.get("kind") not in {"sacrificePermanent", "sacrificePermanents"} or len(then) != 1 or \
+            count != {"kind": "integer", "value": 1} or then[0].get("kind") != "createReflexiveTrigger":
+        return rule
+    follows = then[0].get("ability") or {}
+    bound = str(given.get("bind") or "")
+    chosen: dict[str, Any] = {}
+    done = []
+    for effect in follows.get("effects") or []:
+        if effect.get("kind") == "bind":
+            chosen[str(effect.get("id"))] = effect.get("value")
+        else:
+            done.append(effect)
+
+    def given_up(node: Any, where: Any = None) -> Any:
+        if isinstance(node, list):
+            return [each for item in node for each in _flat(given_up(item, where))]
+        if not isinstance(node, Mapping):
+            return node
+        if node.get("kind") == "boundValue" and str(node.get("id")) in chosen:
+            return given_up(chosen[str(node["id"])], where)
+        obj = node.get("object") or {}
+        if node.get("kind") in {"powerOf", "toughnessOf"} and isinstance(obj, Mapping) and bound and \
+                str(obj.get("binding")) == bound:
+            return {"kind": node["kind"], "object": {"kind": "sacrificed"}, **({"where": where} if where else {})}
+        test = node.get("condition") or {}
+        if node.get("kind") == "conditional" and not node.get("else") and bound and where is None and \
+                test.get("kind") == "objectMatchesFilter" and str((test.get("object") or {}).get("binding")) == bound:
+            return given_up(node.get("then") or [], test.get("where"))  # "if it was a Hamster, draw X"
+        return {key: given_up(value, where) for key, value in node.items()}
+
+    declared = rule.get("declaration") or {"kind": "castingDeclaration"}
+    choice = {"id": GIVEN_UP, "kind": "chooseObjects", "quantity": {"kind": "exactly", "value": count},
+              "candidates": {"kind": "permanents", "where": given.get("where"),
+                             "excludeSource": bool(given.get("excludeSource"))}}
+    return {**rule, "effects": given_up(done),
+            "costs": [*(rule.get("costs") or []), {"kind": "sacrificePermanent",
+                                                   "permanent": {"kind": "chosenObject", "id": GIVEN_UP}}],
+            "declaration": {**declared, "decisions": [
+                *(declared.get("decisions") or []), choice, *((follows.get("declaration") or {}).get("decisions") or [])]}}
+
+
+GIVEN_UP = "givenUpAsItResolves"
+"""The choice of the permanent sacrificed as an ability resolves (`paid_as_it_resolves`)."""
+
+
+def _flat(value: Any) -> list[Any]:
+    return value if isinstance(value, list) else [value]
+
+
 def _nth_mode(mode: Any, nth: int) -> str:
     return f"{mode}*{nth}" if nth > 1 else str(mode)
 
