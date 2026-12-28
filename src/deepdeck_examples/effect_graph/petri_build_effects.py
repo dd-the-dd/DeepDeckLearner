@@ -219,6 +219,18 @@ def _later_step(node: Any) -> tuple[str, bool] | None:
     return ENGINE_STEPS.get(str(node.get("step")), str(node.get("step"))), turn is not None
 
 
+def _pay_or_lose(node: Any) -> Any:
+    """The mana cost of "pay {3}{U}{U}. If you don't, you lose the game" (the Pacts), a delayed trigger's only effect."""
+    effects = (node.get("effects") or []) if isinstance(node, Mapping) else []
+    if len(effects) != 1 or effects[0].get("kind") != "optionalPayCostPerformEffects" or effects[0].get("effects"):
+        return None
+    cost, declined = effects[0].get("cost") or {}, effects[0].get("declineEffects") or []
+    if cost.get("kind") != "payMana" or [e.get("kind") for e in declined] != ["loseGame"] or \
+            (declined[0].get("player") or {}).get("kind") != "controllerOf":
+        return None
+    return cost.get("manaCost")
+
+
 def _in_later_trigger(definition: Mapping[str, Any], path: str) -> bool:
     """The effect at `path` is one of a delayed trigger the net plays at its step (`later_triggers`)."""
     parts = path.split(".")

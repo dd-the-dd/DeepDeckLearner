@@ -833,3 +833,19 @@ def test_a_card_that_dies_or_is_turned_over_brings_back_itself_only() -> None:
     m = _do(net, m, "trigger:me:Ghast:0")
     assert m["new:me:Ghast"] == 1 and not m.get("gy:me")
     assert [t.id for t in net.transitions.values() if t.kind == "activate" and t.card == "Engine"] == ["act:me:Engine:0:Engine"]
+
+
+def test_a_pact_is_paid_at_the_next_upkeep_or_the_game_is_lost() -> None:
+    pact = _spell("Pact", "{0}", {"kind": "drawCards", "count": _n(1), "player": ME}, {
+        "kind": "installDelayedStepTrigger", "controller": ME, "step": "upkeep", "turnOf": ME, "effects": [{
+            "kind": "optionalPayCostPerformEffects", "player": ME, "effects": [], "cost": {"kind": "payMana", "manaCost": "{1}{U}"},
+            "declineEffects": [{"kind": "loseGame", "player": ME}]}]})
+    net = build_petri_net([pact, ISLAND], [ISLAND])
+    due = next(p for p in net.places if p.startswith("trig:me:Pact:later:"))
+    at = {**_at(net), due: 1.0, "mana:me": 2.0, "mana:me:U": 1.0, "mana:me:C": 1.0}
+    paid, unpaid = (next(t for t in net.transitions.values() if t.card == "Pact" and "later" in t.id and
+                         t.id.endswith(":unpaid") == end and net.enabled(at, t)) for end in (False, True))
+    kept = net.settle(net.fire(at, paid.id))
+    assert not kept.get("mana:me") and not kept.get("Lost:me")
+    assert net.settle(net.fire(at, unpaid.id))["Lost:me"] == 1
+    assert not net.enabled({**at, "mana:me": 0.0, "mana:me:U": 0.0, "mana:me:C": 0.0}, paid)

@@ -17,6 +17,7 @@ from .petri_build_core import (
     TARGET_MANA,
     _token_extra,
 )
+from .petri_build_effects import _pay_or_lose
 from .petri_build_targets import TargetsBuilder
 from .petri_ir import (
     WAS_CAST,
@@ -970,6 +971,14 @@ class ZonesBuilder(TargetsBuilder):
                 f"trigger:{side}:{name}:later:{path}", "trigger", side, name, f"{name}: its delayed trigger ({step})",
                 inputs=[(pending, const(1)), *inputs], outputs=list(outputs),
                 provenance={"card": name, "ability": index, "path": path, "later": step})
+            due = _pay_or_lose(_node_at((self.definitions[side].get(name) or {}).get("rules"), path))
+            if due is not None:
+                self.net.add(replace(
+                    base, id=f"{base.id}:unpaid", label=f"{name}: {side} does not pay and loses the game", inputs=list(base.inputs),
+                    outputs=[(self.net.place(f"wins:{_other(side)}", "victory", _other(side)), const(1))],
+                    provenance={**base.provenance, "declined": True}))
+                arcs, base.generic = self.mana_cost_arcs(side, due)
+                base.inputs += arcs
             for variant in self.expand_picks(base, picks):
                 self.net.add(variant)
 
