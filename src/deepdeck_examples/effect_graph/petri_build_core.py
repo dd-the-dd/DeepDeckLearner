@@ -285,9 +285,9 @@ def _token_extra(weight: Expr) -> bool:
         any(place.startswith(TOKEN_TIMES) for _, place, _ in weight.b.terms)
 
 
-def _counters_entered_with(definition: Mapping[str, Any]) -> list[tuple[str, float]]:
+def _counters_entered_with(definition: Mapping[str, Any], sizes: bool = False) -> list[tuple[str, float]]:
     """The counters a permanent enters with whatever happens (two depletion counters, three mining counters):
-    (kind, number), but the kinds the net keeps elsewhere."""
+    (kind, number), but the kinds the net keeps elsewhere; `sizes`: the +1/+1 and -1/-1 ones only."""
     out = []
     for rule in definition.get("rules") or []:
         event = (rule.get("event") or {}) if isinstance(rule, Mapping) and rule.get("kind") == "replacementEffect" else {}
@@ -296,7 +296,7 @@ def _counters_entered_with(definition: Mapping[str, Any]) -> list[tuple[str, flo
             continue
         for effect in rule.get("replacement") or []:
             if isinstance(effect, Mapping) and effect.get("kind") == "putEnteringCounters" and \
-                    effect.get("counter") not in OWN_COUNTERS_ELSEWHERE and \
+                    (effect.get("counter") in {"+1/+1", "-1/-1"} if sizes else effect.get("counter") not in OWN_COUNTERS_ELSEWHERE) and \
                     (effect.get("count") or {}).get("kind") == "integer":
                 out.append((str(effect.get("counter")), _number(effect["count"].get("value"))))
     return out
@@ -448,6 +448,14 @@ class BuilderCore:
         """Per creature kind: the flags of a dies-return trigger granted to it, and whether it
         returns tapped (`granted_returns`)."""
         self.each_destroys: dict[str, tuple[tuple[str, ...], Any, str | None]] = {}
+        self.ready_etb: dict[str, list[Any]] = defaultdict(list)
+        """The enter triggers of a card that fire only when it enters untapped (`own_entries`)."""
+        self.cast_origins: dict[str, tuple[bool, str]] = {}
+        """Triggers on casts from a zone, or from any other (`from_elsewhere`): their place, (from it, the zone)."""
+        self.graveyard_etb: dict[str, list[tuple[int, Any, bool]]] = defaultdict(list)
+        """Enter triggers of a permanent that entered from a graveyard only: (ability, its arcs, it may be declined)."""
+        self.arrivals: list[dict[str, Any]] = []
+        """The triggers that watch cards put into a graveyard (`_arrival`): their place, side and card (`graveyard_arrivals`)."""
         self.untapped_entries: list[tuple[str, str, int]] = []
         """The triggers that untap what enters tapped (`untaps_entered`): whose, the card, the rule."""
         self.more_drawn: list[tuple[str, str, float, float]] = []
@@ -1079,6 +1087,9 @@ class BuilderCore:
         arcs += self.net.cards.get(f"{side}:{name}", {}).get("presence", [])
         arcs += [(self.net.place(f"pctr:{side}:{name}:{counter}", "counter", side), const(n))
                  for counter, n in _counters_entered_with(definition)]
+        if creature:  # the +1/+1 or -1/-1 counters its kind's size already counts: they may be removed or doubled
+            arcs += [(self.net.place(f"{'ctr' if counter == '+1/+1' else 'mctr'}:{side}:{name}", "rule", side), const(n))
+                     for counter, n in _counters_entered_with(definition, sizes=True)]
         if any(isinstance(r, Mapping) and (r.get("condition") or {}).get("kind") == "sourceNeedsEcho"
                for r in definition.get("rules") or []):
             arcs.append((self.net.place(f"echo:{side}:{name}", "rule", side, conserved=False), const(1)))

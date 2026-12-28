@@ -171,3 +171,25 @@ def test_the_tree_takes_the_best_of_the_cards_a_dig_shows(monkeypatch: pytest.Mo
     assert order["me"] == ["Bog", "Bear", "Bog", "Dig"] and not any(p.startswith("dig") for p in after)
     order = {"me": ["Bog", "Bog", "Dig", "Bear"], "opponent": []}
     assert tree.fouille(root, order).get("hand:me:Bear", 0) == 0 and order["me"][0] == "Bear"
+
+
+def test_the_tree_names_the_cards_a_mill_turns_over() -> None:
+    you = {"kind": "controllerOf", "object": {"kind": "self"}}
+    mill = {"name": "Mill", "typeLine": "Sorcery", "manaCost": "{B}", "rules": [{
+        "kind": "spellAbility", "source": {"kind": "self"},
+        "effects": [{"kind": "mill", "count": {"kind": "integer", "value": 2}, "player": you}]}]}
+    moth = {"name": "Moth", "typeLine": "Creature", "manaCost": "{U}", "power": "1", "toughness": "1", "rules": [{
+        "kind": "triggeredAbility", "source": {"kind": "self"},
+        "event": {"kind": "eventPattern", "lemma": "move", "from": "library", "to": "graveyard", "subject": {"object": {"kind": "self"}}},
+        "effects": [{"kind": "optionalEffects", "player": you, "effects": [
+            {"kind": "moveCards", "cards": {"kind": "self"}, "to": {"kind": "battlefield", "player": you}}]}]}]}
+    net = build_petri_net([mill] * 4 + [moth] * 4 + [BOG] * 10, [BEAR] * 10 + [BOG] * 10)
+    share = WinShare(AndOrSearch(net, "me"), Potential(net, DeckLines(())))
+    tree = TurnTree(share, Counter(), [mill, moth, BOG], [BEAR, BOG])
+    root = {**initial_marking(net, active="me", step="main1", life=20), "hand:me": 1.0, "hand:me:Mill": 1.0, "mana:me": 1.0,
+            "mana:me:B": 1.0, "lib:me": 6.0, "lib:me:Moth": 2.0, "lib:me:Bog": 4.0}
+    tree.root, tree.base = root, tree.anonymes(root)
+    order = {"me": ["Bog", "Moth", "Bog", "Moth", "Bog", "Bog"], "opponent": []}
+    after = tree.pioche(net.settle(net.fire(root, "cast:me:Mill")), order)
+    assert (after["lib:me"], after["lib:me:Moth"], after["lib:me:Bog"], after["gy:me:Bog"]) == (4, 1, 3, 1)
+    assert after["new:me:Moth"] == 1 and order["me"] == ["Bog", "Moth", "Bog", "Bog"]

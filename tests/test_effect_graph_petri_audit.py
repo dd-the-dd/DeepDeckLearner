@@ -725,3 +725,127 @@ def test_an_effect_under_a_condition_on_counts_is_done_only_while_it_holds() -> 
         start = _with(net, {"hand": hand, "lib": ["Island"] * 9}, mana__me=1, mana__me__U=1)
         fired = net.fire(start, "cast:me:Visions")
         assert fired["drawReq:me"] == drawn, hand
+
+
+def _entry(replacement: Any, **rule: Any) -> dict[str, Any]:
+    return {"kind": "replacementEffect", "source": SELF, "event": {"kind": "wouldEnterBattlefield", "object": SELF},
+            "replacement": [replacement], **rule}
+
+
+ENTERS_TAPPED = {"kind": "setEnteringState", "object": SELF, "tapped": True}
+
+
+def test_a_land_enters_untapped_for_two_life_or_tapped() -> None:
+    vents = _card("Vents", "Land — Island", "", _entry(
+        {"kind": "conditional", "then": [ENTERS_TAPPED],
+         "condition": {"kind": "not", "operand": {"kind": "costWasPaid", "decisionId": "optionalLifePayment"}}},
+        decisions=[{"kind": "chooseWhetherToPay", "id": "optionalLifePayment", "player": ME,
+                    "cost": {"kind": "payLife", "amount": _n(2)}}]), _makes("{U}"))
+    net = build_petri_net([vents, ISLAND], [ISLAND])
+    start = _with(net, {"hand": ["Vents"]}, startLife__me=3)
+    tapped, ready = _do(net, start, "play:me:Vents"), _do(net, start, "play:me:Vents:untapped")
+    assert tapped["tapped:me:Vents"] == 1 and not tapped.get("lifeLost:me")
+    assert (ready["bf:me:Vents"], ready["lifeLost:me"], ready["lands:me"]) == (1, 2, 1) and not ready.get("tapped:me:Vents")
+    assert not net.enabled({**start, "startLife:me": 1.0}, net.transitions["play:me:Vents:untapped"])
+
+
+def test_a_land_enters_untapped_beside_three_islands_and_only_then_triggers() -> None:
+    three = {"kind": "compare", "operator": ">=", "right": _n(3), "left": {
+        "kind": "countPermanents", "player": ME, "where": {"kind": "subtypeContains", "value": "Island"}}}
+    back = {"kind": "moveCards", "cards": {"kind": "chosenTargets", "id": "spell"},
+            "to": {"kind": "library", "player": ME, "position": "top"}}
+    sanctuary = _card("Sanctuary", "Land — Island", "", _entry(ENTERS_TAPPED, condition={"kind": "not", "operand": three}), {
+        "kind": "triggeredAbility", "source": SELF,
+        "event": {"kind": "enterBattlefield", "object": SELF, "entryState": {"tapped": False}},
+        "declaration": {"kind": "castingDeclaration", "decisions": [
+            {"kind": "chooseTargets", "id": "spell", "minimum": 1, "maximum": 1, "candidates": {
+                "kind": "cards", "where": {"kind": "cardTypeContains", "value": "Instant"}, "zone": {"kind": "graveyard", "player": ME}}}]},
+        "effects": [{"kind": "optionalEffects", "player": ME, "effects": [back]}]}, _makes("{U}"))
+    net = build_petri_net([sanctuary, ISLAND, _spell("Shock", "{R}", {"kind": "drawCards", "count": _n(1), "player": ME})], [ISLAND])
+    start = _with(net, {"hand": ["Sanctuary"], "gy": ["Shock"]}, bf__me__Island=2, lands__me=2, perms__me=2)
+    assert _do(net, start, "play:me:Sanctuary")["tapped:me:Sanctuary"] == 1
+    assert not net.enabled(start, net.transitions["play:me:Sanctuary:untapped"])
+    third = {**start, "bf:me:Island": 3.0, "lands:me": 3.0, "perms:me": 3.0}
+    assert not net.enabled(third, net.transitions["play:me:Sanctuary"])
+    entered = _do(net, third, "play:me:Sanctuary:untapped")
+    assert entered["bf:me:Sanctuary"] == 1
+    move = next(t.id for t in net.transitions.values() if t.kind == "trigger" and t.card == "Sanctuary" and t.provenance.get("picks") == "Shock")
+    assert _do(net, entered, move)["lib:me:Shock"] == 1
+
+
+def test_a_mox_gives_the_colours_of_the_card_exiled_with_it() -> None:
+    held = {"kind": "cardsInZone", "where": {"kind": "not", "operand": {"kind": "cardTypeContains", "value": "Land"}},
+            "zone": {"kind": "hand", "player": ME}}
+    mox = _card("Mox", "Artifact", "{0}", {
+        "kind": "triggeredAbility", "source": SELF, "event": {"kind": "enterBattlefield", "object": SELF},
+        "effects": [{"kind": "optionalEffects", "player": ME, "effects": [
+            {"kind": "chooseCards", "id": "chosen", "from": held, "player": ME,
+             "count": {"kind": "minimum", "operands": [_n(1), {"kind": "countObjects", "objects": held}]}},
+            {"kind": "moveCards", "cards": {"kind": "decisionResult", "decisionId": "chosen"}, "linkToSource": True,
+             "to": {"kind": "exile", "player": {"kind": "ownerOf", "object": {"kind": "candidate"}}}}]}]},
+        _makes({"kind": "linkedExiledCardColors", "amount": 1, "object": {"kind": "cardExiledWithSource", "link": "pair"}}))
+    gold = _spell("Gold", "{R}{G}", {"kind": "drawCards", "count": _n(1), "player": ME})
+    net = build_petri_net([mox, gold, ISLAND], [ISLAND])
+    entered = _do(net, _with(net, {"hand": ["Mox", "Gold", "Island"]}), "cast:me:Mox")
+    assert entered["hand:me"] == 2 and "trigger:me:Mox:0:Island" not in net.transitions
+    lent = _do(net, entered, "trigger:me:Mox:0:Gold")
+    assert (lent["hand:me"], lent["exile:me"]) == (1, 1)
+    assert _do(net, lent, "mana:me:Mox:1:R")["mana:me:R"] == 1 and _do(net, lent, "mana:me:Mox:1:G")["mana:me:G"] == 1
+    bare = _do(net, entered, "trigger:me:Mox:0:declined")
+    assert not any(t.kind == "mana" and t.card == "Mox" and net.enabled(bare, t) for t in net.transitions.values())
+
+
+def _moved(to: str, owner: dict = ME, **event: object) -> dict:
+    return {"kind": "eventPattern", "lemma": "move", "to": "graveyard", "subject": {"object": {"kind": "cards", "owner": owner, "where": {
+        "kind": "cardTypeContains", "value": to}}}, **event}
+
+
+BACK = {"kind": "moveCards", "cards": SELF, "from": {"kind": "graveyard", "player": ME}, "to": {"kind": "battlefield", "player": ME}}
+
+
+def test_a_creature_loses_a_minus_counter_when_a_land_goes_to_the_graveyard() -> None:
+    shade = _card("Shade", "Creature", "{B}", {
+        "kind": "replacementEffect", "source": SELF, "event": {"kind": "wouldEnterBattlefield", "object": SELF},
+        "replacement": [{"kind": "putEnteringCounters", "counter": "-1/-1", "count": _n(2)}]}, {
+        "kind": "triggeredAbility", "source": SELF, "event": _moved("Land", aggregation="oneOrMore"),
+        "effects": [{"kind": "removeCounters", "count": 1, "counter": "-1/-1", "permanent": SELF}]}) | {"power": "4", "toughness": "4"}
+    mine = _card("Mine", "Land", None, {
+        "kind": "activatedAbility", "source": SELF, "costs": [{"kind": "sacrificePermanent", "permanent": SELF}],
+        "effects": [{"kind": "gainLife", "amount": _n(1), "player": ME}]})
+    net = build_petri_net([shade, mine, ISLAND], [ISLAND])
+    assert (net.kinds[("me", "Shade")]["power"], net.kinds[("me", "Shade")]["toughness"]) == (2.0, 2.0)
+    m = _do(net, _with(net, {"hand": ["Shade"], "mana": {"B": 1}, "bf": ["Mine"]}), "cast:me:Shade")
+    assert m["mctr:me:Shade"] == 2
+    m = net.settle(_do(net, m, "act:me:Mine:0"))
+    assert (m["mctr:me:Shade"], m["boost:me:Shade"], m["tough:me:Shade"]) == (1, 1, 1)
+
+
+def test_a_card_that_dies_or_is_turned_over_brings_back_itself_only() -> None:
+    ghast = _card("Ghast", "Creature", "{B}", {
+        "kind": "triggeredAbility", "source": SELF, "triggerZone": "graveyard",
+        "event": {"kind": "permanentEntered", "player": ME, "where": {"kind": "cardTypeContains", "value": "Land"}},
+        "effects": [{"kind": "optionalEffects", "player": ME, "effects": [BACK]}]})
+    engine = _card("Engine", "Artifact", "{1}", {
+        "kind": "activatedAbility", "source": SELF, "activationZone": "graveyard", "costs": [{"kind": "payMana", "manaCost": "{B}"}],
+        "effects": [BACK]})
+    net = build_petri_net([ghast, engine, ISLAND], [ISLAND])
+    m = _do(net, _with(net, {"hand": ["Island"], "gy": ["Ghast"]}), "play:me:Island")
+    m = _do(net, m, "trigger:me:Ghast:0")
+    assert m["new:me:Ghast"] == 1 and not m.get("gy:me")
+    assert [t.id for t in net.transitions.values() if t.kind == "activate" and t.card == "Engine"] == ["act:me:Engine:0:Engine"]
+
+
+def test_a_pact_is_paid_at_the_next_upkeep_or_the_game_is_lost() -> None:
+    pact = _spell("Pact", "{0}", {"kind": "drawCards", "count": _n(1), "player": ME}, {
+        "kind": "installDelayedStepTrigger", "controller": ME, "step": "upkeep", "turnOf": ME, "effects": [{
+            "kind": "optionalPayCostPerformEffects", "player": ME, "effects": [], "cost": {"kind": "payMana", "manaCost": "{1}{U}"},
+            "declineEffects": [{"kind": "loseGame", "player": ME}]}]})
+    net = build_petri_net([pact, ISLAND], [ISLAND])
+    due = next(p for p in net.places if p.startswith("trig:me:Pact:later:"))
+    at = {**_at(net), due: 1.0, "mana:me": 2.0, "mana:me:U": 1.0, "mana:me:C": 1.0}
+    paid, unpaid = (next(t for t in net.transitions.values() if t.card == "Pact" and "later" in t.id and
+                         t.id.endswith(":unpaid") == end and net.enabled(at, t)) for end in (False, True))
+    kept = net.settle(net.fire(at, paid.id))
+    assert not kept.get("mana:me") and not kept.get("Lost:me")
+    assert net.settle(net.fire(at, unpaid.id))["Lost:me"] == 1
+    assert not net.enabled({**at, "mana:me": 0.0, "mana:me:U": 0.0, "mana:me:C": 0.0}, paid)

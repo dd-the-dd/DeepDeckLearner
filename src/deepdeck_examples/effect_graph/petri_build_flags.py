@@ -13,9 +13,10 @@ from collections.abc import Mapping
 from dataclasses import replace
 
 from .petri_build_stack import StackBuilder
-from .petri_ir import KEYWORD_COUNTERS, _is_type, _keywords
+from .petri_ir import KEYWORD_COUNTERS, _is_type, _keywords, _own_entry
 from .petri_kinds import UNKNOWN_KINDS, in_play_places, power_of, toughness_of
 from .petri_net import BIG_GUARD, ORDER, Expr, Guard, Least, Lin, Transition, Unless, const, tokens
+from .petri_turn import life_payable
 from .petri_zones import BATTLEFIELD_ZONES, IDLE_ZONES, PRIORITY_MOVES, sorcery_window
 
 INDESTRUCTIBLE = "indestructible"
@@ -186,6 +187,47 @@ class FlagsBuilder(StackBuilder):
         target = str(t.provenance.get("target"))
         return next((k for p, _ in t.inputs if (k := self._kind_in(p)) is not None and k[1] == target
                      and any(place.startswith(f"gy:{k[0]}") for place, _ in t.outputs)), None)
+
+    def own_entries(self) -> None:
+        """"You may pay 2 life. If you don't, it enters tapped", "it enters tapped unless you control ..." (`_own_entry`):
+        each move that puts the card there tapped has a second one where it enters untapped, the life paid or the
+        condition met, and its triggers that ask for that ("when it enters untapped", `ready_etb`). Run once every
+        move that puts a card onto the battlefield is made."""
+        asked = {(q, name): asks for q, cards in self.definitions.items() for name, d in cards.items()
+                 if _is_type(d, "Land") and (asks := _own_entry(d)) is not None}
+        read: dict[tuple[str, str], tuple[list[Guard], list[Guard]] | None] = {}
+        for t in list(self.net.transitions.values()) if asked else ():
+            for place, _ in list(t.outputs):
+                zone, _, rest = place.partition(":")
+                q, _, name = rest.partition(":")
+                if zone != "tapped" or (q, name) not in asked or not any(p == f"perms:{q}" for p, _ in t.outputs) or \
+                        any(p.split(":", 1)[-1] == rest and p.split(":", 1)[0] in IDLE_ZONES for p, _ in t.inputs):
+                    continue
+                tapped: list[Guard]
+                ready: list[Guard]
+                how, what = asked[q, name]
+                paid = [(f"lifeLost:{q}", const(what))] if how == "life" else []
+                if how == "life":
+                    tapped, ready = [], life_payable(q, [const(what)])
+                else:
+                    if (q, name) not in read:
+                        read[q, name] = self.condition_read(what, q, name, 0)
+                        if read[q, name] is None:
+                            self.net.unclassified["entersTapped:condition"] += 1
+                    if (found := read[q, name]) is None:
+                        continue
+                    tapped, ready = found
+                waits = [(self._pending_enter(q, name, f"ready{index}", ins, outs, more, optional=optional), const(1))
+                         for index, (ins, outs, more), optional in self.ready_etb.get(f"{q}:{name}", [])]
+                self.net.add(replace(
+                    t, id=f"{t.id}:untapped", inputs=list(t.inputs), reads=list(t.reads), resets=list(t.resets),
+                    transfers=list(t.transfers), guards=[*t.guards, *ready],
+                    outputs=[*((f"bf:{rest}" if p == place else p, x) for p, x in t.outputs), *paid, *waits],
+                    provenance={**t.provenance, "untapped": name}))
+                t.guards = [*t.guards, *tapped]
+                if how == "life":
+                    t.provenance = {**t.provenance, "tapped": name}
+                break
 
     def enters_tapped(self) -> None:
         """"Creatures your opponents control enter tapped" (`permanentsEnterTapped`, CR 614.13):

@@ -22,7 +22,7 @@ from .win_share import ATTACKS, NO_LANDMARKS, put_off
 
 
 class _Base:
-    def __init__(s,e,compte): s.e=e; s.net=e.net; s.c=compte; s.notes={}; s.coups={}; s.trace=None; s.coince=None; s.dus=[t for t in s.net.transitions.values() if (t.kind in('delve','discard','putBack') or t.provenance.get('owes')) and not t.urgent]; s.tirs=[t for t in s.net.transitions.values() if t.kind=='draw' and not t.provenance.get('digs')]; s.fouilles=s.carte_fouilles()
+    def __init__(s,e,compte): s.e=e; s.net=e.net; s.c=compte; s.notes={}; s.coups={}; s.trace=None; s.coince=None; s.base=None; s.dus=[t for t in s.net.transitions.values() if (t.kind in('delve','discard','putBack') or t.provenance.get('owes')) and not t.urgent]; s.tirs=[t for t in s.net.transitions.values() if t.kind=='draw' and not t.provenance.get('digs')]; s.fouilles=s.carte_fouilles()
     def note(s,root: Any,m: Any,q: str) -> float:
         k=marking_key(m)
         if k not in s.notes: s.notes[k]=s.e.signed(s.racine(root,m),m,"me")
@@ -153,9 +153,36 @@ class _Base:
             for p,d in((f"lib:{q}",-1),(f"lib:{q}:{c}",-1),(f"gy:{q}",1),(f"gy:{q}:{c}",1),(f"libOut:{q}",1)): n[p]=n.get(p,0)+d
         prises_i={i for i,_ in vues}; ordre[q]=[c for i,c in enumerate(L) if i not in prises_i]+([c for _,c in autres] if une.provenance["rest"]=="bottom" else [])
         return s.net.settle({k:v for k,v in n.items() if v and k!=f"known:{q}" and not k.startswith((f"digLeft:{cle}",f"top:{q}:"))})
+    def anonymes(s,m):
+        """Par joueur, les cartes parties de sa bibliotheque sans que le reseau les nomme, et celles de son cimetiere sans nom."""
+        T={}
+        for p,v in m.items():
+            z,_,r=p.partition(":")
+            if z in("lib","gy"):
+                q,_,c=r.partition(":")
+                if q in s.net.players: T[z,q]=T.get((z,q),0)+(v if c else -v)
+        return {q:(T.get(("lib",q),0),-T.get(("gy",q),0)) for q in s.net.players}
+    def meule(s,m,ordre):
+        """Les cartes qu'une meule vient de mettre au cimetiere: celles du dessus de cet ordre, par leur nom, et ce
+        que leur arrivee declenche (`net.arrivals`)."""
+        if s.base is None: return m
+        for q,(parties,tas) in s.anonymes(m).items():
+            k=int(min(parties-s.base[q][0],tas-s.base[q][1]))
+            if k<1: continue
+            n=dict(m)
+            for _ in range(k):
+                L=ordre[q]; i=next((i for i,c in enumerate(L) if n.get(f"lib:{q}:{c}",0)>=1),None)
+                if i is None: break
+                c=L[i]; ordre[q]=L[i+1:]; s.c["cartes meulees"]+=1
+                n[f"lib:{q}:{c}"]-=1; n[f"gy:{q}:{c}"]=n.get(f"gy:{q}:{c}",0)+1
+                for p,w,zone in s.net.arrivals.get((q,c),()):
+                    if zone!="battlefield": n[p]=n.get(p,0)+w.value(n)
+            m=s.net.settle({p:v for p,v in n.items() if v})
+        return m
     def pioche(s,m,ordre):
         """Les pioches et les capacites declenchees en attente. Chacun choisit la facon qui monte le plus sa note."""
         for _ in range(40):
+            m=s.meule(m,ordre)
             if any(p.startswith("lookReq:") and v>=1 for p,v in m.items()):
                 n=s.regarde(m,ordre)
                 if n is not None: m=n; continue
@@ -587,9 +614,11 @@ class TurnTree(_Base):
         """La position avec les cartes cachees de ce tirage."""
         cartes,ordre=tirage; m=dict(m)
         for p,n in cartes.items(): m[p]=m.get(p,0)+n
+        s.base=s.anonymes(m)
         return m,{k:list(v) for k,v in ordre.items()}
     def tours(s,m: Any,root: Any,ordre: Any,tours: int) -> tuple[float, int]:
         """Joue la fin de ce tour, puis les suivants: `tours` en tout."""
+        if s.base is None: s.base=s.anonymes(m)
         m=s.pioche(s.net.settle(m),ordre); o,i=s.e.where(m); T=1
         if len(s.notes)>20000: s.notes.clear()
         if len(s.coups)>10000: s.coups.clear()

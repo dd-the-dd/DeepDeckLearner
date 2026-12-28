@@ -387,3 +387,30 @@ def test_a_dig_takes_the_card_that_does_best_over_the_next_turns() -> None:
     asyncio.run(agent.make_decision(type(asked)("r", ME, raw, asked.game)))  # (its net is made)
     response = asyncio.run(agent.make_decision(type(asked)("r", ME, raw, asked.game)))
     assert agent.value_counters["dig.weighed"] == 2 and response.card_instance_ids == ["b9"]
+
+
+@pytest.mark.parametrize("life,answer", [(20, "pay"), (2, "decline")])
+def test_a_land_that_asks_for_life_enters_as_the_line_has_it(life: int, answer: str) -> None:
+    # paid, it casts the 2/2 this turn; at two life the payment is the game
+    me_ref = {"kind": "controllerOf", "object": {"kind": "self"}}
+    vents = {**MOUNTAIN, "name": "Vents", "typeLine": "Land — Mountain", "rules": [*(MOUNTAIN.get("rules") or []), {
+        "kind": "replacementEffect", "source": {"kind": "self"},
+        "event": {"kind": "wouldEnterBattlefield", "object": {"kind": "self"}},
+        "decisions": [{"kind": "chooseWhetherToPay", "id": "optionalLifePayment", "player": me_ref,
+                       "cost": {"kind": "payLife", "amount": {"kind": "integer", "value": 2}}}],
+        "replacement": [{"kind": "conditional", "then": [{"kind": "setEnteringState", "object": {"kind": "self"}, "tapped": True}],
+                         "condition": {"kind": "not", "operand": {"kind": "costWasPaid", "decisionId": "optionalLifePayment"}}}]}]}
+    land = {"id": "land", "kind": "playLand", "cardInstanceId": "h1", "label": "Play Vents"}
+    asked = facing_the_wurm(resolved=False, options=[PASS, land])
+    me, them = asked.game.raw["players"]
+    them.update({"battlefield": [], "life": 20})
+    me.update({"life": life, "battlefield": me["battlefield"][:1], "landPlaysRemaining": 1, "landsPlayedThisTurn": 0,
+               "hand": [{"instanceId": "h1", "definition": vents}, {"instanceId": "h2", "definition": {**BEAR, "manaCost": "{1}{R}"}}]})
+    agent = tree_agent(Stub(), {**BEAR, "manaCost": "{1}{R}"}, vents, MOUNTAIN, MOUNTAIN)
+    asyncio.run(agent.make_decision(asked))
+    played = asyncio.run(agent.make_decision(asked))
+    assert played.action_id == "land"
+    raw = {"id": "replacement:h1:optionalLifePayment", "kind": "replacementChoice", "playerId": ME, "options": [
+        {"id": "pay", "kind": "payLife", "cardInstanceId": "h1", "label": "Pay 2 life"},
+        {"id": "decline", "kind": "declinePayment", "cardInstanceId": "h1", "label": "Enter tapped"}]}
+    assert asyncio.run(agent.make_decision(type(asked)(raw["id"], ME, raw, asked.game))).action_id == answer

@@ -1050,6 +1050,78 @@ def _creature_count_guards(condition: Any, side: str) -> tuple[list[Guard], list
     return _threshold_guards(f"creatures:{other(side)}", op, _number(right.get("value")))
 
 
+def _moves_itself(rule: Mapping[str, Any]) -> str | None:
+    """Where a triggered ability of a card in a graveyard puts that card ("return this card from your graveyard to the
+    battlefield", "exile this card"): "battlefield" or "exile"; None when it does not move it."""
+    arrival = _arrival(rule.get("event"))
+    if rule.get("triggerZone") != "graveyard" and not (arrival is not None and arrival["self"]):
+        return None
+    for effect in _walk_effects(rule.get("effects")):
+        cards = effect.get("cards") or {}
+        cards = cards.get("object") or {} if cards.get("kind") == "referencedObject" else cards
+        to = (effect.get("to") or {}).get("kind")
+        if effect.get("kind") == "moveCards" and cards.get("kind") == "self" and to in {"battlefield", "exile"}:
+            return str(to)
+    return None
+
+
+def _arrival(event: Any) -> dict[str, Any] | None:
+    """"Whenever one or more lands are put into your graveyard from anywhere", "when this is put into a graveyard from your
+    library": {"self", "owner" (the player's kind), "where", "from", "once" (one or more at a time)}; None for another event."""
+    if not isinstance(event, Mapping) or event.get("kind") != "eventPattern" or event.get("lemma") != "move" or \
+            event.get("to") != "graveyard" or event.get("counterpart"):
+        return None
+    moved = (event.get("subject") or {}).get("object") or {}
+    if moved.get("kind") not in {"self", "cards"}:
+        return None
+    return {"self": moved["kind"] == "self", "owner": (moved.get("owner") or {}).get("kind"), "where": moved.get("where"),
+            "from": event.get("from"), "once": event.get("aggregation") == "oneOrMore"}
+
+
+def _imprint(rule: Mapping[str, Any]) -> Mapping[str, Any] | None:
+    """The filter of the card of my hand this permanent may exile with it as it enters ("imprint": Chrome Mox), {} for
+    any card; None for another ability."""
+    asked = (rule.get("effects") or [None])[0]
+    if len(rule.get("effects") or []) != 1 or not isinstance(asked, Mapping) or asked.get("kind") != "optionalEffects":
+        return None
+    done = [e for e in asked.get("effects") or [] if isinstance(e, Mapping)]
+    if [e.get("kind") for e in done] != ["chooseCards", "moveCards"] or not done[1].get("linkToSource") or \
+            (done[1].get("to") or {}).get("kind") != "exile" or (done[1].get("cards") or {}).get("decisionId") != done[0].get("id"):
+        return None
+    source, count = done[0].get("from") or {}, done[0].get("count") or {}
+    ones = [o for o in (count.get("operands") or [count]) if isinstance(o, Mapping) and o.get("kind") == "integer" and o.get("value") == 1]
+    zone = source.get("zone") or {}
+    if not ones or source.get("kind") != "cardsInZone" or zone.get("kind") != "hand" or not _controller_of_self(zone.get("player")):
+        return None
+    return source.get("where") or {}
+
+
+def _own_entry(definition: Mapping[str, Any]) -> tuple[str, Any] | None:
+    """What a permanent that may enter tapped asks: ("life", N), "you may pay N life; if you don't, it enters tapped";
+    ("tapped if", condition), "it enters tapped unless ..."; None when it asks nothing, or always enters tapped."""
+    for rule in definition.get("rules") or []:
+        if not isinstance(rule, Mapping) or rule.get("kind") != "replacementEffect" or \
+                (rule.get("event") or {}).get("kind") != "wouldEnterBattlefield" or \
+                ((rule.get("event") or {}).get("object") or {}).get("kind") != "self":
+            continue
+        done = [e for e in rule.get("replacement") or [] if isinstance(e, Mapping)]
+        if len(done) != 1:
+            continue
+        condition, state = rule.get("condition"), done[0]
+        if state.get("kind") == "conditional" and len(state.get("then") or []) == 1 and not state.get("else") and condition is None:
+            condition, state = state.get("condition"), state["then"][0]
+        if state.get("kind") != "setEnteringState" or not state.get("tapped") or not isinstance(condition, Mapping):
+            continue
+        asked = next((d for d in rule.get("decisions") or [] if isinstance(d, Mapping) and d.get("kind") == "chooseWhetherToPay"), None)
+        if asked is None:
+            return "tapped if", condition
+        cost, unpaid = asked.get("cost") or {}, condition.get("operand") or {}
+        if condition.get("kind") == "not" and unpaid.get("kind") == "costWasPaid" and unpaid.get("decisionId") == asked.get("id") and \
+                cost.get("kind") == "payLife" and (cost.get("amount") or {}).get("kind") == "integer":
+            return "life", _number(cost["amount"].get("value"))
+    return None
+
+
 def _searches(rule: Mapping[str, Any], side: str, foe: str) -> list[str]:
     """The players whose search of a library (`recordLibrarySearch`) an ability of `side`'s makes: its
     controller, each player, or the controller of what it targets (read as the opponent: the choice

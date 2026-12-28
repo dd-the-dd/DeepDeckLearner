@@ -20,6 +20,7 @@ from .petri_ir import (
     COLOR_LETTERS,
     GRAVEYARD_CASTS,
     _creatures_may_match,
+    _imprint,
     _is_type,
     _keyword_abilities,
     _keywords,
@@ -294,6 +295,10 @@ class ManaBuilder(EffectsBuilder):
                      definition: Mapping[str, Any]) -> None:
         inputs, outputs, reads, generic, _ = self.costs(side, name, rule)
         added_by_choice = _mana_added(rule)
+        if (lent := self._imprinted(side, name, rule)) is not None:
+            added_by_choice = [(c, Counter({c: 1})) for c in sorted(lent)]
+            if not lent:
+                return
         if not added_by_choice:
             self.net.unclassified["manaAbility:noAddMana"] += 1
             return
@@ -316,10 +321,34 @@ class ManaBuilder(EffectsBuilder):
                           else const(sum(added.values())))],
                 provenance={"card": name, "ability": index, "path": f"rules[{index}]"},
             )
+            if lent is not None:  # one of the cards exiled with it has the colour
+                first, *others = lent[str(choice)]
+                t.guards.append(Guard(first, ">=", Lin(1.0, tuple((-1.0, p, False) for p in others), floor=0.0)))
             for anywhere in self.sacrificed_itself(t, side, name, rule):
                 for source in self.untapped_source(anywhere, side, name):
                     for paid in self.tap_chosen_variants(source, side, name, rule):
                         self.net.add(paid)
+
+    def _imprinted(self, side: str, name: str, rule: Mapping[str, Any]) -> dict[str, list[str]] | None:
+        """For "add one mana of any of the exiled card's colors" (Chrome Mox), the places of the cards it may have
+        exiled, by colour (`_imprints`); None for another ability. Two of them with cards of different colours are
+        not told apart."""
+        from .cast_profile import card_colors, matches
+
+        made = [e.get("mana") for e in rule.get("effects") or [] if isinstance(e, Mapping) and e.get("kind") == "addMana"]
+        if len(made) != 1 or not isinstance(made[0], Mapping) or made[0].get("kind") != "linkedExiledCardColors":
+            return None
+        where = next((w for r in (self.definitions[side].get(name) or {}).get("rules") or [] if isinstance(r, Mapping)
+                      and (w := _imprint(r)) is not None), None)
+        if where is None:
+            return None
+        found: dict[str, list[str]] = {}
+        for card, definition in sorted(self.definitions[side].items()):
+            if card in self.pieces[side] or card in self.faces[side] or where and not matches(definition, where):
+                continue
+            for color in sorted(card_colors(definition) & set("WUBRG")):
+                found.setdefault(color, []).append(self.net.place(f"held:{side}:{name}:{side}:{card}", "rule", side))
+        return found
 
     def mana_while(self) -> None:
         """"{T}: Add {C}. If you control an Urza's Mine and an Urza's Tower, add {C}{C}{C} instead": the ability

@@ -1364,7 +1364,6 @@ class TargetsBuilder(CountersBuilder):
         return out
 
     def _expand_picked(self, base: Transition, picks: list[tuple[Mapping[str, Any], str, str]]) -> list[Transition]:
-        from .cast_profile import matches
 
         if not picks:
             return [base]
@@ -1381,7 +1380,7 @@ class TargetsBuilder(CountersBuilder):
                 continue
             if target == "permanents" and (_is_type(definition, "Instant") or _is_type(definition, "Sorcery")):
                 continue
-            if accepted and not matches(definition, accepted):
+            if accepted and not self._matches(definition, accepted):
                 continue
             if zone == "side" and name not in self.wished[owner]:
                 continue
@@ -1602,13 +1601,16 @@ class TargetsBuilder(CountersBuilder):
             return
         for effect in rule.get("effects") or []:
             count = (effect.get("count") or {}) if isinstance(effect, Mapping) else {}
+            count = count if isinstance(count, Mapping) else {}
+            doubled = count.get("kind") == "counterCountOf" and count.get("counter") == "+1/+1" and \
+                (count.get("object") or {}).get("kind") == "self"
             if isinstance(effect, Mapping) and effect.get("kind") == "putCounters" and \
                     (effect.get("permanent") or {}).get("kind") == "self" and \
-                    effect.get("counter") == "+1/+1" and count.get("kind") == "countEventsThisTurn":
+                    effect.get("counter") == "+1/+1" and (count.get("kind") == "countEventsThisTurn" or doubled):
                 # as many +1/+1 counters as something counts as it resolves
                 self._scope = (side, name)
                 try:
-                    counted_now = self.quantity(count, side)
+                    counted_now = tokens(self.net.place(f"ctr:{side}:{name}", "rule", side)) if doubled else self.quantity(count, side)
                 finally:
                     self._scope = None
                 t.outputs = [arc for arc in t.outputs if arc[0] != f"counters:{side}"]
@@ -1632,6 +1634,20 @@ class TargetsBuilder(CountersBuilder):
                               (f"tough:{side}:{name}", carried_const(amount)),
                               *([(self.net.place(f"ctr:{side}:{name}", "rule", side), const(amount))] if amount > 0 else
                                 [(self.net.place(f"mctr:{side}:{name}", "rule", side), const(-amount))])]
+                continue
+            if isinstance(effect, Mapping) and effect.get("kind") == "removeCounters" and \
+                    (effect.get("permanent") or {}).get("kind") == "self" and effect.get("counter") in {"+1/+1", "-1/-1"}:
+                # those it has, one or more at a time: its size grows back (or shrinks)
+                off = _number(effect["count"].get("value") if isinstance(effect.get("count"), Mapping) else effect.get("count"))
+                grows = effect["counter"] == "-1/-1"
+                held = self.net.place(f"{'mctr' if grows else 'ctr'}:{side}:{name}", "rule", side)
+                gone: Expr = Least(const(off), tokens(held))
+                changed: Expr = gone if grows else Lin(0.0, ((-1.0, held, False),), floor=-off)
+                t.inputs = [*(arc for arc in t.inputs if arc[0] != f"counters:{side}"), (held, gone)]
+                t.outputs += [(f"boost:{side}:{name}", changed), (f"tough:{side}:{name}", changed)]
+                t.provenance = {**t.provenance, "selfPump": f"{side}:{name}"}
+                if not grows:
+                    self.shrunk.add((side, name))
                 continue
             if not isinstance(effect, Mapping) or effect.get("kind") != "modifyPowerToughness" or \
                     (effect.get("object") or {}).get("kind") != "self" or not effect.get("duration"):

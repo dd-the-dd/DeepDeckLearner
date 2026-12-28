@@ -17,6 +17,7 @@ from .petri_build_core import (
     TARGET_MANA,
     _token_extra,
 )
+from .petri_build_effects import _pay_or_lose
 from .petri_build_targets import TargetsBuilder
 from .petri_ir import (
     WAS_CAST,
@@ -455,6 +456,9 @@ class ZonesBuilder(TargetsBuilder):
                 # does its effect if the condition holds as it resolves, else nothing (CR 603.4)
                 conditioned.append(self._pending_enter(str(t.side), card, f"if{k}", ins, outs, more,
                                                        condition=(place, least)))
+            if owner and any(p == f"gy:{owner}:{card}" for p, _ in t.inputs):
+                conditioned += [self._pending_enter(str(t.side), card, f"gy{k}", ins, outs, more, optional=may)
+                                for k, (ins, outs, more), may in self.graveyard_etb.get(f"{owner}:{card}", [])]
         if not entering and not conditioned:
             return
         del self.net.transitions[t.id]
@@ -506,11 +510,11 @@ class ZonesBuilder(TargetsBuilder):
 
     def _pending_enter(self, side: str, card: str, k: int | str, inputs: list[tuple[str, Expr]],
                        outputs: list[tuple[str, Expr]], picks: list[tuple[Mapping[str, Any], str, str]],
-                       condition: tuple[str, float] | None = None) -> str:
+                       condition: tuple[str, float] | None = None, optional: bool = False) -> str:
         """An enter trigger of `card` put on the stack by a move (`picked_enters`): its place
         `trig:side:card:enter<k>` and, once, its resolution with a variant per target. With a
         `condition` (a place and its least count), it resolves so only where the condition holds,
-        and otherwise does nothing (`:unmet`)."""
+        and otherwise does nothing (`:unmet`). An `optional` one may be declined."""
         place = f"trig:{side}:{card}:enter{k}"
         if place not in self.net.places:
             self.net.place(place, "event", side, "enters")
@@ -521,6 +525,10 @@ class ZonesBuilder(TargetsBuilder):
                 provenance={"card": card, "path": "enters"})
             for variant in self.expand_picks(base, picks):
                 self.net.add(variant)
+            if optional:
+                self.net.add(Transition(
+                    f"trigger:{side}:{card}:enter{k}:declined", "trigger", side, card, f"{card} trigger declined",
+                    inputs=[(place, const(1))], provenance={"card": card, "path": "enters", "declined": True}))
             if condition:
                 self.net.add(Transition(
                     f"trigger:{side}:{card}:enter{k}:unmet", "trigger", side, card, f"{card} trigger (enters, no effect)",
@@ -963,6 +971,14 @@ class ZonesBuilder(TargetsBuilder):
                 f"trigger:{side}:{name}:later:{path}", "trigger", side, name, f"{name}: its delayed trigger ({step})",
                 inputs=[(pending, const(1)), *inputs], outputs=list(outputs),
                 provenance={"card": name, "ability": index, "path": path, "later": step})
+            due = _pay_or_lose(_node_at((self.definitions[side].get(name) or {}).get("rules"), path))
+            if due is not None:
+                self.net.add(replace(
+                    base, id=f"{base.id}:unpaid", label=f"{name}: {side} does not pay and loses the game", inputs=list(base.inputs),
+                    outputs=[(self.net.place(f"wins:{_other(side)}", "victory", _other(side)), const(1))],
+                    provenance={**base.provenance, "declined": True}))
+                arcs, base.generic = self.mana_cost_arcs(side, due)
+                base.inputs += arcs
             for variant in self.expand_picks(base, picks):
                 self.net.add(variant)
 

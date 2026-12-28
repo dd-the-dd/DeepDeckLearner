@@ -321,6 +321,9 @@ class StaticsBuilder(BuilderCore):
         if condition.get("kind") == "not" and isinstance(condition.get("operand"), Mapping):
             inner = self.condition_read(condition["operand"], side, name, index)
             return None if inner is None else (inner[1], inner[0])
+        if condition.get("kind") == "controlsPermanent":
+            condition = {"kind": "compare", "operator": ">=", "right": {"kind": "integer", "value": 1}, "left": {
+                "kind": "countPermanents", "player": condition.get("player"), "where": condition.get("where")}}
         if (check := _events_this_turn(condition, side)) is not None:
             place = self.net.place(check[0], "counter", None, conserved=False) if check[0] not in self.net.places else check[0]
             return _threshold_guards(place, ">=", check[1])
