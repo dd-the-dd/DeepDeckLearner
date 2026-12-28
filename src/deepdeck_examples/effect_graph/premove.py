@@ -29,6 +29,7 @@ DECISIONS = {"priority": frozenset({PLAY, PASS, END}), "attackers": frozenset({A
              "blockers": frozenset({BLOCKING})}
 """The points each kind of Engine decision may be at."""
 BLOCKS = STEPS.index("declareBlockers")
+SECOND_MAIN = STEPS.index("main2")
 MAX_POINTS = 6 * len(STEPS)
 
 
@@ -170,6 +171,8 @@ def _follow(e: WinShare, events: list[Event], current: dict[str, float], points:
         return events.pop(0)
 
     declared: tuple[str | None, int] | None = None
+    late: Event | None = None
+    """My answer to an attack they do not make: the Engine then skips that step, so it waits for their second main phase."""
     while len(points) < MAX_POINTS:
         owner, index = e.where(current)
         if owner is None or e.result(current, me) is not None:
@@ -183,7 +186,9 @@ def _follow(e: WinShare, events: list[Event], current: dict[str, float], points:
                     points.append(Point(ATTACKING, current, steps))
                 current = fire(net, current, steps)
                 # my answer to an attack is made while I have priority there, before the blocks
-                if owner != me and (answer := take("answer", me, ATTACK)) is not None:
+                if owner != me and (answer := take("answer", me, ATTACK)) is not None and not steps:
+                    late = answer
+                elif owner != me and answer is not None:
                     points.append(Point(PLAY, current, answer.steps))
                     current = fire(net, current, answer.steps)
             elif index == BLOCKS:
@@ -198,6 +203,9 @@ def _follow(e: WinShare, events: list[Event], current: dict[str, float], points:
                 if owner == me:
                     points.append(Point(PLAY, current, answer.steps))
                 current = fire(net, current, answer.steps)
+            elif index == SECOND_MAIN and late is not None:
+                points.append(Point(PLAY, current, late.steps))
+                current, late = fire(net, current, late.steps), None
         stepped = e.advance(current)
         if stepped is None:
             return

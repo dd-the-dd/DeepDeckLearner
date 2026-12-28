@@ -18,13 +18,15 @@ from deepdeck_examples.effect_graph.deck_lines import DeckLine, DeckLines, Need,
 from deepdeck_examples.effect_graph.petri import build_petri_net, initial_marking
 from deepdeck_examples.effect_graph.scenarios import Choice, Line, ScenarioSearch
 from deepdeck_examples.effect_graph.search import Step
-from deepdeck_examples.effect_graph.win_share import OutOfTime, WinShare
+from deepdeck_examples.effect_graph.win_share import LATER, OPEN, OutOfTime, WinShare, put_off
 
 BEAR, PUP = creature("Bear", 2, 2), creature("Pup", 1, 1)
 WURM, OX = creature("Wurm", 5, 5), creature("Ox", 5, 5)
 GUARD = creature("Guard", 2, 2, "vigilance")
 ZAP = damage_spell("Zap", 3, CREATURES)
 ALL_OUT = "me attacks with Bear; me attacks with Bear"
+LOST_LATER = -1.0 + LATER
+"""A loss on their next turn: a turn better than one now."""
 
 
 def share(net: Any, player: str = "me") -> WinShare:
@@ -122,7 +124,7 @@ def test_an_attack_that_does_not_kill_and_leaves_me_dead_scores_below_holding_ba
     # at 4 life against a 5/5: both 2/2s attacking deal 2 of 20 at best, then nothing blocks the 5/5
     net, marking = race(their_life=20)
     choice = choose(net, marking)
-    assert values(choice) == {"no attack": 0.0, "me attacks with Bear": 0.0, ALL_OUT: -1.0}
+    assert values(choice) == {"no attack": 0.0, "me attacks with Bear": 0.0, ALL_OUT: LOST_LATER}
     assert choice.best is not None and choice.best.label == "no attack" and not choice.best.sure
     all_out = next(line for line in choice.lines if line.label == ALL_OUT)
     assert all_out.base is not None
@@ -144,7 +146,7 @@ def test_with_no_reply_possible_both_best_lines_are_still_given() -> None:
 def test_a_vigilant_attacker_still_blocks_on_the_swing_back() -> None:
     # the same race with the 5/5 tapped until its turn: the 2/2s deal 4 of 20, and block or not
     plain = choose(*race(their_life=20, wurm="tapped"))
-    assert values(plain)[ALL_OUT] == -1.0
+    assert values(plain)[ALL_OUT] == LOST_LATER
     vigilant = choose(*race(their_life=20, wurm="tapped", mine=GUARD))
     best = vigilant.best
     assert best is not None and best.label == "me attacks with Guard; me attacks with Guard" and best.value == 0.2
@@ -170,7 +172,7 @@ def test_at_a_priority_what_the_step_declared_stands() -> None:
         declared = net.fire(declared, "attack:me:Bear")
     unblocked = to_step(net, declared, "declareBlockers")
     evaluator = share(net)
-    assert evaluator.read(unblocked).value == -1.0  # the blocks are still to declare: one is stopped
+    assert evaluator.read(unblocked).value == LOST_LATER  # the blocks are still to declare: one is stopped
     assert evaluator.read(unblocked, settled=True).value == 1.0  # I have priority: nothing was blocked
     assert choose(net, unblocked, settled=True).best.value == 1.0  # type: ignore[union-attr]
     # in my declare-attackers step with priority, no attacker is added to the one declared
@@ -195,8 +197,9 @@ def test_an_instant_they_may_hold_changes_the_choice_with_its_probability(holdin
     assert choice.best is not None and choice.best.label == move
     all_out = next(line for line in choice.lines if line.label == ALL_OUT)
     assert [(s.order, s.answer, round(s.holds, 4), round(s.probability, 4), s.value) for s in all_out.scenarios] == [
-        (1, None, 1.0, round(1 - holds, 4), 1.0), (2, "Zap", holds, holds, -1.0)]
-    assert all_out.value == pytest.approx(1 - 2 * holdings.p_holds("Zap"))  # (1 - p) x +1 + p x -1
+        (1, None, 1.0, round(1 - holds, 4), 1.0), (2, "Zap", holds, holds, LOST_LATER)]
+    p = holdings.p_holds("Zap")
+    assert all_out.value == pytest.approx((1 - p) + p * LOST_LATER)
     assert not all_out.sure and values(choice)["no attack"] == 0.0
     answered = all_out.scenarios[1].reading
     assert [(e.side, e.what) for e in answered.events][:2] == [("opponent", "answer"), ("opponent", "attack")]
@@ -206,7 +209,7 @@ def test_an_instant_they_may_hold_changes_the_choice_with_its_probability(holdin
 def test_an_answer_they_show_or_cannot_have_weighs_one_or_nothing() -> None:
     shown = choose(*race(their_life=4, wurm="tapped", zap_in_hand=True))
     assert shown.best is not None and shown.best.label == "no attack"
-    assert values(shown)[ALL_OUT] == -1.0
+    assert values(shown)[ALL_OUT] == LOST_LATER
     # full information and no Zap in hand: no answer, the attack wins whatever they do
     net, marking = race(their_life=4, wurm="tapped")
     sure = choose(net, marking)
@@ -225,8 +228,8 @@ def test_an_answer_on_their_turn_takes_my_last_blocker() -> None:
     marking.update({"bf:me:Bear": 1, "creatures:me": 1, "perms:me": 1})
     choice = choose(net, marking)
     hold = next(line for line in choice.lines if line.label == "no attack")
-    assert hold.value == -1.0
-    assert [(s.order, s.value) for s in hold.scenarios] == [(1, 0.0), (hold.scenarios[1].order, -1.0)]
+    assert hold.value == LOST_LATER
+    assert [(s.order, s.value) for s in hold.scenarios] == [(1, 0.0), (hold.scenarios[1].order, LOST_LATER)]
     assert hold.scenarios[1].answer == "Zap" and hold.scenarios[1].probability == 1.0
 
 
@@ -244,7 +247,7 @@ def test_my_own_instant_answers_their_swing_back() -> None:
     assert "Zap" in held.base.events[1].label
     # without the open Mountain the same pass loses
     tapped = choose(net, {**marking, "bf:me:Mountain": 0, "tapped:me:Mountain": 1})
-    assert values(tapped)["no attack"] == -1.0
+    assert values(tapped)["no attack"] == LOST_LATER
 
 
 # -- both seats
@@ -322,7 +325,7 @@ def test_a_line_weighed_alone_is_compared_with_no_intervention(monkeypatch: pyte
     stops_after(monkeypatch, "_weigh", 1)
     choice = choose(net, marking, prefer=all_out)
     assert choice.truncated and not any(line.weighed for line in choice.lines)
-    assert values(choice) == {"no attack": 0.0, "me attacks with Bear": 0.0, ALL_OUT: -1.0}
+    assert values(choice) == {"no attack": 0.0, "me attacks with Bear": 0.0, ALL_OUT: LOST_LATER}
     assert choice.best is not None and choice.best.label == "no attack"
 
 
@@ -468,3 +471,16 @@ def test_what_a_draw_sets_off_still_counts() -> None:
     root = evaluator.rebased(before, before, (Step("draw:me"), after))
     assert root["libOut:me"] == after["libOut:me"] and root.get("lifeLost:me", 0) == 0
     assert evaluator.signed(root, after, "me") == pytest.approx(-0.05)
+
+
+def test_a_win_now_is_worth_more_than_the_same_win_a_turn_later() -> None:
+    # 2 life left and nothing to block with: attacking wins this turn, and nothing read later is worth as much
+    net, marking = setup({"Bear": (BEAR, 1)}, {})
+    root = net.settle({**marking, "startLife:opponent": 2})
+    choice = choose(net, root)
+    assert choice.best is not None and choice.best.label == "me attacks with Bear"
+    assert choice.best.value == 1.0 and choice.best.sure
+    assert 1.0 > put_off(1.0) > put_off(1.0, 2) > OPEN  # each turn of waiting costs, a win ahead stays a win
+    assert -1.0 < put_off(-1.0) < put_off(-1.0, 2)  # and a loss is better late
+    # an unfinished game, however far ahead, is worth less than a win read ahead
+    assert share(net).signed(root, {**root, "lifeLost:opponent": 1.9999}, "me") <= OPEN

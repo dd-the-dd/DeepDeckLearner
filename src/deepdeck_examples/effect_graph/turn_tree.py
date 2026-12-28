@@ -18,7 +18,7 @@ from .cast_profile import matches, parse_cost
 from .petri import STEPS, Transition, const
 from .scenarios import PLAYS
 from .search import marking_key
-from .win_share import ATTACKS, NO_LANDMARKS
+from .win_share import ATTACKS, NO_LANDMARKS, put_off
 
 
 class _Base:
@@ -40,7 +40,7 @@ class _Base:
                 elif p in s.e._drawn[q] and s.e._outlasts(m,p,b): r[p]=r.get(p,0)+pige
         return r
     @staticmethod
-    def sien(q,avant,apres,plus=None):
+    def sien(q: str,avant: Any,apres: Any,plus: Any=None) -> Any:
         """`apres`, ou la vie que q vient de perdre par son propre coup est notee comme payee."""
         v=apres.get(f"lifeLost:{q}",0)-avant.get(f"lifeLost:{q}",0)
         if plus is not None: v=min(v,plus)
@@ -144,7 +144,7 @@ class _Base:
             if s.e.where(m)[0]!=q: break
             m=s.tour(q,m,root,ordre); T+=1
             if s.e.result(m,"me") is not None: break
-        return s.note(root,m,"me"),T-1
+        return put_off(s.note(root,m,"me"),max(0,T-2)),T-1
 
 def noeuds(n,k):
     if isinstance(n,dict):
@@ -492,4 +492,4 @@ class TurnTree(_Base):
             if tours < T or s.e.where(m)[0]!=q: break
             m=s.tour(q,m,root,ordre); T+=1; s.tient=False
             if s.e.result(m,"me") is not None: break
-        return s.note(root,m,"me"),T-1
+        return put_off(s.note(root,m,"me"),max(0,T-2)),T-1

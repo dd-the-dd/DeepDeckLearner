@@ -988,6 +988,8 @@ class ForgeReferenceAgent(Agent):
             maximum = max(minimum, int(choice.get("maximum", len(cards))))
             valuer = zones = self._valuer(decision)
             best = sorted(cards, key=lambda item: (-zones.in_hand(item[1]), item[0]))
+            if maximum > 1 and _names_must_differ(decision, choice, minimum):
+                best = list({item[1].name: item for item in reversed(best)}.values())[::-1]
             selected = [instance_id for instance_id, _ in best[: min(maximum, len(best))]]
         else:
             minimum = max(0, int(choice.get("minimum", 0)))
@@ -1365,6 +1367,23 @@ LOSING_DESTINATIONS = (
     "surveilmove",
     "surveilgraveyard",
 )
+
+
+def _names_must_differ(decision: Decision, choice: Mapping[str, Any], minimum: int) -> bool:
+    """Whether the cards searched for must have different names (Emergent Ultimatum), read from the IR of
+    the card that asks. When it is nowhere to be seen (a spell that left the stack), they do as long as
+    nothing forces a number: such a choice is always legal."""
+    decision_id = str(choice.get("decisionId") or decision.request_id).rsplit(":", 1)[-1]
+    me = decision.game.me
+    sources = [Card(item["card"]) for item in decision.game.stack if isinstance(item.get("card"), dict)]
+    for source in [*sources, *me.battlefield, *me.zone("graveyard"), *me.zone("exile")]:
+        for node in _ir_dicts(source.rules):
+            if node.get("kind") == "chooseCards" and node.get("id") == decision_id:
+                return any(
+                    isinstance(each, Mapping) and each.get("property") == "name"
+                    for each in node.get("setConstraints") or []
+                )
+    return minimum == 0
 
 
 def _selection_destination(

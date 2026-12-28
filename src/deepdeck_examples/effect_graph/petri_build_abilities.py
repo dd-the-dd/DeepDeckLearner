@@ -106,11 +106,11 @@ def _any_controller(event: Mapping[str, Any]) -> bool:
 
 def _on_event_controller(effects: Any) -> bool:
     """Effects done to the controller (or owner) of the object the event names ("deals 1 damage
-    to that creature's controller")."""
+    to that creature's controller"), or to the player it names ("deals 2 damage to that player")."""
     from .cast_profile import _walk
     from .walker import TRIGGERING_OBJECTS
 
-    return any(node.get("kind") in {"controllerOf", "ownerOf"} and
+    return any(node.get("kind") == "triggeringPlayer" or node.get("kind") in {"controllerOf", "ownerOf"} and
                (node.get("object") or {}).get("kind") in TRIGGERING_OBJECTS for node in _walk(effects))
 
 
@@ -620,7 +620,8 @@ class AbilitiesBuilder(CastsBuilder):
                 continue
             if kind == "stepBegan":
                 step = ENGINE_STEPS.get(str(item.get("step")), str(item.get("step")))
-                label = f"step:{step}"
+                # (`_step_pass` reads whose step it is: its controller's, or `@` the player's)
+                label = f"step:{step}" if side in sides else f"step:{step}@{other(side)}"
             elif kind in {"spellCast", "landPlayed"} or (kind == "permanentEntered"):
                 label = None
             elif kind in LEAVE_EVENTS and not item.get("damagedBySourceThisTurn"):
@@ -664,18 +665,23 @@ class AbilitiesBuilder(CastsBuilder):
                 if per_card or not first:
                     continue  # its resolution is per card, or made with the first event read
             places = {s: place for s in sides}
+            if len(sides) > 1 and (kind == "stepBegan" or _on_event_controller(rule.get("effects")) and
+                                   (kind == "spellCast" or kind in PLAYER_EVENTS)):
+                # the other player's own place: "that player" is then known, and whose step it was
+                places = {s: place if s == side else self.net.place(f"{place}:{s}", "event", side, f"{label or kind}@{s}")
+                          for s in sides}
             if kind in {"declaredAttacker", "combatDamageToPlayer"}:
                 self.combat_triggers.append((place, side, name, str(kind)))
             elif block is not None:
                 self.block_triggers.append((place, side, name, block))
             elif kind in PLAYER_EVENTS:
                 for s in sides:
-                    self.listeners[f"{kind}:{s}"].append((place, side, name))
+                    self.listeners[f"{kind}:{s}"].append((places[s], side, name))
             elif kind == "spellCast":
                 for s in sides:
-                    self.listeners[f"spellCast:{s}"].append((place, side, name))
-                if item.get("where"):
-                    self.cast_filters[place] = item["where"]  # the spells it watches (`cast_signal`)
+                    self.listeners[f"spellCast:{s}"].append((places[s], side, name))
+                    if item.get("where"):
+                        self.cast_filters[places[s]] = item["where"]  # the spells it watches (`cast_signal`)
             elif kind in {"landPlayed", "permanentEntered"}:
                 # listening since `watch_enters` (a graveyard trigger zone, `from_graveyard`, too)
                 from .walker import _types_in

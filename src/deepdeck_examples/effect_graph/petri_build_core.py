@@ -257,6 +257,24 @@ TARGET_POWER = "bound:target:power"
 TOKEN_TIMES = "tokenTimes:"
 
 
+def _worked_out(kind: str, left: Expr, right: Expr) -> Expr | None:
+    """The sum, difference or product of two weights as one weight (never under 0); None for a product of
+    two counts and for a sum with a weight that is no plain count, which no weight says."""
+    if kind == "multiply":
+        by, counted = (left.constant(), right) if left.constant() is not None else (right.constant(), left)
+        if by is None or by < 0:
+            return None
+        if isinstance(counted, Least):
+            a, b = _worked_out(kind, const(by), counted.a), _worked_out(kind, const(by), counted.b)
+            return Least(a, b) if a is not None and b is not None else None
+        return Lin(by * counted.const, tuple((by * c, p, h) for c, p, h in counted.terms), floor=by * counted.floor) \
+            if isinstance(counted, Lin) else None
+    if not isinstance(left, Lin) or not isinstance(right, Lin):
+        return None
+    sign = -1.0 if kind == "subtract" else 1.0
+    return Lin(left.const + sign * right.const, (*left.terms, *((sign * c, p, h) for c, p, h in right.terms)), floor=0.0)
+
+
 def _token_extra(weight: Expr) -> bool:
     """The part of an arc that is there only with a token multiplier (`BuilderCore.times_tokens`)."""
     return isinstance(weight, Least) and isinstance(weight.b, Lin) and \
@@ -717,6 +735,10 @@ class BuilderCore:
                     return const(0)
                 return Lin(0.0, tuple((1.0, p, False) for p in sorted(self.net.places)
                                       if p == f"ctr:{owner}:{name}" or p.startswith(f"pctr:{owner}:{name}:")))
+            if kind in {"add", "subtract", "multiply"} and isinstance(quantity.get("left"), Mapping):
+                worked = _worked_out(str(kind), self.quantity(quantity["left"], side), self.quantity(quantity.get("right"), side))
+                if worked is not None:
+                    return worked
             value = evaluate_quantity(quantity, self.main.get(side, ()))
             if value is not None:
                 return const(round(value, 3))

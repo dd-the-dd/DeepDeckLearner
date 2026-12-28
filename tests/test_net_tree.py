@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections import Counter
+from dataclasses import replace
 from types import SimpleNamespace
 from typing import Any
 
@@ -290,3 +291,27 @@ def test_between_equal_scores_the_land_is_played(monkeypatch: pytest.MonkeyPatch
     monkeypatch.setattr(agent, "_explore", lambda tree, prior, *rest: {
         k: 0.2 + (ahead if k == "pass" else 0.0) for k in prior})
     assert asyncio.run(agent.make_decision(asked)).action_id == played
+
+
+def test_a_plan_made_before_the_main_phase_does_not_choose_what_i_play() -> None:
+    agent = tree_agent(Stub(), BEAR, MOUNTAIN)
+    asked = facing_the_wurm(resolved=False)
+    asked.game.raw["step"] = "draw"
+    asyncio.run(agent.make_decision(asked))
+    agent.value_counters.clear()
+    main = facing_the_wurm(resolved=False)
+    assert asyncio.run(agent.make_decision(main)).action_id == "cast"
+    assert agent.value_counters["planned"] == 1 and not agent.value_counters["premoved"]
+
+
+def test_every_card_i_can_play_has_a_score_when_the_clock_reads_only_a_pass(monkeypatch: pytest.MonkeyPatch) -> None:
+    agent = tree_agent(Stub(), BEAR, MOUNTAIN)
+    whole = agent._followed
+
+    def only_pass(choice: Any, *rest: Any) -> Any:
+        held = [li for li in choice.lines if not li.plays]
+        return whole(replace(choice, lines=held, best=held[0], cut=True), *rest)
+
+    monkeypatch.setattr(agent, "_followed", only_pass)
+    monkeypatch.setattr(agent, "_explore", lambda *args: None)
+    assert asyncio.run(agent.make_decision(facing_the_wurm(resolved=False))).action_id == "cast"
