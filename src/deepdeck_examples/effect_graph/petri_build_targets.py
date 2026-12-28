@@ -327,6 +327,23 @@ class TargetsBuilder(CountersBuilder):
                     provenance={**base.provenance, "returns": name}))
         return out or [base]
 
+    def _either_damage(self, side: str, name: str, path: str) -> Lin | None:
+        """"Deals 2 damage to target creature; 6 instead if there are four or more card types among cards in your
+        graveyard": the amount as it resolves. None for another effect."""
+        above = _node_at((self.definitions.get(side, {}).get(name) or {}).get("rules"), re.sub(r"\.(then|else)\[\d+\]$", "", path))
+        if not isinstance(above, Mapping) or above.get("kind") not in {"conditional", "conditionalEffect"}:
+            return None
+        one, two = (above.get(key) or [] for key in ("then", "else"))
+        if len(one) != 1 or len(two) != 1 or one[0].get("kind") != "dealDamage" or \
+                {**one[0], "amount": None} != {**two[0], "amount": None} or \
+                any((e.get("amount") or {}).get("kind") != "integer" for e in (one[0], two[0])):
+            return None
+        enough = self.types_from(side, above.get("condition"))
+        if enough is None:
+            return None
+        then, other_wise = (_number(e["amount"].get("value")) for e in (one[0], two[0]))
+        return Lin(other_wise, ((then - other_wise, enough, False),))
+
     def _instead_targets(self, base: Transition, targets: list[tuple[Mapping[str, Any], str, str]],
                          made: list[Transition]) -> list[Transition]:
         """"Destroy it if its mana value is 4 or less instead if a permanent left this turn": the targets only a
@@ -344,6 +361,8 @@ class TargetsBuilder(CountersBuilder):
                     (effect.get("condition") or {}).get("kind") == "selectionContains" or \
                     _target_id(source, path) != _target_id(source, str(first.get("provenance", {}).get("path", ""))):
                 continue
+            if self._either_damage(str(base.side), str(base.card), path) is not None:
+                continue  # one amount or the other to the same target: read with the first
             read = self.condition_read(effect.get("condition"), str(base.side), str(base.card), int(head.group(1)))
             if read is None:
                 self.net.unclassified["target:condition"] += 1
@@ -807,6 +826,9 @@ class TargetsBuilder(CountersBuilder):
             finally:
                 self._scope = None
             damage = amount.constant()
+            either = self._either_damage(side, str(base.card), str(edge.get("provenance", {}).get("path", "")))
+            if either is not None:
+                damage, amount = None, either
             if damage is None and isinstance(amount, Lin):
                 variable = amount  # counted as it resolves: lethal or marked, by guards
             elif damage is None:

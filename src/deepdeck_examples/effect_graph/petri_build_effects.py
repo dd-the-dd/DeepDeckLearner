@@ -445,6 +445,8 @@ class EffectsBuilder(StaticsBuilder):
                 continue  # amass: one request (`amasses`)
             if dig is not None and id(done) in dig.nodes:
                 continue  # looked at, taken, the rest put away: one request (`dig_requests`)
+            if edge.get("flip") and name in self.backs[side]:
+                continue  # its other face enters (`_other_face`)
             if earth is not None and _bends_earth(done):
                 continue  # earthbend: one request (`earthbends`)
             if kind == "protects" and edge.get("everything"):
@@ -969,7 +971,7 @@ class EffectsBuilder(StaticsBuilder):
         key = f"{side}:{name}:{index}"
         self.digs[key] = dig
         out: list[tuple[str, Expr]] = [
-            (self.net.place(f"digLeft:{key}", "rule", side), Least(const(dig.look), tokens(f"lib:{side}")))]
+            (self.net.place(f"digLeft:{key}", "rule", side), Least(self.quantity(dig.look, side), tokens(f"lib:{side}")))]
         for j, take in enumerate(dig.takes):
             place = self.net.place(f"digReq:{key}:{j}", "rule", side)
             out.append((place, const(take.most)))

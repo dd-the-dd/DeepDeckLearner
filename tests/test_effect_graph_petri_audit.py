@@ -849,3 +849,68 @@ def test_a_pact_is_paid_at_the_next_upkeep_or_the_game_is_lost() -> None:
     assert not kept.get("mana:me") and not kept.get("Lost:me")
     assert net.settle(net.fire(at, unpaid.id))["Lost:me"] == 1
     assert not net.enabled({**at, "mana:me": 0.0, "mana:me:U": 0.0, "mana:me:C": 0.0}, paid)
+
+
+def _types_in(zone: dict[str, Any]) -> dict[str, Any]:
+    return {"kind": "countDistinctCardTypes", "zone": zone}
+
+
+GOYF: dict[str, Any] = {  # power = the card types in all graveyards, toughness that plus 1; its damage mills, for a creature
+    "name": "Goyf", "typeLine": "Creature — Lhurgoyf", "manaCost": "{B}", "power": "*", "toughness": "1+*", "rules": [
+        {"kind": "staticAbility", "source": SELF, "characteristicDefining": True, "modifiers": [
+            {"kind": "setBasePowerToughness", "objects": SELF, "power": _types_in({"kind": "anyGraveyard"}),
+             "toughness": {"kind": "add", "left": _types_in({"kind": "anyGraveyard"}), "right": _n(1)}}]},
+        {"kind": "triggeredAbility", "source": SELF, "event": {"kind": "combatDamageToPlayer", "source": SELF}, "effects": [
+            {"kind": "optionalAction", "player": ME, "action": {
+                "kind": "mill", "bind": "milled", "player": ME, "count": {"kind": "decisionResult", "decisionId": "damageAmount"}},
+             "onPerformed": [
+                {"kind": "chooseCards", "id": "kept", "from": {"kind": "boundObjects", "binding": "milled"}, "player": ME,
+                 "minimum": _n(0), "maximum": _n(1), "where": {"kind": "cardTypeContains", "value": "Creature"}},
+                {"kind": "moveCards", "cards": {"kind": "decisionResult", "decisionId": "kept"},
+                 "to": {"kind": "hand", "player": ME}}]}]}]}
+HEAT: dict[str, Any] = {  # 2 damage to target creature, 6 instead with four card types in my graveyard
+    "name": "Heat", "typeLine": "Instant", "manaCost": "{R}", "rules": [
+        {"kind": "spellAbility", "source": SELF, "declaration": {"kind": "castingDeclaration", "decisions": [
+            {"kind": "chooseTargets", "id": "aim", "minimum": 1, "maximum": 1, "candidates": {
+                "kind": "permanents", "where": {"kind": "cardTypeContains", "value": "Creature"}}}]},
+         "effects": [{"kind": "conditional", "condition": {
+             "kind": "compare", "operator": ">=", "right": _n(4),
+             "left": _types_in({"kind": "graveyard", "player": ME})},
+             **{branch: [{"kind": "dealDamage", "amount": _n(n), "source": SELF,
+                          "recipient": {"kind": "chosenTarget", "id": "aim"}}] for branch, n in (("then", 6), ("else", 2))}}]}]}
+
+
+def _plain(name: str, line: str) -> dict[str, Any]:
+    return {"name": name, "typeLine": line, "manaCost": "{1}", "power": "5", "toughness": "5", "rules": []}
+
+
+def test_a_size_follows_the_card_types_in_the_graveyards_and_its_damage_mills() -> None:
+    rock, ox, plain = _plain("Rock", "Artifact"), _plain("Ox", "Creature — Ox"), _plain("Plain", "Land")
+    net = build_petri_net([GOYF] * 4 + [HEAT] * 4 + [rock] * 4 + [plain] * 4 + [ox] * 4, [ox] * 20)
+    m = net.settle({**initial_marking(net, active="me", step="main1"), "gy:me:Rock": 1.0, "gy:me": 1.0,
+                    "gy:opponent:Ox": 2.0, "gy:opponent": 2.0})
+    assert (m["boost:me:Goyf"], m["tough:me:Goyf"]) == (2, 2)  # an artifact and a creature
+    m = net.settle({**m, "gy:me:Plain": 1.0})
+    assert m["boost:me:Goyf"] == 3
+    assert net.settle({**m, "gy:me:Rock": 0.0})["boost:me:Goyf"] == 2
+
+    hit = next(t for t in net.transitions.values() if t.kind == "hit" and t.card == "Goyf")
+    amount = next(w for p, w in hit.outputs if p == "trig:me:Goyf:1:amount")
+    assert amount.value(m) == 3
+    milled = net.transitions["trigger:me:Goyf:1"]
+    asked = net.fire({**m, "trig:me:Goyf:1": 1.0, "trig:me:Goyf:1:amount": 3.0, "lib:me": 10.0}, milled.id)
+    assert asked["digLeft:me:Goyf:1"] == 3 and asked["digReq:me:Goyf:1:0"] == 1
+    assert {t.provenance["takes"] for t in net.transitions.values() if t.provenance.get("digs") == "me:Goyf:1"
+            and t.kind == "draw" and t.side == "me"} == {None, "Goyf", "Ox"}  # a creature, or none
+
+
+def test_damage_that_depends_on_the_card_types_in_a_graveyard() -> None:
+    kinds = [_plain("Rock", "Artifact"), _plain("Ox", "Creature — Ox"), _plain("Plain", "Land"), _plain("Rite", "Sorcery")]
+    net = build_petri_net([HEAT] * 4 + [c for c in kinds for _ in range(4)], [kinds[1]] * 20)
+    ready = {**initial_marking(net, active="me", step="main1"), "hand:me": 1.0, "hand:me:Heat": 1.0, "mana:me": 1.0, "mana:me:R": 1.0,
+             "bf:opponent:Ox": 1.0, "creatures:opponent": 1.0, "perms:opponent": 1.0}
+    full = net.settle({**ready, "gy:me": 4.0, **{f"gy:me:{c['name']}": 1.0 for c in kinds}})
+    marked, lethal = net.transitions["cast:me:Heat@Ox:marked"], net.transitions["cast:me:Heat@Ox"]
+    assert net.fire(net.settle(ready), marked.id)["dmg:opponent:Ox"] == 2
+    assert not net.enabled(net.settle(ready), lethal)
+    assert net.enabled(full, lethal) and not net.enabled(full, marked)

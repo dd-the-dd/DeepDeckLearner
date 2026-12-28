@@ -132,6 +132,22 @@ def _granted_abilities(definition: Mapping[str, Any]) -> list[tuple[Mapping[str,
     return found
 
 
+def _face_rules(definition: Mapping[str, Any], face: int) -> list[Mapping[str, Any]]:
+    """The rules of one face of a transforming card (CR 712.8), each at its place in the card's list: the other face's
+    leave a marker there, so an ability keeps the number the Engine gives it."""
+    return [{key: value for key, value in r.items() if key != "activeFaceIndex"} if (r.get("activeFaceIndex") == 1) == (face == 1)
+            else {"kind": "rulesMarker", "marker": "otherFace"}
+            for r in definition.get("rules") or [] if isinstance(r, Mapping)]
+
+
+def _front_face(definition: Mapping[str, Any]) -> Mapping[str, Any]:
+    """A transforming card as it enters: its front face's type line and rules only; any other card as it is."""
+    back = _back_face(definition)
+    if back is None:
+        return definition
+    return {**definition, "typeLine": str(definition.get("typeLine") or "").split(" // ")[0], "rules": _face_rules(definition, 0)}
+
+
 def _back_face(definition: Mapping[str, Any]) -> Mapping[str, Any] | None:
     """The back face of a transforming card, as a definition: its name, type line and body from
     the `transformFaces` marker, its rules those the IR marks active on face 1."""
@@ -139,9 +155,8 @@ def _back_face(definition: Mapping[str, Any]) -> Mapping[str, Any] | None:
         faces = rule.get("transformFaces") if isinstance(rule, Mapping) and rule.get("kind") == "rulesMarker" else None
         if not isinstance(faces, list) or len(faces) < 2 or not isinstance(faces[1], Mapping) or not faces[1].get("name"):
             continue
-        rules = [{key: value for key, value in r.items() if key != "activeFaceIndex"}
-                 for r in definition.get("rules") or [] if isinstance(r, Mapping) and r.get("activeFaceIndex") == 1]
-        return {**{key: faces[1].get(key) for key in ("name", "typeLine", "power", "toughness")},
+        rules = _face_rules(definition, 1)
+        return {**{key: faces[1].get(key) for key in ("name", "typeLine", "power", "toughness", "loyalty")},
                 "manaCost": "", "rules": rules, "transformedFrom": definition.get("name")}
     return None
 
@@ -339,6 +354,11 @@ class BuilderCore:
         self.wished = {side: Counter(str(d.get("name", "")) for d in cards) for side, cards in wished.items()}
         self.decks = {side: [*deck, *({str(d.get("name", "")): d for d in wished[side] if str(d.get("name", "")) not in
                                       {str(m.get("name", "")) for m in deck}}).values()] for side, deck in main.items()}
+        # a transforming card (CR 712) is its front face; its back face is a kind of its own, made below
+        self.backs = {side: {str(d.get("name", "")): back for d in deck if (back := _back_face(d)) is not None}
+                      for side, deck in self.decks.items()}
+        """Per side, the back face of each transforming card, by the card's name."""
+        self.decks = {side: [_front_face(d) for d in deck] for side, deck in self.decks.items()}
         self.definitions: dict[str, dict[str, Mapping[str, Any]]] = {
             side: {str(d.get("name", "")): d for d in deck} for side, deck in self.decks.items()
         }
@@ -450,6 +470,8 @@ class BuilderCore:
         self.each_destroys: dict[str, tuple[tuple[str, ...], Any, str | None]] = {}
         self.ready_etb: dict[str, list[Any]] = defaultdict(list)
         """The enter triggers of a card that fire only when it enters untapped (`own_entries`)."""
+        self.nth_draws: dict[str, tuple[str, int]] = {}
+        """Triggers on a player's Nth card drawn in a turn: their place, (whose draws, N) (`draw_signals`)."""
         self.cast_origins: dict[str, tuple[bool, str]] = {}
         """Triggers on casts from a zone, or from any other (`from_elsewhere`): their place, (from it, the zone)."""
         self.graveyard_etb: dict[str, list[tuple[int, Any, bool]]] = defaultdict(list)
@@ -519,10 +541,9 @@ class BuilderCore:
                     self.borrowed[side].add(name)
         # a transforming card's back face (CR 712): a kind of its own with that face's rules, which a
         # transformed permanent is read in; in no list, cast from no hand
-        for side, deck in self.decks.items():
-            for definition in deck:
-                back = _back_face(definition)
-                if back is not None and str(back["name"]) not in self.definitions[side]:
+        for side in self.decks:
+            for back in self.backs[side].values():
+                if str(back["name"]) not in self.definitions[side]:
                     self.definitions[side][str(back["name"])] = back
                     self.pieces[side].add(str(back["name"]))
         # a card that comes back as no creature (`_returned_types`): a permanent of its own, in no
@@ -653,6 +674,8 @@ class BuilderCore:
         """Owed place -> (owner, card, step, the source a reward goes to or None, its +1/+1
         counters): a card exiled that returns at the beginning of the next such step."""
         self.graveyard_type_counts: set[str] = set()
+        self.type_thresholds: set[tuple[str, int]] = set()
+        """Whose graveyard, and how many card types there, a damage amount depends on (`types_from`)."""
         """The players whose graveyard's card types a static counts (`graveyard_types`)."""
         self._entering: tuple[str, str] | None = None
         """(side, card) whose enter trigger's arcs are being built (`trigger`)."""
@@ -705,6 +728,21 @@ class BuilderCore:
         if copies := self.wished[side].get(name):
             self.net.wished[self.net.place(f"side:{side}:{name}", "card", side, "outside the game")] = float(copies)
 
+    def graveyard_types_of(self, quantity: Any, side: str) -> str | None:
+        """The place that counts the card types a quantity names, in one player's graveyard or in all; None for another quantity."""
+        from .graph import other
+
+        zone = quantity.get("zone") or {} if isinstance(quantity, Mapping) else {}
+        if not zone or quantity.get("kind") != "countDistinctCardTypes" or quantity.get("where"):
+            return None
+        player = (zone.get("player") or quantity.get("player") or {}).get("kind")
+        q = "any" if zone.get("kind") == "anyGraveyard" else None if zone.get("kind") != "graveyard" else \
+            side if player in {"controllerOf", "you"} else other(side) if player in {"opponentsOf", "opponent"} else None
+        if q is None:
+            return None
+        self.graveyard_type_counts.add(q)
+        return self.net.place(f"gyTypes:{q}", "rule", None if q == "any" else q, conserved=False)
+
     def quantity(self, quantity: Any, side: str) -> Expr:
         """An IR quantity as an arc weight: counts of what the net tracks read its places;
         otherwise the v1 expected value against the side's library; otherwise 1."""
@@ -726,6 +764,8 @@ class BuilderCore:
                     return const(float(value))
                 self.net.unclassified["quantity:integerNotANumber"] += 1  # read as 1, like any unknown
                 return const(1)
+            if (types := self.graveyard_types_of(quantity, side)) is not None:
+                return tokens(types)
             if kind in {"countPermanents", "countObjects", "countCards"}:
                 objects = quantity.get("objects") or quantity
                 zone = (objects.get("zone") or quantity.get("zone") or {}).get("kind") \

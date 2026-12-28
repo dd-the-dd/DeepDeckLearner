@@ -209,6 +209,7 @@ class NetBuilder(LinesBuilder):
         self.poison_grants()
         self.kind_colors()
         self.graveyard_types()
+        self.turn_draws()
         add_control_net(self.net)
         self.later_triggers()
         self.target_mana_values()
