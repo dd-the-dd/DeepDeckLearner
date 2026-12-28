@@ -189,7 +189,11 @@ def marking_from_decision(net: PetriNet, decision: Mapping[str, Any], *,
              for zone in ([item.get("card") for item in observation.get("stack") or [] if isinstance(item, Mapping)],
                          *(z for p in players for z in p.values())) if isinstance(zone, list)
              for card in zone if isinstance(card, Mapping) and card.get("instanceId") and not _hidden_card(card)} \
-        if net.cast_counts else {}
+        if net.cast_counts or net.fired_once else {}
+    for place, (side, name) in net.fired_once.items():
+        marking[place] = float(sum(
+            e.get("kind") == "triggeredAbilityResolved" and named.get(str(e.get("cardInstanceId"))) == name
+            and str(e.get("playerId")) == str(sides.get(side, {}).get("id")) for e in turn_events))
     died_this_turn = Counter(str(e.get("playerId")) for e in observation.get("events") or []
                              if isinstance(e, Mapping) and e.get("kind") == "permanentDied"
                              and e.get("turnNumber") == turn and (e.get("detail") or {}).get("wasCreature"))

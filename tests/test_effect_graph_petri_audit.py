@@ -1201,3 +1201,18 @@ def test_the_spells_already_cast_this_turn_count_for_storm() -> None:
     assert (marking["storm:me"], marking["storm:opponent"]) == (4, 1)
     lost = sum(w.value(marking) for p, w in net.transitions["cast:me:Tendrils"].outputs if p == "lifeLost:opponent")
     assert lost == 12
+
+
+def test_a_trigger_already_used_this_turn_is_not_used_again() -> None:
+    scout = _card("Scout", "Creature — Elf", "{0}", {
+        "kind": "triggeredAbility", "source": SELF, "event": {"kind": "spellCast", "player": ME, "where": None},
+        "effects": [DRAW], "triggerLimit": {"kind": "onceEachTurn"}}, power="1", toughness="1")
+    net = build_petri_net([scout] * 20, [BEAR] * 20)
+    done = {"kind": "triggeredAbilityResolved", "playerId": "a", "cardInstanceId": "a:1", "step": "precombatMain"}
+
+    def read(turn: int) -> float:
+        return marking_from_decision(net, {"playerId": "a", "observation": {
+            "turnNumber": 3, "activePlayer": 0, "step": "precombatMain", "stack": [], "events": [{**done, "turnNumber": turn}],
+            "players": [{"id": "a", "life": 20, "hand": [], "library": [], "battlefield": [{**scout, "instanceId": "a:1"}]},
+                        {"id": "b", "life": 20, "hand": [], "battlefield": [], "library": []}]}}).get("fired:me:Scout:0", 0)
+    assert (read(3), read(2)) == (1, 0)

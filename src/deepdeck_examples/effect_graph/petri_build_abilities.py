@@ -972,8 +972,11 @@ class AbilitiesBuilder(CastsBuilder):
         if (rule.get("triggerLimit") or {}).get("kind") == "onceEachTurn":
             # "this ability triggers only once each turn": its first resolution of the turn (one
             # per copy in play) does it, the others nothing. A position read in the middle of a
-            # turn does not say it already did: it may do it once more there
+            # turn says so when it is the card's only trigger (its events name the card alone)
             fired = self.net.place(f"fired:{side}:{name}:{index}", "rule", side, conserved=False)
+            if sum(isinstance(r, Mapping) and r.get("kind") == "triggeredAbility"
+                   for r in self.definitions[side][name].get("rules") or []) == 1:
+                self.net.fired_once[fired] = (side, name)
             copies = tuple((1.0, p, False) for _, p, _ in self.on_battlefield(side, name).terms)
             t.guards.append(Guard(fired, "<=", Lin(-1.0, copies, floor=0.0)))
             t.outputs.append((fired, const(1)))
