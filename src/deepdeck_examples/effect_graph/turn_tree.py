@@ -176,7 +176,7 @@ class _Base:
                     L.append((s.note(s.root,c,q),mv[-1].transition,c))
                 if L: b=max(L,key=lambda x:x[:2]); m=b[2]; fait=True; s.c["capacites"]+=1; break
             if not fait:
-                L=[(s.note(s.root,c,t.side or q0),t.id,c) for q0 in("me",) for t in s.dus if s.net.enabled(m,t) for c in[s.net.settle(s.net.fire(m,t))]] if any(p.startswith(("delveReq","discardReq","putBackReq","owed:")) and v>=1 for p,v in m.items()) else []
+                L=[(s.note(s.root,c,t.side or q0),t.id,c) for q0 in("me",) for t in s.dus if s.net.enabled(m,t) for c in[s.net.settle(s.net.fire(m,t))]] if any(p.startswith(("delveReq","discardReq","putBackReq","owed:","untapOwed:")) and v>=1 for p,v in m.items()) else []
                 if not L: return m
                 m=max(L,key=lambda x:x[:2])[2]
         return m

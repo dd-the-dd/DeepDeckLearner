@@ -448,6 +448,11 @@ class BuilderCore:
         """Per creature kind: the flags of a dies-return trigger granted to it, and whether it
         returns tapped (`granted_returns`)."""
         self.each_destroys: dict[str, tuple[tuple[str, ...], Any, str | None]] = {}
+        self.untapped_entries: list[tuple[str, str, int]] = []
+        """The triggers that untap what enters tapped (`untaps_entered`): whose, the card, the rule."""
+        self.more_drawn: list[tuple[str, str, float, float]] = []
+        """"If you would draw one or more cards, draw that many plus one instead" (`draws_replaced`): whose, the
+        card, how many more, and with how many cards in hand at most."""
         self.finders: dict[str, str] = {}
         """The owed picks (`owed_picks`) only the controller of the permanent a move targets has: whose each is."""
         self.owed_picks: dict[str, tuple[Mapping[str, Any], str, str, str]] = {}

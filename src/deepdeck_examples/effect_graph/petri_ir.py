@@ -336,6 +336,28 @@ def _counter_lock(rule: Mapping[str, Any]) -> str | None:
     return str(right.get("counter"))
 
 
+def _counted_value(where: Any) -> tuple[str, Any] | None:
+    """"With mana value equal to the number of charge counters on this": the counter, and the rest of the filter."""
+    parts = [w for w in where.get("operands") or [] if isinstance(w, Mapping)] if isinstance(where, Mapping) and \
+        where.get("kind") == "and" else [where] if isinstance(where, Mapping) else []
+    for i, part in enumerate(parts):
+        left, right = part.get("left") or {}, part.get("right") or {}
+        if part.get("kind") == "compare" and part.get("operator") == "==" and left.get("kind") == "manaValueOf" and \
+                (left.get("object") or {}).get("kind") == "candidate" and right.get("kind") == "countCounters" and \
+                (right.get("object") or {}).get("kind") == "self":
+            return str(right.get("counter")), {"kind": "and", "operands": parts[:i] + parts[i + 1:]}
+    return None
+
+
+def _untaps_entered(rule: Any) -> bool:
+    """"Whenever a permanent enters tapped and under your control, untap it" (Amulet of Vigor)."""
+    event, effects = rule.get("event") or {}, rule.get("effects") or []
+    return bool(rule.get("kind") == "triggeredAbility" and event.get("kind") == "permanentEntered" and not event.get("where")
+                and (event.get("entryState") or {}).get("tapped") is True and len(effects) == 1
+                and effects[0].get("kind") == "untapPermanent"
+                and (effects[0].get("permanent") or {}).get("kind") == "observedEventObject")
+
+
 class Take(NamedTuple):
     """Cards an ability takes among those it looked at (`Dig`): how many, how many more under a condition, whether
     it may take none, which ones, and where they go."""

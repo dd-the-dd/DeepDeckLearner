@@ -21,9 +21,11 @@ from .petri_ir import (
     OPTIONAL_EFFECTS,
     OWN_REMOVALS,
     _castable_from_exile,
+    _counted_value,
     _flicker,
     _is_type,
     _keywords,
+    _mana_value,
     _mentions_x,
     _node_at,
     _number,
@@ -1371,13 +1373,15 @@ class TargetsBuilder(CountersBuilder):
         zone = {"library": "lib", "graveyard": "gy", "hand": "hand", "sideboard": "side"}[source]
         wanted = {"lands": "Land", "creatures": "Creature", "artifacts": "Artifact"}.get(target)
         hasty = self._moved_with_haste(base, edge)
+        counted = _counted_value(edge.get("filter"))
+        accepted = counted[1] if counted is not None else edge.get("filter")
         out: list[Transition] = []
         for name, definition in sorted(self.definitions.get(owner, {}).items()):
             if wanted and not _is_type(definition, wanted):
                 continue
             if target == "permanents" and (_is_type(definition, "Instant") or _is_type(definition, "Sorcery")):
                 continue
-            if edge.get("filter") and not matches(definition, edge["filter"]):
+            if accepted and not matches(definition, accepted):
                 continue
             if zone == "side" and name not in self.wished[owner]:
                 continue
@@ -1388,6 +1392,9 @@ class TargetsBuilder(CountersBuilder):
                 reads=list(base.reads), guards=list(base.guards), outputs=list(base.outputs),
                 generic=base.generic, max_fires=base.max_fires, provenance=dict(base.provenance),
             )
+            if counted is not None:  # "with mana value equal to the number of charge counters on this"
+                counters = self.net.place(f"pctr:{base.side}:{base.card}:{counted[0]}", "counter", base.side)
+                t.guards += [Guard(counters, op, const(_mana_value(definition))) for op in (">=", "<=")]
             if zone == "lib" and target != "library":
                 t.outputs.append((f"libOut:{owner}", const(1)))
             controller = str(edge["to"]).split(":")[1]

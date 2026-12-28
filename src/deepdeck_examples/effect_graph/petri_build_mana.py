@@ -22,6 +22,7 @@ from .petri_ir import (
     _creatures_may_match,
     _is_type,
     _keyword_abilities,
+    _keywords,
     _mana_added,
     _mana_value,
     _number,
@@ -961,6 +962,28 @@ class ManaBuilder(EffectsBuilder):
             del self.net.transitions[t.id]
             for variant in variants:
                 self.net.add(variant)
+
+    def sunbursts(self) -> None:
+        """Sunburst on a permanent that is not a creature (CR 702.44a): a charge counter for each colour of mana spent
+        to cast it. X paid with one mana of each of k colours, one cast per set of colours (the same colour twice, or
+        colourless mana, adds to X and nothing else: left out)."""
+        from itertools import combinations
+
+        makes = self._made_colors()
+        for t in list(self.net.transitions.values()):
+            definition = self.definitions.get(str(t.side), {}).get(str(t.card)) or {}
+            if t.kind != "cast" or "sunburst" not in _keywords(definition) or _is_type(definition, "Creature") or \
+                    str(definition.get("manaCost") or "").count("{X}") != 1:
+                continue
+            side, colors = str(t.side), sorted(makes[str(t.side)] & set("WUBRG"))
+            charges = self.net.place(f"pctr:{side}:{t.card}:charge", "counter", side)
+            for size in range(1, len(colors) + 1):
+                for spent in combinations(colors, size):
+                    self.net.add(replace(
+                        t, id=f"{t.id}@colors:{''.join(spent)}", label=f"{t.label} ({size} colours)",
+                        inputs=[*t.inputs, *((f"mana:{side}:{c}", const(1)) for c in spent), (f"mana:{side}", const(size))],
+                        outputs=[*t.outputs, (charges, const(size))], reads=list(t.reads), resets=list(t.resets),
+                        transfers=list(t.transfers), guards=list(t.guards), provenance={**t.provenance, "colorsSpent": size}))
 
     def delves(self) -> None:
         """Delve (CR 702.66): each card its caster exiles from their graveyard as the spell is cast

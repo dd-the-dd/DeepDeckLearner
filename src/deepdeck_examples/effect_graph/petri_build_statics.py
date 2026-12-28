@@ -210,6 +210,19 @@ def _conjuncts(condition: Mapping[str, Any]) -> list[Mapping[str, Any]]:
             for part in _conjuncts(operand)]
 
 
+def _hand_at_most(condition: Any) -> float | None:
+    """"As long as you have N or fewer cards in hand": N (no limit without a condition); None for another one."""
+    if not condition:
+        return BIG_GUARD
+    left, right = condition.get("left") or {}, condition.get("right") or {}
+    zone = left.get("zone") or {}
+    if condition.get("kind") != "compare" or condition.get("operator") != "<=" or left.get("kind") != "countCards" or \
+            left.get("where") or zone.get("kind") != "hand" or right.get("kind") != "integer" or \
+            (zone.get("player") or {}).get("kind") != "controllerOf":
+        return None
+    return _number(right.get("value"))
+
+
 class StaticsBuilder(BuilderCore):
     """Static abilities: permissions, prohibitions, costs, timing, and their gates."""
 
@@ -672,6 +685,8 @@ class StaticsBuilder(BuilderCore):
                     presence += [(place, carried_const(_number((modifier.get(key) or {}).get("value"))))
                                  for place, key in ((f"boost:{side}:{name}", "power"), (f"tough:{side}:{name}", "toughness"))
                                  if _number((modifier.get(key) or {}).get("value"))]
+                elif kind == "increaseDrawReplacementCount" and (most := _hand_at_most(rule.get("condition"))) is not None:
+                    self.more_drawn.append((side, name, _number(modifier.get("amount") or 1), most))
                 elif kind == "replaceDamage" and self._damage_shield(side, name, modifier, presence):
                     self.net.families["replaceDamage:prevent"] += 1
                 elif kind == "replaceEventQuantity" and self._counter_plus(side, modifier, presence):

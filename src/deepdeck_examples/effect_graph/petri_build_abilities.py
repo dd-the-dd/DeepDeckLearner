@@ -41,6 +41,7 @@ from .petri_ir import (
     _threshold_guards,
     _trigger_modes,
     _unless_paid,
+    _untaps_entered,
     _walk_effects,
 )
 from .petri_kinds import EARTH, UNKNOWN_KINDS, in_play_places, power_of, toughness_of
@@ -178,7 +179,7 @@ def _delayed_return_step(rule: Mapping[str, Any]) -> str | None:
 def _optional(rule: Mapping[str, Any]) -> bool:
     """A triggered ability whose effects start with a choice to do them ("you may", "you may
     pay"), with nothing done on a refusal."""
-    return any(isinstance(e, Mapping) and e.get("kind") in OPTIONAL_EFFECTS and not e.get("declineEffects")
+    return any(isinstance(e, Mapping) and e.get("kind") in {"optionalEffects", *OPTIONAL_EFFECTS} and not e.get("declineEffects")
                for e in rule.get("effects") or [])
 
 
@@ -481,6 +482,9 @@ class AbilitiesBuilder(CastsBuilder):
             for name, definition in self.definitions[side].items():
                 rules = [r for r in definition.get("rules") or [] if isinstance(r, Mapping)]
                 for index, rule in enumerate(rules):
+                    if _untaps_entered(rule):
+                        self.untapped_entries.append((side, name, index))
+                        continue
                     if rule.get("kind") != "triggeredAbility" or _damage_lifegain(rule):
                         continue
                     event = rule.get("event") or {}

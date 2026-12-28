@@ -13,7 +13,7 @@ from typing import Any
 
 from .petri_build_abilities import AbilitiesBuilder
 from .petri_combat import _dies, _gains_life, _to_graveyard
-from .petri_ir import _is_type, _kind_matches, _number, _x_entering
+from .petri_ir import _counted_value, _is_type, _kind_matches, _mana_value, _number, _x_entering
 from .petri_kinds import (
     LIFE_ON_DAMAGE,
     MADE_TOKEN,
@@ -302,11 +302,30 @@ class CombatBuilder(AbilitiesBuilder):
                                   inputs=list(t.inputs), outputs=[arc for arc in t.outputs if arc[0] not in pending],
                                   transfers=list(t.transfers), resets=list(t.resets),
                                   provenance={**t.provenance, **({"mode": mode} if mode else {})})
+                counted = next((c for p in chosen if (c := _counted_value(self.each_destroys[p][1])) is not None), None)
+                if counted is not None:
+                    self._destroy_each_of_value(variant, self.each_destroys[chosen[0]][0], *counted)
+                    continue
                 for place in chosen:
                     self._destroy_each_arcs(variant, *self.each_destroys[place][:2])
                 self.net.add(variant)
 
-    def _destroy_each_arcs(self, t: Transition, sides: tuple[str, ...], where: Any) -> None:
+    def _destroy_each_of_value(self, t: Transition, sides: tuple[str, ...], counter: str, where: Any) -> None:
+        """"Destroy each nonland permanent with mana value equal to the number of charge counters on this" (Ratchet
+        Bomb, Engineered Explosives): one move per mana value a permanent of either deck has."""
+        counters = self.net.place(f"pctr:{t.side}:{t.card}:{counter}", "counter", t.side)
+        values = sorted({_mana_value(d) for q in sides for d in self.definitions.get(q, {}).values()
+                         if not _is_type(d, "Instant") and not _is_type(d, "Sorcery") and self._matches(d, where)} | {0.0})
+        for value in values:
+            variant = replace(t, id=f"{t.id}:mv{value:g}", inputs=list(t.inputs), outputs=list(t.outputs),
+                              transfers=list(t.transfers), resets=list(t.resets), reads=list(t.reads),
+                              guards=[*t.guards, *(Guard(counters, op, const(value)) for op in (">=", "<="))],
+                              provenance={**t.provenance, "manaValue": value})
+            self._destroy_each_arcs(variant, sides, where, value)
+            self.net.add(variant)
+
+    def _destroy_each_arcs(self, t: Transition, sides: tuple[str, ...], where: Any, value: float | None = None) -> None:
+        """The permanents the filter `where` accepts leave (those of mana value `value` alone, when given)."""
         for q in sides:
             gone: dict[str, list[str]] = defaultdict(list)  # count place -> the places that leave
             cards: set[str] = set()
@@ -316,7 +335,8 @@ class CombatBuilder(AbilitiesBuilder):
                 made = kind.startswith("token:")
                 definition = MADE_TOKEN if made else self.definitions.get(q, {}).get(str(info.get("card") or kind))
                 if k_side != q or kind in UNKNOWN_KINDS or definition is None or \
-                        not self.kind_accepts(definition, info, where):
+                        not self.kind_accepts(definition, info, where) or value is not None and \
+                        (0.0 if made or info.get("token") else _mana_value(definition)) != value:
                     continue
                 for zone in BATTLEFIELD_ZONES:
                     place = f"{zone}:{q}:{kind}"
@@ -333,7 +353,8 @@ class CombatBuilder(AbilitiesBuilder):
                     cards.add(str(info.get("card")))
             for card, definition in sorted(self.definitions.get(q, {}).items()):
                 if card in cards or _is_type(definition, "Creature") or _is_type(definition, "Instant") or \
-                        _is_type(definition, "Sorcery") or not self._matches(definition, where):
+                        _is_type(definition, "Sorcery") or not self._matches(definition, where) or \
+                        value is not None and _mana_value(definition) != value:
                     continue
                 for zone in ("bf", "tapped"):
                     place = f"{zone}:{q}:{card}"
@@ -346,8 +367,13 @@ class CombatBuilder(AbilitiesBuilder):
                             gone[count].append(place)
                 # a destroyed Aura's links stay: `auras_leave` sees it gone and undoes its bonus
                 gone["noncreature"] += [p for p in (f"bf:{q}:{card}", f"tapped:{q}:{card}") if p in self.net.places]
-            counts = {key: Lin(0.0, tuple((1.0, p, False) for p in places)) for key, places in gone.items()}
-            every = Lin(0.0, (*counts.get("creatures", Lin(0.0)).terms, *counts.get("noncreature", Lin(0.0)).terms))
+            # what the move itself takes (its source, sacrificed to pay for it) is gone before
+            taken = {p: w.constant() or 0.0 for p, w in t.inputs}
+            counts = {key: Lin(-sum(taken.get(p, 0.0) for p in places), tuple((1.0, p, False) for p in places), floor=0.0)
+                      for key, places in gone.items() if places}
+            if not counts:
+                continue
+            every = Lin(sum(w.const for key, w in counts.items() if key in {"creatures", "noncreature"}), (*counts.get("creatures", Lin(0.0)).terms, *counts.get("noncreature", Lin(0.0)).terms), floor=0.0)
             t.inputs += [(f"perms:{q}", every)] + [(f"{key}:{q}", w) for key, w in counts.items()
                                                    if key in {"creatures", "lands", "artifacts"}]
             if "gy" in counts:

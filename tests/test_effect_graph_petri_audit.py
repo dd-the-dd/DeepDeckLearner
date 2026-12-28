@@ -636,3 +636,69 @@ def test_a_land_found_enters_tapped_until_there_are_four() -> None:
         start = _with(net, {"lib": ["Island"] * 5}, bf__me__Passage=1, bf__me__Island=others, lands__me=others + 1, perms__me=others + 1)
         done = _do(net, start, "act:me:Passage:0:Island")
         assert (done.get("tapped:me:Island", 0), done["bf:me:Island"], done["lands:me"]) == (tapped, others + 1 - tapped, others + 1)
+
+
+CHARGES = {"kind": "countCounters", "counter": "charge", "object": SELF}
+AS_MANY = {"kind": "compare", "operator": "==", "left": {"kind": "manaValueOf", "object": {"kind": "candidate"}}, "right": CHARGES}
+RUBY = _card("Ruby", "Artifact", "{0}", _makes("{R}"))
+
+
+def test_a_card_is_put_in_play_only_at_the_mana_value_of_the_counters() -> None:
+    charge = {"kind": "triggeredAbility", "source": SELF, "event": {"kind": "stepBegan", "step": "upkeep", "player": ME}, "effects": [
+        {"kind": "optionalEffects", "player": ME, "effects": [
+            {"kind": "putCounters", "counter": "charge", "count": _n(1), "permanent": SELF}]}]}
+    vial = _card("Vial", "Artifact", "{1}", charge, {"kind": "activatedAbility", "source": SELF, "costs": [TAP], "effects": [
+        {"kind": "chooseCards", "id": "one", "minimum": _n(0), "maximum": _n(1), "player": ME, "candidates": {
+            "kind": "cards", "zone": _zone("hand"), "where": {"kind": "and", "operands": [CREATURE, AS_MANY]}}},
+        {"kind": "moveCards", "cards": {"kind": "decisionResult", "decisionId": "one"}, "to": _zone("battlefield")}]})
+    net = build_petri_net([vial, BEAR, GIANT], [ISLAND])
+    for charges, puts in ((1, set()), (2, {"act:me:Vial:1:Bear"}), (5, {"act:me:Vial:1:Giant"})):
+        start = _with(net, {"hand": ["Bear", "Giant"]}, bf__me__Vial=1, perms__me=1, artifacts__me=1, pctr__me__Vial__charge=charges)
+        assert {t.id for t in net.transitions.values() if t.kind == "activate" and net.enabled(start, t)} == puts
+    upkeep = {**_at(net, "upkeep", bf__me__Vial=1, perms__me=1), "trig:me:Vial:0": 1.0}
+    assert not _do(net, upkeep, "trigger:me:Vial:0:declined").get("pctr:me:Vial:charge")  # "you may"
+
+
+def test_each_permanent_of_the_mana_value_of_the_counters_is_destroyed() -> None:
+    bomb = _card("Bomb", "Artifact", "{X}", {"kind": "keywordAbility", "source": SELF, "ability": {"kind": "sunburst"}}, {
+        "kind": "activatedAbility", "source": SELF, "costs": [{"kind": "sacrificePermanent", "permanent": SELF}], "effects": [{
+            "kind": "destroyPermanent", "permanent": {"kind": "eachPermanent", "where": {"kind": "and", "operands": [
+                {"kind": "not", "operand": {"kind": "cardTypeContains", "value": "Land"}}, AS_MANY]}}}]})
+    net = build_petri_net([bomb, ISLAND, RUBY], [BEAR, GIANT, RUBY])
+    board = {"bf__opponent__Bear": 2, "bf__opponent__Giant": 1, "bf__opponent__Ruby": 1, "creatures__opponent": 3,
+             "artifacts__opponent": 1, "perms__opponent": 4}
+    cast = _do(net, _with(net, {"hand": ["Bomb"]}, **board, **_mana(U=1, R=1)), "cast:me:Bomb@colors:RU")
+    assert cast["pctr:me:Bomb:charge"] == 2 and not cast.get("mana:me")
+    after = _do(net, cast, "act:me:Bomb:1:mv2")
+    assert (after["gy:opponent:Bear"], after["creatures:opponent"], after["bf:opponent:Ruby"], after["perms:opponent"]) == (2, 1, 1, 2)
+    none = _do(net, _with(net, {}, **board, bf__me__Bomb=1, perms__me=1, artifacts__me=1), "act:me:Bomb:1:mv0")
+    assert (none["gy:opponent:Ruby"], none["creatures:opponent"], none["gy:me"], none.get("perms:me", 0)) == (1, 3, 1, 0)
+
+
+def test_one_more_card_is_drawn_with_a_small_hand() -> None:
+    small = {"kind": "compare", "operator": "<=", "right": _n(1), "left": {"kind": "countCards", "where": None, "zone": _zone("hand")}}
+    riddler = _card("Riddler", "Artifact Creature — Sphinx", "{U}", {
+        "kind": "staticAbility", "source": SELF, "condition": small, "activeWhile": {"kind": "inZone", "object": SELF, "zone": {"kind": "battlefield"}},
+        "modifiers": [{"kind": "increaseDrawReplacementCount", "amount": 1, "player": ME}]}, power="4", toughness="6")
+    look = _spell("Look", "{U}", {**DRAW, "count": _n(1)})
+    net = build_petri_net([riddler, look, ISLAND], [ISLAND])
+    for hand, there, asked in ((["Look"], 1, 2), (["Look", "Island"], 1, 2), (["Look", "Island", "Island"], 1, 1), (["Look"], 0, 1)):
+        start = _with(net, {"hand": hand}, lib__me=9, lib__me__Island=9, bf__me__Riddler=there, **_mana(U=1))
+        assert _do(net, start, "cast:me:Look")["drawReq:me"] == asked
+
+
+def test_what_enters_tapped_is_untapped_once_per_amulet() -> None:
+    amulet = _card("Amulet", "Artifact", "{1}", {
+        "kind": "triggeredAbility", "source": SELF,
+        "event": {"kind": "permanentEntered", "entryState": {"tapped": True}, "player": ME, "where": None},
+        "effects": [{"kind": "untapPermanent", "permanent": {"event": "permanentEntered", "kind": "observedEventObject"}}]})
+    gate = _card("Gate", "Land", "", {"kind": "replacementEffect", "source": SELF, "event": {"kind": "wouldEnterBattlefield", "object": SELF},
+                                       "replacement": [{"kind": "setEnteringState", "object": SELF, "tapped": True}]}, _makes("{U}"))
+    net = build_petri_net([amulet, gate, ISLAND], [ISLAND])
+    start = _with(net, {"hand": ["Gate", "Island"]}, bf__me__Amulet=2, artifacts__me=2, perms__me=2, landDrops__me=2)
+    ready = _do(net, start, "land:me:Gate" if "land:me:Gate" in net.transitions else "play:me:Gate")
+    assert ready["tapped:me:Gate"] == 1 and ready["untapOwed:me:Gate"] == 2
+    assert not net.enabled(ready, net.transitions["play:me:Island"])  # (the triggers are on the stack)
+    twice = _do(net, ready, "trigger:me:Amulet:0:Gate", "mana:me:Gate:1", "trigger:me:Amulet:0:Gate", "mana:me:Gate:1")
+    assert twice["mana:me:U"] == 2 and net.enabled(twice, net.transitions["play:me:Island"])
+    assert not _do(net, start, "play:me:Island").get("untapOwed:me:Island")
