@@ -30,7 +30,6 @@ import { render, screen, within } from "@testing-library/react";
 import {
   DecisionDock,
   gameNoteCardPresentation,
-  chosenCardNames,
   pixiScene,
   sortGameNoteCards,
   sceneWithStackPlayback,
@@ -57,15 +56,17 @@ describe("Pixi local-seat projection", () => {
       expect(global.players[1].hand[1].imageUrl).toBe('');
     }
   });
-  test("a permanent that named a card shows that name on the table", () => {
+  test("a permanent carries what it chose as it entered, and the scene the engine's events", () => {
     const players = [{ key: "a", role: "human", zones: { battlefield: { creatures: [
-      { id: "a:peace:1", name: "Anointed Peacekeeper" },
+      { id: "a:peace:1", name: "Anointed Peacekeeper", chosenValues: [{ decisionId: "chosenCardName", value: "Lightning Bolt" }] },
       { id: "a:bear:2", name: "Grizzly Bears" },
     ] } } }];
-    const names = chosenCardNames({ chosenValues: { "a:peace:1": { chosenCardName: "Lightning Bolt" } } });
-    const [peacekeeper, bear] = pixiScene({ players } as never, {}, undefined, "player", names).players[0].battlefield;
-    expect(peacekeeper).toMatchObject({ chosenName: "Lightning Bolt", name: "Anointed Peacekeeper \u00b7 names Lightning Bolt" });
-    expect(bear).toMatchObject({ chosenName: null, name: "Grizzly Bears" });
+    const events = [{ sequence: 1, kind: "cardNameChosen" }];
+    const scene = pixiScene({ players, state: { events } } as never, {}, undefined, "player");
+    const [peacekeeper, bear] = scene.players[0].battlefield;
+    expect(peacekeeper).toMatchObject({ chosenValues: [{ value: "Lightning Bolt" }], name: "Anointed Peacekeeper" });
+    expect(bear).toMatchObject({ chosenValues: [], name: "Grizzly Bears" });
+    expect(scene.events).toBe(events);
   });
   test("a finished game's scene names its winner for the outcome banner and the to-play tag", () => {
     const players = [

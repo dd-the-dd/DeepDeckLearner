@@ -3,6 +3,8 @@
 // Cards are named only once they are public (battlefield, graveyard, exile,
 // stack, or named by the event itself); hidden draws stay "a card".
 
+import { pixiChoiceNarrator, pixiLabelsEn } from "@deepdeck/pixi";
+
 import { inLoopShortcutRange, loopShortcutRanges, loopShortcutSummary } from "./loopShortcut";
 
 export type GameLogEntry = { id: string; turn: number; text: string };
@@ -32,6 +34,21 @@ function publicCardNames(state: any): Map<string, string> {
   return names;
 }
 
+/** The names a chosen card may be read by: public cards, this player's own, or all at an open table. */
+function choosableCardNames(state: any, shown: Map<string, string>, localPlayerId?: string, omniscient = false) {
+  const names = new Map(shown);
+  for (const player of state?.players ?? []) {
+    if (!omniscient && player?.id !== localPlayerId) continue;
+    for (const zone of ["hand", "library", "sideboard"]) {
+      for (const card of player?.[zone] ?? []) {
+        const name = card?.definition?.name;
+        if (card?.instanceId && name && name !== "Hidden card") names.set(card.instanceId, name);
+      }
+    }
+  }
+  return names;
+}
+
 function tokenName(instanceId = ""): string | undefined {
   // Token ids read "<owner>:token:<source>:<Name>:<index>".
   const parts = instanceId.split(":");
@@ -43,7 +60,16 @@ function plural(count: number, one: string, many: string) {
   return count === 1 ? `a ${one}` : `${count} ${many}`;
 }
 
-export function gameLogEntries(view: any, localPlayerId?: string, limit = 40): GameLogEntry[] {
+type GameLogOptions = {
+  /** Rules text by card name, to say which modes were chosen. */
+  cardText?: (cardName: string) => string;
+  /** Local AI tables show every hand: their log names every chosen card. */
+  omniscient?: boolean;
+};
+
+export function gameLogEntries(
+  view: any, localPlayerId?: string, limit = 40, { cardText, omniscient = false }: GameLogOptions = {},
+): GameLogEntry[] {
   const state = view?.state ?? {};
   const events: EngineEvent[] = state.events ?? [];
   const names = publicCardNames(state);
@@ -55,13 +81,12 @@ export function gameLogEntries(view: any, localPlayerId?: string, limit = 40): G
   const who = (playerId: string | undefined, you: string, them: string) => isYou(playerId)
     ? `You ${you}`
     : `${playerNames.get(String(playerId)) ?? "A player"} ${them}`;
-  // A permanent that named a card as it entered says so right after it is cast.
-  const chosenNames = new Map<string, string>(
-    Object.entries(view?.chosenValues ?? {})
-      .map(([id, values]: [string, any]) => [id, values?.chosenCardName])
-      .filter((entry): entry is [string, string] => typeof entry[1] === "string" && entry[1] !== ""),
-  );
-  const namedAnnounced = new Set<string>();
+  // Choices and targets in words, the same as on the table (Pixi's PixiGameChoices).
+  // It decides which chosen cards this player may read; a hidden one stays "a card".
+  const choices = pixiChoiceNarrator({
+    cardNames: choosableCardNames(state, names, localPlayerId, omniscient),
+    cardText, labels: pixiLabelsEn, localPlayerId, omniscient, playerNames,
+  });
   const card = (event: EngineEvent) => event.detail?.cardName
     ?? names.get(String(event.cardInstanceId))
     ?? tokenName(event.cardInstanceId)
@@ -86,8 +111,9 @@ export function gameLogEntries(view: any, localPlayerId?: string, limit = 40): G
 
   // A loop shortcut replays many iterations: show them as one line.
   const loopRanges = loopShortcutRanges(events);
-  for (const event of events) {
+  for (const [index, event] of events.entries()) {
     const kind = String(event.kind ?? "");
+    choices.observe(event);
     if (kind === "loopShortcutCompleted") {
       flush();
       push(event, loopShortcutSummary(event.detail));
@@ -103,22 +129,21 @@ export function gameLogEntries(view: any, localPlayerId?: string, limit = 40): G
       run = { kind, playerId: event.playerId, count: 1, event };
       continue;
     }
-    const text = sentence(event, kind);
+    const text = sentence(event, kind, index) ?? choices.sentence(event);
     if (text) {
       flush();
       push(event, text);
-    }
-    const instanceId = String(event.cardInstanceId ?? "");
-    const chosen = chosenNames.get(instanceId);
-    if (chosen && (kind === "spellCast" || kind === "landPlayed") && !namedAnnounced.has(instanceId)) {
-      namedAnnounced.add(instanceId);
-      entries.push({ id: `${event.sequence ?? entries.length}:named`, turn: Number(event.turnNumber ?? 0), text: `${card(event)} names ${chosen}.` });
     }
   }
   flush();
   return entries.slice(-limit);
 
-  function sentence(event: EngineEvent, kind: string): string | null {
+  /** What follows "cast X": its targets, modes and X. An ability's targets may come in the next events. */
+  function aimed(event: EngineEvent, index: number) {
+    return choices.castDetails(event, events.slice(index + 1, index + 40));
+  }
+
+  function sentence(event: EngineEvent, kind: string, index: number): string | null {
     const detail = event.detail ?? {};
     switch (kind) {
       case "turnStarted":
@@ -132,9 +157,9 @@ export function gameLogEntries(view: any, localPlayerId?: string, limit = 40): G
       case "landPlayed":
         return who(event.playerId, `play ${card(event)}.`, `plays ${card(event)}.`);
       case "spellCast":
-        return who(event.playerId, `cast ${card(event)}.`, `casts ${card(event)}.`);
+        return who(event.playerId, `cast ${card(event)}${aimed(event, index)}.`, `casts ${card(event)}${aimed(event, index)}.`);
       case "activatedAbilityPutOnStack":
-        return who(event.playerId, `activate ${card(event)}.`, `activates ${card(event)}.`);
+        return who(event.playerId, `activate ${card(event)}${aimed(event, index)}.`, `activates ${card(event)}${aimed(event, index)}.`);
       case "triggeredAbilityPutOnStack":
         return `${card(event)} triggers.`;
       case "spellCountered":
