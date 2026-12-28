@@ -496,8 +496,17 @@ class SearchState:
         self._h.clear()
         self._declared.clear()
         self._declared_size = 0
-        for mover in (self.my_moves, self.all_my_moves, self.their_moves):
+        for mover in self._movers():
             mover._settled.clear()
+
+    def _movers(self) -> list[Mover]:
+        """Every move generator made so far."""
+        made = (self.my_moves, self.all_my_moves, self.their_moves, self._every_reply, self._every_move)
+        return [mover for mover in made if mover is not None]
+
+    def cached(self) -> int:
+        """The positions `clear_caches` would drop."""
+        return len(self._h) + self._declared_size + sum(len(mover._settled) for mover in self._movers())
 
     def _over_memory(self, state: dict[str, Any]) -> bool:
         """Whether the search must stop on its memory budget (clearing the caches first, once)."""

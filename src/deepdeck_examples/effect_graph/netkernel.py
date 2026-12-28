@@ -208,6 +208,11 @@ kernel_program: dict[int, _Program] = {}
 """The program each net kernel was built from (its weight memo), by kernel id."""
 
 
+def forget(net: Any) -> None:
+    """Drop the program of `net`'s kernel, once nothing more is built on it."""
+    kernel_program.pop(id(getattr(net, "kernel", None)), None)
+
+
 KEY: Any = None
 """`search.marking_key` compiled: set by `attach` once the flag is on."""
 
