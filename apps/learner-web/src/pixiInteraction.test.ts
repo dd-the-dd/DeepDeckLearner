@@ -335,6 +335,7 @@ describe("visual Pixi targeting", () => {
 
     const choiceAction = {
       ...onlyAction,
+      label: "Attack with Hero",
       engineTargetActions: [
         onlyAction,
         {
@@ -352,6 +353,8 @@ describe("visual Pixi targeting", () => {
       choiceAction,
       targetPlanFromAction(choiceAction),
     )).toBeNull();
+    expect(targetPlanFromAction(choiceAction)?.prompt)
+      .toBe("Attack with Hero: click the player, planeswalker or battle to attack, outlined in red.");
   });
 });
 

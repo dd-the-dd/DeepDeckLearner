@@ -343,6 +343,8 @@ export function actionTargetKeys(action: any): string[] {
 
 function targetPrompt(key: string, fallback: string): string {
   if (key === "alternativeExileCard") return "Choose a highlighted card to exile from your hand.";
+  // Whom a creature attacks: said in full, the board outlines them.
+  if (key === "defender") return `${fallback}: click the player, planeswalker or battle to attack, outlined in red.`;
   if (key === TABLE_CARD_KEY) return `${fallback} — click the highlighted card you mean.`;
   if (/^sacrifice/iu.test(key)) return "Choose a highlighted permanent to sacrifice.";
   if (key.toLowerCase().includes("player")) return "Choose a highlighted player.";
