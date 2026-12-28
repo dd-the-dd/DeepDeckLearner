@@ -62,9 +62,49 @@ class _Base:
             x[f"hand:{q}:{d.card}"]-=1; x[f"lib:{q}:{d.card}"]=x.get(f"lib:{q}:{d.card}",0)+1
             if c is not None: x[f"lib:{q}:{c}"]=x.get(f"lib:{q}:{c}",0)-1
         return s.net.settle({k:v for k,v in x.items() if v})
+    def tenue(s,m,q,c):
+        """La position si q tenait c en main."""
+        return s.note(s.root,{**m,f"hand:{q}":m.get(f"hand:{q}",0)+1,f"hand:{q}:{c}":m.get(f"hand:{q}:{c}",0)+1},q)
+    def moyenne(s,m,q,noms):
+        """La position apres une carte au hasard parmi `noms`, chacune selon ses exemplaires."""
+        return sum(n*s.tenue(m,q,c) for c,n in noms.items())/sum(noms.values())
+    def regarde(s,m,ordre):
+        """Surveiller ou regarder: q voit les cartes du dessus et garde celles qui valent, piochees, au moins la carte moyenne
+        du reste (l'effet de la carte au cimetiere compte); la meilleure au-dessus. None: rien a regarder maintenant."""
+        for r in sorted(p for p,v in m.items() if p.startswith("lookReq:") and v>=1):
+            _,q,sorte,quand=r.split(":"); base=f"look:{q}:{sorte}:{quand}"; garde=s.net.transitions[f"{base}:keep"]
+            if not s.net.enabled(m,garde): continue
+            loin=s.net.transitions[f"{base}:away"]
+            s.c["cartes regardees"]+=1
+            if m.get(f"known:{q}",0)>=1 or not ordre[q]:
+                return max((s.net.settle(s.net.fire(m,t)) for t in(garde,loin)),key=lambda x:s.note(s.root,x,q))
+            L=ordre[q]; reste={}; vues=[]
+            for i,c in enumerate(L):
+                if len(vues)>=int(m[r]): break
+                n=reste.setdefault(c,m.get(f"lib:{q}:{c}",0))
+                if n>=1: reste[c]=n-1; vues.append(i)
+            if not vues: return s.net.settle(s.net.fire(m,garde))
+            fini={**m,r:0}; noms={c:n for p,n in m.items() if n>=1 and p.startswith(f"lib:{q}:") for c in[p.split(":",2)[2]]}
+            sec=s.moyenne(fini,q,noms) if sorte=="scry" else 0; bons=[]; jetes=[]
+            for i in vues:
+                c=L[i]; v=s.tenue(fini,q,c)
+                autre=sec if sorte=="scry" else s.moyenne({**fini,f"gy:{q}":m.get(f"gy:{q}",0)+1,f"gy:{q}:{c}":m.get(f"gy:{q}:{c}",0)+1},q,noms)
+                if v>=autre: bons.append((v,i))
+                else: jetes.append(i)
+            n=m
+            for i in jetes:
+                c=L[i]; avant=n.get(f"gy:{q}:{c}",0); n=dict(s.net.fire(n,loin))
+                if sorte=="surveil" and n.get(f"gy:{q}:{c}",0)<=avant: n[f"gy:{q}:{c}"]=avant+1; n[f"lib:{q}:{c}"]=n.get(f"lib:{q}:{c}",0)-1
+            ordre[q]=[L[i] for _,i in sorted(bons,key=lambda x:(-x[0],x[1]))]+[c for i,c in enumerate(L) if i not in vues]+([L[i] for i in jetes] if sorte=="scry" else [])
+            n={k:v for k,v in n.items() if v}
+            return s.net.settle(s.net.fire(n,garde) if n.get(r,0)>=1 and s.net.enabled(n,garde) else {k:v for k,v in n.items() if k!=r})
+        return None
     def pioche(s,m,ordre):
         """Les pioches et les capacites declenchees en attente. Chacun choisit la facon qui monte le plus sa note."""
         for _ in range(40):
+            if any(p.startswith("lookReq:") and v>=1 for p,v in m.items()):
+                n=s.regarde(m,ordre)
+                if n is not None: m=n; continue
             q=next((q for q in("me","opponent") if m.get(f"drawReq:{q}",0)>=1),None)
             if q:
                 n=s.tire(m,q,ordre)
@@ -74,7 +114,8 @@ class _Base:
                 if not any(p.startswith(f"trig:{q}:") and v>=1 for p,v in m.items()): continue
                 L=[]
                 for mv,c in s.e.seat(q).all_my_moves.moves(m,greedy_only=True):
-                    if s.net.transitions[mv[-1].transition].kind!="trigger": continue
+                    t=s.net.transitions[mv[-1].transition]
+                    if t.kind!="trigger" and not t.provenance.get("countersTrigger"): continue
                     if s.net.waiting(c): c=s.net.resolve_held(c)
                     L.append((s.note(s.root,c,q),mv[-1].transition,c))
                 if L: b=max(L,key=lambda x:x[:2]); m=b[2]; fait=True; s.c["capacites"]+=1; break

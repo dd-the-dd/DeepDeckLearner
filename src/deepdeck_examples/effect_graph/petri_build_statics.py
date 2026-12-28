@@ -309,6 +309,15 @@ class StaticsBuilder(BuilderCore):
         if (found := self._controller_condition(condition, side)) is not None:
             return found
         where = condition.get("where") or {}
+        left, right = condition.get("left") or {}, condition.get("right") or {}
+        if condition.get("kind") == "compare" and left.get("kind") == "countCounters" and right.get("kind") == "integer" and \
+                (left.get("object") or {}).get("kind") == "self" and left.get("counter") not in OWN_COUNTERS_ELSEWHERE:
+            # as many of its own counters ("no ice counters on it")
+            place, least = self.net.place(f"pctr:{side}:{name}:{left.get('counter')}", "counter", side), _number(right.get("value"))
+            if condition.get("operator") in {"==", "<="} and least == 0:
+                return [Guard(place, "<=", const(0))], [Guard(place, ">=", const(1))]
+            if condition.get("operator") == ">=":
+                return _threshold_guards(place, ">=", least)
         if condition.get("kind") == "objectMatchesFilter" and (condition.get("object") or {}).get("kind") == "self" and \
                 where.get("kind") == "hasCounter" and where.get("counter") not in OWN_COUNTERS_ELSEWHERE:
             place = self.net.place(f"pctr:{side}:{name}:{where.get('counter')}", "counter", side)

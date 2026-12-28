@@ -27,12 +27,14 @@ from .petri_ir import (
     _keywords,
     _kicker,
     _kicker_branch,
+    _looked_cards,
     _modal_effects,
     _node_at,
     _number,
     _own_counter,
     _permanent_types,
     _read_in_flicker,
+    _sacrifices_itself,
     _searches,
     _selection_mode,
     _shrink,
@@ -41,6 +43,7 @@ from .petri_ir import (
     _target_power_life,
     _target_pump,
     _token_key,
+    _unless_escaped,
     _walk_effects,
 )
 from .petri_kinds import ANIMATED, GRANTED, _protection_choices, is_combat_keyword, register_kind
@@ -628,8 +631,24 @@ class EffectsBuilder(StaticsBuilder):
                     continue  # draws are the draw transitions; mana costs come from the rule
                 elif resource == "counters" and ".costs[" in str(edge.get("provenance", {}).get("path", "")):
                     continue  # a counter cost (loyalty, "remove three counters"): the rule's costs pay it
+                elif resource == "counters" and (removed := _node_at(
+                        own_rules, str(edge.get("provenance", {}).get("path", "")))) and (taken_off := _own_counter(removed)):
+                    # "remove an ice counter from this": from its own counters
+                    place = self.net.place(f"pctr:{side}:{name}:{taken_off}", "counter", side)
+                    self.spent_counters.add(place)
+                    count = removed.get("count")
+                    inputs.append((place, const(float(count)) if isinstance(count, int) else amount))
                 elif resource == "counters":
                     inputs.append((f"counters:{owner}", amount))
+                elif resource in {"creatures", "permanents"} and index < len(own_rules) and \
+                        own_rules[index].get("kind") == "triggeredAbility" and _sacrifices_itself(
+                            _node_at(own_rules, str(edge.get("provenance", {}).get("path", "")))):
+                    # it sacrifices itself, wherever it is on the battlefield: `sacrifices_asked`
+                    place = self.net.place(f"sacReq:{side}:{name}", "rule", side)
+                    if not any(p == place for p, _ in outputs):
+                        outputs.append((place, const(1)))
+                    if _unless_escaped(own_rules, str(edge.get("provenance", {}).get("path", ""))):
+                        self.unless_escaped.add((side, name, index))
                 elif resource in {"creatures", "permanents"} and not edge.get("selfLoss"):
                     inputs.append((f"{'creatures' if resource == 'creatures' else 'perms'}:{owner}", const(1)))
                 else:
@@ -644,6 +663,8 @@ class EffectsBuilder(StaticsBuilder):
                 if source == "exile" and _read_in_flicker(ability_card, str(edge.get("provenance", {}).get("path", ""))):
                     continue  # the exiled target comes back: read on each of its variants (`expand_targets`)
                 at = str(edge.get("provenance", {}).get("path", ""))
+                if source == "library" and _looked_cards(own_rules, at):
+                    continue  # surveil, scry: its player chooses among the cards looked at (`_library_seen`)
                 if source == "hand" and target == "lands" and (q or {}).get("kind") == "all" and owner == owner_to:
                     self._lands_enter(owner, inputs, outputs)
                     continue
@@ -876,6 +897,17 @@ class EffectsBuilder(StaticsBuilder):
         rule = rules[index] if 0 <= index < len(rules) and isinstance(rules[index], Mapping) else {}
         effects = self._chosen_effects(rule)
         out: list[tuple[str, Expr]] = []
+        drawn = any(e.get("kind") == "drawCards" for r in rules[:index] if isinstance(r, Mapping) and
+                    r.get("kind") == rule.get("kind") == "spellAbility" for e in _walk_effects(r.get("effects")))
+        for effect in effects:
+            drawn = drawn or effect.get("kind") == "drawCards"
+            which = next((w for w in ("surveil", "scry") if str(effect.get("bind") or "").endswith(f"{w}LookedCards")), None)
+            player = ((effect.get("zone") or {}).get("player") or {}).get("kind")
+            if effect.get("kind") == "lookAtTopCards" and which and player in {"controllerOf", "you"} and \
+                    (effect.get("count") or {}).get("kind") == "integer":
+                # surveil, scry: how many cards its player looks at, then chooses for (`look_requests`)
+                place = self.net.place(f"lookReq:{side}:{which}:{'then' if drawn else 'first'}", "rule", side)
+                out.append((place, const(_number(effect["count"].get("value")))))
         for look in effects:
             count, zone = look.get("count") or {}, look.get("zone") or {}
             player = (zone.get("player") or {}).get("kind")

@@ -371,3 +371,112 @@ def test_a_removal_that_asks_the_mana_value_of_its_target_or_the_colours_spent()
     assert reached("Push", **_mana(B=1), leftThisTurn__me=1) == {"Bear", "Giant"}
     assert reached("Ending", **_mana(W=1)) == set() == reached("Ending", **_mana(W=2))
     assert reached("Ending", **_mana(W=1, U=1)) == {"Bear"}
+
+
+def _enters(*effects: Any, **rule: Any) -> dict[str, Any]:
+    return {"kind": "triggeredAbility", "source": SELF, "event": {"kind": "enterBattlefield", "object": SELF},
+            "effects": list(effects), **rule}
+
+
+GONE = {"kind": "sacrificePermanent", "permanent": SELF}
+
+
+def _unless(cost: dict[str, Any]) -> list[dict[str, Any]]:
+    return [{"kind": "tryPayCost", "id": "pay", "cost": cost, "player": ME}, {
+        "kind": "conditional", "else": [], "then": [GONE],
+        "condition": {"kind": "costWasPaid", "decisionId": "pay", "value": False, "required": True}}]
+
+
+def test_a_creature_that_sacrifices_itself_as_it_enters_goes_to_the_graveyard_unless_its_trigger_is_countered() -> None:
+    colossus = _card("Colossus", "Artifact Creature — Dreadnought", "{1}", _enters(*_unless(
+        {"kind": "payChosenObjects", "action": "sacrifice", "where": CREATURE, "minimum": 0})), power="12", toughness="12")
+    hush = _spell("Hush", "{U}", {"kind": "counterStackObject", "object": {"kind": "chosenTarget", "id": "it"}}, declaration={
+        "kind": "castingDeclaration", "decisions": [{"kind": "chooseTargets", "id": "it", "minimum": 1, "maximum": 1, "candidates": {
+            "kind": "stackItems", "where": {"kind": "or", "operands": [{"kind": "isActivatedAbility"}, {"kind": "isTriggeredAbility"}]}}}]})
+    alone = build_petri_net([colossus, ISLAND], [ISLAND])
+    dead = _do(alone, _with(alone, {"hand": ["Colossus"]}, **_mana(U=1)), "cast:me:Colossus@gen:U")
+    assert (dead["gy:me:Colossus"], dead.get("creatures:me", 0), dead.get("artifacts:me", 0), dead.get("perms:me", 0)) == (1, 0, 0, 0)
+    net = build_petri_net([colossus, hush, ISLAND], [ISLAND])
+    held = _do(net, _with(net, {"hand": ["Colossus", "Hush"]}, **_mana(U=2)), "cast:me:Colossus@gen:U")
+    assert held["new:me:Colossus"] == 1
+    assert not any(net.enabled(held, t) for t in net.transitions.values() if t.kind == "pass")
+    saved = _do(net, held, "cast:me:Hush@trig:me:Colossus:0")
+    assert (saved["new:me:Colossus"], saved["creatures:me"], saved.get("gy:me:Colossus", 0)) == (1, 1, 0)
+
+
+def test_echo_is_paid_once_or_the_creature_goes() -> None:
+    marshal = _card("Marshal", "Creature — Goblin", "{1}{R}", {
+        "kind": "triggeredAbility", "source": SELF, "condition": {"kind": "sourceNeedsEcho"},
+        "event": {"kind": "stepBegan", "step": "upkeep", "player": ME},
+        "effects": _unless({"kind": "payMana", "manaCost": "{1}{R}"})}, power="1", toughness="1")
+    net = build_petri_net([marshal, ISLAND], [ISLAND])
+    trigger = "trigger:me:Marshal:0"
+    due = _at(net, "upkeep", bf__me__Marshal=1, creatures__me=1, perms__me=1, echo__me__Marshal=1,
+              trig__me__Marshal__0=1, **_mana(R=2))
+    assert not net.enabled(due, net.transitions[f"{trigger}:unmet"])
+    paid = _do(net, due, f"{trigger}:paid@gen:R")
+    assert paid["bf:me:Marshal"] == 1 and not paid.get("echo:me:Marshal") and not paid.get("mana:me")
+    assert _do(net, {**paid, "trig:me:Marshal:0": 1}, f"{trigger}:unmet")["bf:me:Marshal"] == 1
+    assert _do(net, due, trigger)["gy:me:Marshal"] == 1
+
+
+def test_a_land_without_its_counters_makes_its_token_and_a_copy_of_it_has_none() -> None:
+    depths = _card("Depths", "Legendary Snow Land", "", {
+        "kind": "replacementEffect", "source": SELF, "event": {"kind": "wouldEnterBattlefield", "object": SELF},
+        "replacement": [{"kind": "putEnteringCounters", "counter": "ice", "count": _n(10)}]}, {
+        "kind": "activatedAbility", "source": SELF, "costs": [{"kind": "payMana", "manaCost": "{3}"}],
+        "effects": [{"kind": "removeCounters", "counter": "ice", "count": 1, "permanent": SELF}]}, {
+        "kind": "triggeredAbility", "source": SELF, "event": {"kind": "stateConditionMet", "condition": {
+            "kind": "compare", "operator": "==", "right": _n(0), "left": {"kind": "countCounters", "counter": "ice", "object": SELF}}},
+        "effects": [{"kind": "performAction", "action": GONE, "onPerformed": [{
+            "kind": "createTokens", "controller": ME, "quantity": _n(1), "token": {
+                "name": "Avatar", "types": ["Creature"], "subtypes": ["Avatar"], "abilities": [{"kind": "flying"}],
+                "power": _n(20), "toughness": _n(20)}}]}]})
+    stage = _card("Stage", "Land", "", {
+        "kind": "activatedAbility", "source": SELF, "costs": [{"kind": "payMana", "manaCost": "{2}"}, TAP],
+        "effects": [{"kind": "becomeCopyOfPermanent", "copy": {"kind": "chosenTarget", "id": "it"}, "object": SELF}],
+        "declaration": {"kind": "castingDeclaration", "decisions": [{
+            "kind": "chooseTargets", "id": "it", "minimum": 1, "maximum": 1,
+            "candidates": {"kind": "permanents", "where": {"kind": "cardTypeContains", "value": "Land"}}}]}})
+    net = build_petri_net([depths, stage, ISLAND], [ISLAND])
+    start = _with(net, {}, bf__me__Depths=1, bf__me__Stage=1, lands__me=2, perms__me=2, pctr__me__Depths__ice=10, **_mana(U=3))
+    assert _do(net, start, "act:me:Depths:1@gen:U")["pctr:me:Depths:ice"] == 9
+    made = _do(net, start, "act:me:Stage:0@Depths:bf@gen:U")
+    assert (made["new:me:Avatar"], made["creatures:me"], made["perms:me"]) == (1, 1, 1)
+    assert (made["gy:me:Depths"], made.get("lands:me", 0), made.get("bf:me:Stage", 0)) == (2, 0, 0)
+    last = _do(net, {**start, "pctr:me:Depths:ice": 1}, "act:me:Depths:1@gen:U")
+    assert (last["new:me:Avatar"], last["bf:me:Stage"], last["lands:me"]) == (1, 1, 1)
+
+
+def _look(which: str, away: str, count: int) -> list[dict[str, Any]]:
+    looked = {"kind": "boundObjects", "binding": f"{which}LookedCards"}
+    zone = _zone("graveyard") if which == "surveil" else {**_zone("library"), "position": "bottom"}
+    return [{"kind": "lookAtTopCards", "bind": f"{which}LookedCards", "count": _n(count), "zone": _zone("library")},
+            {"kind": "chooseCards", "id": f"{which}{away}Cards", "from": looked, "player": ME, "minimum": _n(0), "maximum": _n(count)},
+            {"kind": "moveCards", "to": zone, "cards": {"kind": "decisionResult", "decisionId": f"{which}{away}Cards"}},
+            {"kind": "moveCards", "to": {**_zone("library"), "position": "top"},
+             "cards": {"kind": "decisionResult", "decisionId": f"{which}TopOrder"}}]
+
+
+def test_surveil_and_scry_let_their_player_keep_the_cards_or_not_before_the_draw() -> None:
+    one = {"kind": "drawCards", "count": _n(1), "player": ME}
+    net = build_petri_net([_spell("Peek", "{U}", *_look("surveil", "Graveyard", 1), one),
+                           _spell("Sift", "{U}", *_look("scry", "Bottom", 2), one), ISLAND, BEAR], [ISLAND])
+    start = _with(net, {"hand": ["Peek", "Sift"], "lib": ["Bear", "Bear", "Bear"]}, **_mana(U=2))
+    asked = _do(net, start, "cast:me:Peek")
+    assert asked["lib:me"] == 3 and not net.enabled(asked, net.transitions["draw:me:Bear"])
+    kept = _do(net, asked, "look:me:surveil:first:keep", "draw:me:Bear")
+    away = _do(net, asked, "look:me:surveil:first:away", "draw:me:Bear")
+    assert (kept["lib:me"], kept.get("gy:me:Bear", 0), away["lib:me"], away["gy:me:Bear"]) == (2, 0, 1, 1)
+    sifted = _do(net, start, "cast:me:Sift", "look:me:scry:first:away", "look:me:scry:first:keep", "draw:me:Bear")
+    assert (sifted["lib:me"], sifted["gy:me"]) == (2, 1)
+    known = {**asked, "known:me": 1, "top:me:1:Bear": 1, "lib:me:Island": 2, "lib:me:Bear": 1}
+    assert _do(net, known, "look:me:surveil:first:away")["gy:me:Bear"] == 1
+
+
+def test_a_land_that_leaves_is_no_longer_counted() -> None:
+    fetch = _card("Fetch", "Land", "", {
+        "kind": "activatedAbility", "source": SELF, "costs": [TAP, GONE], "effects": [DRAW]})
+    net = build_petri_net([fetch, ISLAND], [ISLAND])
+    used = _do(net, _with(net, {}, bf__me__Fetch=1, lands__me=1, perms__me=1), "act:me:Fetch:0")
+    assert not used.get("lands:me") and not used.get("perms:me")

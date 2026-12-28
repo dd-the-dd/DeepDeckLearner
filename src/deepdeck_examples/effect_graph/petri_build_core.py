@@ -24,6 +24,7 @@ from .petri_ir import (
     OWN_COUNTERS_ELSEWHERE,
     RETURNED_AS,
     X_DECISION,
+    _counters_abilities,
     _event_cost,
     _is_type,
     _keywords,
@@ -669,6 +670,9 @@ class BuilderCore:
         self.convoke_colors: dict[str, set[str]] = defaultdict(set)
         """Per side with a convoke spell: the colours of its convoke spells' pips (`convoke_taps`)."""
         self.spent_counters: set[str] = set()
+        self.unless_escaped: set[tuple[str, str, int]] = set()
+        self.ability_counters = {(side, name) for side in ("me", "opponent") for name, d in self.definitions[side].items()
+                                 if _counters_abilities(d)}
         """The `pctr:` places (`_own_counter`) a cost of their permanent's controller removes
         counters from: the counters a proliferate adds to (`proliferates`)."""
         """The number each `chooseNumber` binding takes in the variant being built (`chosen_variants`)."""
@@ -1060,6 +1064,9 @@ class BuilderCore:
         arcs += self.net.cards.get(f"{side}:{name}", {}).get("presence", [])
         arcs += [(self.net.place(f"pctr:{side}:{name}:{counter}", "counter", side), const(n))
                  for counter, n in _counters_entered_with(definition)]
+        if any(isinstance(r, Mapping) and (r.get("condition") or {}).get("kind") == "sourceNeedsEcho"
+               for r in definition.get("rules") or []):
+            arcs.append((self.net.place(f"echo:{side}:{name}", "rule", side, conserved=False), const(1)))
         printed = _starting_loyalty(definition)
         if _is_type(definition, "Planeswalker") and printed is not None:
             arcs += [(self.net.place(f"loyalty:{side}:{name}", "counter", side), const(float(printed))),

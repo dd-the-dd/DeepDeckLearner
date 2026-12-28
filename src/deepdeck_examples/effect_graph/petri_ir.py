@@ -522,6 +522,52 @@ def _lifted_condition(rule: Mapping[str, Any]) -> tuple[Any, Mapping[str, Any]]:
     return rule.get("condition"), rule
 
 
+def _looked_cards(rules: Sequence[Any], path: str) -> bool:
+    """The move at `path` is the one of a surveil or a scry (CR 701.25, 701.18): the cards its player chose among
+    those looked at, put away or back on top."""
+    node = _node_at(rules, path)
+    cards = node.get("cards") if isinstance(node, Mapping) else None
+    decision = str(cards.get("decisionId") or "") if isinstance(cards, Mapping) else ""
+    return any(f"{which}{part}" in decision for which in ("surveil", "scry") for part in ("Graveyard", "Bottom", "Top"))
+
+
+def _sacrifices_itself(node: Any) -> bool:
+    return isinstance(node, Mapping) and node.get("kind") == "sacrificePermanent" and \
+        (node.get("permanent") or {}).get("kind") == "self"
+
+
+def _unless_escaped(rules: Sequence[Any], path: str) -> bool:
+    """The effect at `path` is done "unless it escaped" (Uro, Kroxa, Phlage)."""
+    found = re.match(r"(.*)\.then\[\d+\]$", path)
+    condition = (_node_at(rules, found.group(1)) or {}).get("condition") if found else None
+    operand = condition.get("operand") if isinstance(condition, Mapping) and condition.get("kind") == "not" else None
+    return isinstance(operand, Mapping) and operand.get("kind") == "castChoiceMade" and operand.get("choice") == "escape"
+
+
+def _unless_paid(rule: Mapping[str, Any]) -> Mapping[str, Any] | None:
+    """The cost of "sacrifice this unless you pay ..." (echo, an upkeep): a payment tried, then the sacrifice
+    if it was not made. None for any other rule."""
+    effects = [e for e in rule.get("effects") or [] if isinstance(e, Mapping)]
+    if len(effects) != 2 or effects[0].get("kind") != "tryPayCost" or effects[1].get("kind") != "conditional":
+        return None
+    condition, then = effects[1].get("condition") or {}, effects[1].get("then") or []
+    if condition.get("kind") != "costWasPaid" or condition.get("value") is not False or effects[1].get("else") or \
+            condition.get("decisionId") != effects[0].get("id") or len(then) != 1 or not _sacrifices_itself(then[0]):
+        return None
+    cost = effects[0].get("cost")
+    return cost if isinstance(cost, Mapping) else None
+
+
+def _counters_abilities(definition: Mapping[str, Any]) -> bool:
+    """A spell that counters a triggered ability (Stifle, Consign to Memory)."""
+    for rule in definition.get("rules") or []:
+        if isinstance(rule, Mapping) and rule.get("kind") == "spellAbility" and \
+                any(e.get("kind") == "counterStackObject" for e in _walk_effects(rule.get("effects"))) and \
+                "isTriggeredAbility" in repr((rule.get("declaration") or {}).get("decisions")):
+            return True
+    return False
+
+
 def _own_counter(node: Any) -> str | None:
     """The counter kind of a `putCounters` effect or a `removeCounters` cost on its own permanent
     (`self`), one the net does not keep elsewhere (`OWN_COUNTERS_ELSEWHERE`): a charge, a spore.
