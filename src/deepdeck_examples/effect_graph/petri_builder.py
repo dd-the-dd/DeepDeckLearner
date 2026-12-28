@@ -313,7 +313,6 @@ class NetBuilder(LinesBuilder):
         self.attacks_declared_first()
         self.conditions_read_after_costs()
         self.marks_follow()
-        self.generic_splits()
         self.read_flags()
         self.enters_tapped()
         self.untaps_entered()

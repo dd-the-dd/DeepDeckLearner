@@ -215,6 +215,85 @@ class Transition:
         return item
 
 
+GENERIC_FIRST = "@gen:"
+"""The id tag of a move paying its generic with one colour first (`paid_first`)."""
+
+
+def paid_first(t: Transition, color: str) -> Transition | None:
+    """`t` paying one of its generic mana with `color`, the rest as before; None when it has no fixed
+    generic part, or takes that colour by a weight that reads the marking. The generic part of a cost may
+    be paid with any mana in the pool (CR 601.2h, 106.4): `fire` pays it greedily (colourless first, then
+    the most plentiful colour), one fixed choice, when a later cost may need the colour it spends. One
+    whose payment is the greedy one reaches the same marking as the move (a search's seen markings drop
+    it); colourless, always spent first, has none."""
+    if t.generic is None or color == "C":
+        return None
+    side, amount = t.generic
+    n = amount.constant()
+    if n is None or n < 1:
+        return None
+    inputs = list(t.inputs)
+    for target in (f"mana:{side}:{color}", f"mana:{side}"):
+        at = [i for i, (p, _) in enumerate(inputs) if p == target]
+        if not at:
+            inputs.append((target, const(1)))
+        elif len(at) == 1 and (w := inputs[at[0]][1].constant()) is not None:
+            inputs[at[0]] = (target, const(w + 1))
+        else:
+            return None
+    guards, outputs = list(t.guards), list(t.outputs)
+    if t.max_fires is not None:
+        # a limited move's payments count against its own limit (`fired:<move>`)
+        fired = f"fired:{t.id}"
+        guards.append(Guard(fired, "<=", const(t.max_fires - 1)))
+        outputs.append((fired, const(1)))
+    return replace(
+        t, id=f"{t.id}{GENERIC_FIRST}{color}", label=f"{t.label} (pays its generic with {color} first)",
+        inputs=inputs, reads=list(t.reads), guards=guards, outputs=outputs, max_fires=None,
+        resets=list(t.resets), transfers=list(t.transfers), generic=(side, const(n - 1)) if n > 1 else None,
+        provenance={**t.provenance, "genericFirst": color})
+
+
+class Moves(dict[str, Transition]):
+    """A net's moves by id. A move's other payments (`paid_first`) are not listed: like the player who
+    first asks whether a card can be cast, a reader sees the move once. Asked for by its id
+    (`<move>@gen:<colour>`), a payment is made, and kept."""
+
+    def __init__(self, moves: Mapping[str, Transition] | None = None) -> None:
+        super().__init__(moves or {})
+        self._paid: dict[str, tuple[Transition, Transition | None]] = {}
+        """Each payment asked for, with the move it was made from."""
+
+    def payment(self, tid: str) -> Transition | None:
+        base, tag, color = tid.rpartition(GENERIC_FIRST)
+        t = super().get(base) if tag else None
+        if t is None or color not in COLORS:
+            return None
+        made = self._paid.get(tid)
+        if made is None or made[0] is not t:
+            made = self._paid[tid] = (t, paid_first(t, color))
+        return made[1]
+
+    def payments(self, t: Transition) -> list[Transition]:
+        """The other payments of a move of the net, one per colour it may pay its generic with first."""
+        if t.generic is None:
+            return []
+        return [paid for color in COLORS if (paid := self.payment(f"{t.id}{GENERIC_FIRST}{color}")) is not None]
+
+    def __missing__(self, tid: str) -> Transition:
+        paid = self.payment(tid)
+        if paid is None:
+            raise KeyError(tid)
+        return paid
+
+    def __contains__(self, tid: object) -> bool:
+        return super().__contains__(tid) or isinstance(tid, str) and self.payment(tid) is not None
+
+    def get(self, tid: str, default: Any = None) -> Any:
+        found = super().get(tid)
+        return found if found is not None else self.payment(tid) or default
+
+
 class NetTooLarge(Exception):
     """The net being built has more transitions than its `most`."""
 
@@ -223,7 +302,7 @@ class PetriNet:
     def __init__(self, players: Sequence[str]) -> None:
         self.players = tuple(players)
         self.places: dict[str, Place] = {}
-        self.transitions: dict[str, Transition] = {}
+        self.transitions = Moves()
         self.most: int | None = None
         """The transitions it may have while it is built (`NetTooLarge` beyond); None: any number."""
         self.unclassified: Counter[str] = Counter()

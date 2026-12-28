@@ -179,6 +179,18 @@ def test_a_built_net_walks_and_evaluates_as_in_python(kernel_on: None, monkeypat
 
 
 @built
+def test_a_cast_worth_more_later_evaluates_as_in_python(kernel_on: None, monkeypatch: pytest.MonkeyPatch) -> None:
+    from test_effect_graph_petri_spell_mana import BLANK, RITUAL, STORM, _hand
+
+    net = build_petri_net([RITUAL] * 4 + [STORM] * 4, [BLANK] * 10)
+    marking = _hand(net, 6, Ritual=2, Storm=1)
+    markings = [{**marking, "startLife:opponent": life, "mana:me": mana, "mana:me:B": mana}
+                for life in (2, 6, 7, 20) for mana in (1, 4)]
+    _compare_relaxation(net, [*markings, *_walk(net, marking, 40, seed=5)[::4]], monkeypatch)
+    assert Relaxation(net, "me").evaluate(marking).h == 4
+
+
+@built
 def test_an_unsure_extrapolation_is_capped_as_in_python(kernel_on: None, monkeypatch: pytest.MonkeyPatch) -> None:
     from test_net_unproven_disproof import slow_producer
 

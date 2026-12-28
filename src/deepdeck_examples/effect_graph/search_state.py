@@ -224,7 +224,7 @@ class SearchState:
         """A node of mine is expanded first with each move's greedy payment; the others are added
         only if every child is disproven (a proof stands as it is; a disproof has tried every
         payment). The other payments include a move paying its generic with one colour first
-        (`@gen:`, `generic_splits`). Off: every payment at once."""
+        (`@gen:`, `petri_net.paid_first`). Off: every payment at once."""
         self.stop: Callable[[], bool] | None = None
         """Asked every `STOP_EVERY` nodes: True ends the search (another worker proved it)."""
         self._root: Node | None = None

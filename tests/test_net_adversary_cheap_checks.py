@@ -54,11 +54,9 @@ def _position(their_life: int) -> tuple[Any, dict[str, float]]:
 
 
 def _transitions(mover: Mover, marking: dict[str, float], *, forced: bool = True) -> list[str]:
-    seen: list[str] = []
-    for steps, _ in mover.moves(marking, forced=forced):
-        if steps[-1].transition not in seen:
-            seen.append(steps[-1].transition)
-    return seen
+    """Each transition once, whatever its payments (`@gen:`: its generic paid with one colour first)."""
+    return list(dict.fromkeys(steps[-1].transition.partition("@gen:")[0]
+                              for steps, _ in mover.moves(marking, forced=forced)))
 
 
 def _searched(their_life: int) -> tuple[AndOrSearch, list[dict[str, float]]]:

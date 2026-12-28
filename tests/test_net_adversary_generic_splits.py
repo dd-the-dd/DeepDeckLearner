@@ -8,6 +8,7 @@ from typing import Any
 
 from deepdeck_examples.effect_graph.adversarial import AndOrSearch
 from deepdeck_examples.effect_graph.petri import build_petri_net, initial_marking
+from deepdeck_examples.effect_graph.proof_tree import Node
 
 
 def _bolt(name: str, cost: str, draws: bool = False) -> dict[str, Any]:
@@ -37,11 +38,6 @@ def _position(their_life: int) -> tuple[Any, dict[str, float]]:
     return net, marking
 
 
-def _casts(search: AndOrSearch) -> set[str]:
-    return {s.transition for node in search._table.values() if node.mine
-            for steps, _ in node.children for s in steps if s.transition.startswith("cast:me:Big Bolt")}
-
-
 def test_the_greedy_payment_comes_first_and_the_splits_are_held_back() -> None:
     net, marking = _position(6)
     search = AndOrSearch(net, "me")
@@ -62,11 +58,18 @@ def test_a_proof_through_a_split_is_found() -> None:
     assert any("@gen:B" in s.transition for steps, side in result.line if side == "me" for s in steps)
 
 
-def test_a_disproof_has_tried_the_splits() -> None:
-    net, marking = _position(7)  # two Bolts deal 6: out of reach whatever pays
+def test_a_node_disproven_on_the_greedy_payments_tries_the_splits() -> None:
+    net, marking = _position(6)
     search = AndOrSearch(net, "me")
-    assert search.prove(marking, max_nodes=5000, max_seconds=20).status == "unproven"  # (no win this turn: a later one may)
-    assert any("@gen:" in t for t in _casts(search))
+    node = Node(search.my_moves.settle(marking), mine=True)
+
+    def casts() -> set[str]:
+        return {steps[-1].transition for steps, _ in node.children or [] if "Big Bolt" in steps[-1].transition}
+
+    search._expand(node, frozenset(), False)
+    assert node.held and casts() and not any("@gen:" in t for t in casts())
+    search._expand(node, frozenset(), False)  # every child disproven: expanded again
+    assert not node.held and any("@gen:" in t for t in casts())
 
 
 def test_the_opponent_s_splits_are_answers_at_once() -> None:
@@ -84,7 +87,7 @@ def test_the_opponent_s_splits_are_answers_at_once() -> None:
 
 def test_two_moves_that_reach_one_position_are_one_child() -> None:
     # R and R floating: the greedy payment spends an R on the {1}, as the split paying it with R
-    # first does: two moves, one position, one child (the first of them in the moves' order)
+    # first does: one position, so one move and one child
     from deepdeck_examples.effect_graph.adversarial import Node
     from deepdeck_examples.effect_graph.search import marking_key
 
@@ -98,7 +101,9 @@ def test_two_moves_that_reach_one_position_are_one_child() -> None:
     first: dict[Any, Any] = {}
     for steps, child in bolts:
         first.setdefault(marking_key(child), steps)
-    assert any("@gen:R" in steps[-1].transition for steps, _ in bolts) and len(first) < len(bolts)
+    paid = next(t for t in net.transitions.payments(net.transitions["cast:me:Red Bolt"])
+                if t.id.endswith("@gen:R"))
+    assert net.enabled(node.marking, paid) and len(first) == len(bolts)
     children = [(steps, child) for steps, child in search.my_children(node, every=True)
                 if steps[-1].transition.startswith("cast:me:Red Bolt")]
     assert [steps for steps, _ in children] == list(first.values())

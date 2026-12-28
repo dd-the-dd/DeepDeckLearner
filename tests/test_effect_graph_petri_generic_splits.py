@@ -24,3 +24,7 @@ def test_the_generic_part_may_be_paid_with_the_colour_a_later_cost_needs() -> No
     assert {c: green.get(f"mana:me:{c}", 0) for c in "GB"} == {"G": 0, "B": 1} and green["mana:me"] == 1
     assert not net.enabled(marking, net.transitions["cast:me:Glyph@gen:W"])  # its W pays the pip
     assert "cast:me:Glyph@gen:C" not in net.transitions
+    # the net lists the cast once; a payment is made when it is asked for, and stays the same one
+    assert not any("@gen:" in t for t in net.transitions)
+    assert net.transitions["cast:me:Glyph@gen:G"] is net.transitions.get("cast:me:Glyph@gen:G")
+    assert net.transitions.get("cast:me:Glyph@gen:Q") is None and "nothing@gen:G" not in net.transitions

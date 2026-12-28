@@ -15,12 +15,9 @@ from typing import Any
 from .landmarks import expr_places
 from .pace import breathe
 from .petri import BATTLEFIELD_ZONES, Lin, PetriNet, Transition
+from .petri_net import GENERIC_FIRST as GENERIC_FIRST
 from .relaxed import CHOICES
 from .search import MAX_BATCH, PLENTY, Step, marking_key
-
-GENERIC_FIRST = "@gen:"
-"""The id tag of a move paying its generic with one colour first (`generic_splits`): its base
-move's id, then the tag and the colour."""
 
 SETTLE_CACHE = 50000
 """Settled markings kept per move generator (a full cache is cleared)."""
@@ -312,8 +309,9 @@ class Mover:
         return (triggers or pool), held
 
     def _open(self, t: Transition, after: str | None) -> bool:
-        """Neither banned nor held out, and after `after` (a choice)."""
-        if t.id in self.banned or t.id in self.held_out:
+        """Neither banned nor held out (a payment as its move), and after `after` (a choice)."""
+        move = t.id.partition(GENERIC_FIRST)[0]
+        if move in self.banned or move in self.held_out:
             return False
         return after is None or t.kind not in CHOICES or t.id > after
 
@@ -350,51 +348,66 @@ class Mover:
         out: list[tuple[tuple[Step, ...], dict[str, float]]] = []
         self.held_back = False
         pool, held = self._pool(marking, choices, forced)
-        ids = {t.id for t in pool} if greedy_only else set()
+        ids = {t.id for t in choices or ()}
         assigns: list[Transition] = []
         for t in pool:
+            if t.provenance.get("genericFirst") and t.id.rpartition(GENERIC_FIRST)[0] in ids:
+                continue  # a payment asked for next to its move, which makes it
             if not self.needs.get(t.id, frozenset()) <= held:
                 continue
             if self.tick is not None:
                 self.tick()
-            if greedy_only and t.provenance.get("genericFirst") and \
-                    str(t.id).rsplit(GENERIC_FIRST, 1)[0] in ids:
-                # a move paying its generic with one colour first is another payment of its base
-                # move (`generic_splits`): held back like the other payments, the base paying greedily
-                self.held_back = True
-                continue
-            if not self._open(t, after):
-                continue
             if t.kind == "assign":
-                assigns.append(t)  # all of a combat's assignments are one move (`assignments`)
+                if self._open(t, after):
+                    assigns.append(t)  # all of a combat's assignments are one move (`assignments`)
                 continue
-            if self.all_payments:
-                payments = self.payments(marking, t)
-                if greedy_only and len(payments) > 1:
-                    payments = [self.scarce_first(marking, payments, t)]
-                    self.held_back = True
-            else:
-                greedy = self.with_mana(marking, t)
-                payments = [] if greedy is None else [greedy]
+            offered = self._open(t, after)
             reached: set[Any] = set()
-            for mana in payments:
-                current = dict(marking)
-                for s in mana:
-                    current = self.net.fire(current, s.transition)
-                current = self.net.fire(current, t)
-                child = self.settle(current)
-                key = marking_key(child)
-                if key not in reached:  # two payments that leave the same position: one move
-                    reached.add(key)
-                    out.append(((*mana, Step(t.id)), child))
-            if payments == [[]] and t.batch:
-                for times in range(2, MAX_BATCH + 1):
-                    if not self.net.enabled(current, t):
-                        break
-                    current = self.net.fire(current, t)
-                    out.append(((Step(t.id, times),), self.settle(current)))
+            made = self._made(marking, t, greedy_only, reached) if offered else []
+            out += made
+            if t.generic is None or (t.generic[1].constant() or 0.0) < 1:
+                continue
+            # a move that can be made may pay its generic with one colour first (`petri_net.paid_first`):
+            # another payment, held back like the others
+            if greedy_only:
+                self.held_back = self.held_back or bool(made)
+            elif self.all_payments and (made or not offered and self.with_mana(marking, t) is not None):
+                for paid in self.net.transitions.payments(t):
+                    if self._open(paid, after):
+                        out += self._made(marking, paid, greedy_only, reached)
         if assigns:
             out += self.assignments(marking, assigns)
+        return out
+
+    def _made(self, marking: Mapping[str, float], t: Transition, greedy_only: bool,
+              reached: set[Any]) -> list[tuple[tuple[Step, ...], dict[str, float]]]:
+        """`moves` of one transition: one per distinct payment, and per number of repeats of a batch.
+        `reached`: the positions the move's payments left so far (two that leave the same one are one)."""
+        out: list[tuple[tuple[Step, ...], dict[str, float]]] = []
+        if self.all_payments:
+            payments = self.payments(marking, t)
+            if greedy_only and len(payments) > 1:
+                payments = [self.scarce_first(marking, payments, t)]
+                self.held_back = True
+        else:
+            greedy = self.with_mana(marking, t)
+            payments = [] if greedy is None else [greedy]
+        for mana in payments:
+            current = dict(marking)
+            for s in mana:
+                current = self.net.fire(current, s.transition)
+            current = self.net.fire(current, t)
+            child = self.settle(current)
+            key = marking_key(child)
+            if key not in reached:  # two payments that leave the same position: one move
+                reached.add(key)
+                out.append(((*mana, Step(t.id)), child))
+        if payments == [[]] and t.batch:
+            for times in range(2, MAX_BATCH + 1):
+                if not self.net.enabled(current, t):
+                    break
+                current = self.net.fire(current, t)
+                out.append(((Step(t.id, times),), self.settle(current)))
         return out
 
     def assignments(self, marking: Mapping[str, float],
