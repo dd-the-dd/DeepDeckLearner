@@ -24,6 +24,7 @@ from .petri_ir import (
     OWN_COUNTERS_ELSEWHERE,
     RETURNED_AS,
     X_DECISION,
+    Dig,
     _counters_abilities,
     _event_cost,
     _is_type,
@@ -447,6 +448,13 @@ class BuilderCore:
         """Per creature kind: the flags of a dies-return trigger granted to it, and whether it
         returns tapped (`granted_returns`)."""
         self.each_destroys: dict[str, tuple[tuple[str, ...], Any, str | None]] = {}
+        self.untapped_entries: list[tuple[str, str, int]] = []
+        """The triggers that untap what enters tapped (`untaps_entered`): whose, the card, the rule."""
+        self.more_drawn: list[tuple[str, str, float, float]] = []
+        """"If you would draw one or more cards, draw that many plus one instead" (`draws_replaced`): whose, the
+        card, how many more, and with how many cards in hand at most."""
+        self.finders: dict[str, str] = {}
+        """The owed picks (`owed_picks`) only the controller of the permanent a move targets has: whose each is."""
         self.owed_picks: dict[str, tuple[Mapping[str, Any], str, str, str]] = {}
         """Each pick a move of mine leaves the other player to make among their own cards (its
         `owed:` place): (the `moves` edge, its source zone, its target, the card whose move it is)."""
@@ -551,6 +559,8 @@ class BuilderCore:
         self._putting: dict[int, tuple[Mapping[str, Any], bool]] = {}
         """Whether each spell rule read so far puts counters or a shield, by its id (`_puts_on_creatures`)."""
         self._quiet = False
+        self.digs: dict[str, Dig] = {}
+        """The digs the cards make, by `side:card:rule index`."""
         self.hunts: dict[str, tuple[str, Any]] = {}
         """The digs under way (`hunt:side:card`): whose, and the filter of the card that stops them."""
         from .cast_profile import cast_profile
@@ -725,7 +735,12 @@ class BuilderCore:
                     return tokens(f"{name}:{side}")
                 if zone in {"hand", "graveyard", "library", "exile"}:
                     short = {"hand": "hand", "graveyard": "gy", "library": "lib", "exile": "exile"}[zone]
-                    return tokens(f"{short}:{side}")
+                    whose = self._player_side((objects.get("zone") or quantity.get("zone") or {}).get("player"), side)
+                    if where and zone != "exile":  # those a filter accepts: by name
+                        accepted = [card for card, d in sorted(self.definitions.get(whose, {}).items()) if self._matches(d, where)]
+                        return Lin(0.0, tuple((1.0, self.net.place(f"{short}:{whose}:{card}", "card", whose), False)
+                                              for card in accepted))
+                    return tokens(f"{short}:{whose}")
             if kind in {"spellsCastThisTurn"}:
                 return tokens(f"storm:{side}")
             if kind == "devotion":

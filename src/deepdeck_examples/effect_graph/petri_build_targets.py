@@ -21,9 +21,11 @@ from .petri_ir import (
     OPTIONAL_EFFECTS,
     OWN_REMOVALS,
     _castable_from_exile,
+    _counted_value,
     _flicker,
     _is_type,
     _keywords,
+    _mana_value,
     _mentions_x,
     _node_at,
     _number,
@@ -32,6 +34,7 @@ from .petri_ir import (
     _target_controllers,
     _target_decision,
     _target_pump,
+    _walk_effects,
 )
 from .petri_kinds import (
     PROTECTION,
@@ -53,6 +56,7 @@ from .petri_net import (
     BIG_GUARD,
     Expr,
     Guard,
+    Least,
     Lin,
     Transition,
     _arc_difference,
@@ -1369,13 +1373,15 @@ class TargetsBuilder(CountersBuilder):
         zone = {"library": "lib", "graveyard": "gy", "hand": "hand", "sideboard": "side"}[source]
         wanted = {"lands": "Land", "creatures": "Creature", "artifacts": "Artifact"}.get(target)
         hasty = self._moved_with_haste(base, edge)
+        counted = _counted_value(edge.get("filter"))
+        accepted = counted[1] if counted is not None else edge.get("filter")
         out: list[Transition] = []
         for name, definition in sorted(self.definitions.get(owner, {}).items()):
             if wanted and not _is_type(definition, wanted):
                 continue
             if target == "permanents" and (_is_type(definition, "Instant") or _is_type(definition, "Sorcery")):
                 continue
-            if edge.get("filter") and not matches(definition, edge["filter"]):
+            if accepted and not matches(definition, accepted):
                 continue
             if zone == "side" and name not in self.wished[owner]:
                 continue
@@ -1386,6 +1392,9 @@ class TargetsBuilder(CountersBuilder):
                 reads=list(base.reads), guards=list(base.guards), outputs=list(base.outputs),
                 generic=base.generic, max_fires=base.max_fires, provenance=dict(base.provenance),
             )
+            if counted is not None:  # "with mana value equal to the number of charge counters on this"
+                counters = self.net.place(f"pctr:{base.side}:{base.card}:{counted[0]}", "counter", base.side)
+                t.guards += [Guard(counters, op, const(_mana_value(definition))) for op in (">=", "<=")]
             if zone == "lib" and target != "library":
                 t.outputs.append((f"libOut:{owner}", const(1)))
             controller = str(edge["to"]).split(":")[1]
@@ -1416,6 +1425,8 @@ class TargetsBuilder(CountersBuilder):
                 if hasty:
                     t.outputs = [(f"bf:{owner}:{name}", w) if p == f"new:{owner}:{name}" else (p, w)
                                  for p, w in t.outputs]
+                if zone == "lib":
+                    self._found_tapped(t, edge, owner, name)
                 self._leaves_later(t, edge, controller, name if controller == owner else f"stolen:{name}")
             t.provenance["picks"] = name
             out.append(t)
@@ -1447,6 +1458,33 @@ class TargetsBuilder(CountersBuilder):
                 outputs=list(base.outputs), generic=base.generic, max_fires=base.max_fires,
                 provenance={**base.provenance, "picks": None}))
         return out
+
+    def _found_tapped(self, t: Transition, edge: Mapping[str, Any], side: str, name: str) -> None:
+        """The card a search puts onto the battlefield tapped, unless the same rule untaps it on a count ("then if you
+        control four or more lands, untap that land", Fabled Passage: read with the land there)."""
+        path = str(edge.get("provenance", {}).get("path", ""))
+        rules = next((c.get("rules") for q in (str(t.side), _other(str(t.side)))
+                      if (c := self.definitions.get(q, {}).get(str(t.card))) is not None), None) or []
+        moved = _node_at(rules, path)
+        if not isinstance(moved, Mapping) or not (moved.get("to") or {}).get("tapped"):
+            return
+        found = (moved.get("cards") or {}).get("decisionId")
+        untaps = next((e for e in _walk_effects((_node_at(rules, path.split(".")[0]) or {}).get("effects"))
+                       if e.get("kind") == "conditionalEffect" and found is not None
+                       and any(n.get("kind") == "untapPermanents" and (n.get("objects") or {}).get("decisionId") == found
+                               for n in e.get("then") or [])), None)
+        ready: list[tuple[str, Expr]] = []
+        asleep: list[tuple[str, Expr]] = [(f"tapped:{side}:{name}", const(1))]
+        if untaps is not None:
+            # the lands after the move: those there before it, one fewer sacrificed to pay for it, the one found
+            met = self._when(untaps.get("condition"), side)
+            if isinstance(met, Least) and isinstance(met.b, Lin):
+                ready = [(f"bf:{side}:{name}", met)]
+                fewer = Lin(1.0 - met.b.const, tuple((-c, p, h) for c, p, h in met.b.terms), floor=0.0)
+                asleep = [(f"tapped:{side}:{name}", Least(const(1), fewer))]
+            else:
+                self.net.unclassified["found:untaps"] += 1
+        t.outputs = [(p, w) for p, w in t.outputs if p not in {f"bf:{side}:{name}", f"new:{side}:{name}"}] + ready + asleep
 
     def _leaves_later(self, t: Transition, edge: Mapping[str, Any], controller: str, kind: str) -> None:
         """The creature the move at `edge` puts onto the battlefield is exiled or sacrificed at a step to come

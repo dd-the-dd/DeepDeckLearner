@@ -363,3 +363,27 @@ def test_lucky_deals_do_not_undo_a_clear_difference() -> None:
     # a move ahead on every deal is believed at once, however much the deals themselves differ
     assert _trust({"land": [-0.9, 0.0, 0.8], "pass": [-0.5, 0.41, 1.2]}, first) < 0.1
     assert _trust({"land": [0.5], "pass": [0.1]}, first) == PRIOR
+
+
+def test_a_dig_takes_the_card_that_does_best_over_the_next_turns() -> None:
+    # dead on the swing back without a blocker: the 2/2 the Mountain pays for, not the 5/5 it does not
+    you = {"kind": "controllerOf", "object": {"kind": "self"}}
+    seen, taken = {"kind": "boundObjects", "binding": "looked"}, {"kind": "decisionResult", "decisionId": "taken"}
+    dig = {"name": "Dig", "typeLine": "Sorcery", "manaCost": "{B}", "rules": [{
+        "kind": "spellAbility", "source": {"kind": "self"}, "effects": [
+            {"kind": "lookAtTopCards", "bind": "looked", "count": {"kind": "integer", "value": 2}, "zone": {"kind": "library", "player": you}},
+            {"kind": "chooseCards", "id": "taken", "from": seen, "count": {"kind": "integer", "value": 1}, "player": you},
+            {"kind": "moveCards", "cards": taken, "to": {"kind": "hand", "player": you}},
+            {"kind": "moveCards", "cards": {"kind": "setDifference", "left": seen, "right": taken},
+             "to": {"kind": "library", "player": you, "position": "bottom"}}]}]}
+    giant = {**WURM, "name": "Giant", "manaCost": "{9}{G}"}
+    asked = facing_the_wurm(resolved=False)
+    me = asked.game.raw["players"][0]
+    me["hand"] = []
+    me["library"] = [{"instanceId": i, "definition": {**c}} for i, c in (("w9", giant), ("b9", BEAR), ("m9", MOUNTAIN), ("m8", MOUNTAIN))]
+    raw = {"id": "r", "kind": "resolutionChoice", "playerId": ME, "options": [], "sourceCard": {"instanceId": "d1", "definition": dig},
+           "choice": {"kind": "cardSelection", "decisionId": "taken", "candidateCardInstanceIds": ["w9", "b9"], "minimum": 1, "maximum": 1}}
+    agent = tree_agent(Stub(), dig, giant, BEAR, MOUNTAIN, MOUNTAIN, MOUNTAIN)
+    asyncio.run(agent.make_decision(type(asked)("r", ME, raw, asked.game)))  # (its net is made)
+    response = asyncio.run(agent.make_decision(type(asked)("r", ME, raw, asked.game)))
+    assert agent.value_counters["dig.weighed"] == 2 and response.card_instance_ids == ["b9"]

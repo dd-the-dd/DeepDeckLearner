@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import json
 import re
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from itertools import product
@@ -210,6 +210,24 @@ def _conjuncts(condition: Mapping[str, Any]) -> list[Mapping[str, Any]]:
             for part in _conjuncts(operand)]
 
 
+def _hand_at_most(condition: Any) -> float | None:
+    """"As long as you have N or fewer cards in hand": N (no limit without a condition); None for another one."""
+    if not condition:
+        return BIG_GUARD
+    left, right = condition.get("left") or {}, condition.get("right") or {}
+    zone = left.get("zone") or {}
+    if condition.get("kind") != "compare" or condition.get("operator") != "<=" or left.get("kind") != "countCards" or \
+            left.get("where") or zone.get("kind") != "hand" or right.get("kind") != "integer" or \
+            (zone.get("player") or {}).get("kind") != "controllerOf":
+        return None
+    return _number(right.get("value"))
+
+
+COUNTED = frozenset({"integer", "countCards", "countPermanents", "countEventsThisTurn", "spellsCastThisTurn", "devotion", "boundValue",
+                     "countOpponentCounters", "countPlayerCounters", "add", "subtract", "multiply"})
+"""The quantities a condition may compare: what the net counts, and numbers."""
+
+
 class StaticsBuilder(BuilderCore):
     """Static abilities: permissions, prohibitions, costs, timing, and their gates."""
 
@@ -324,8 +342,42 @@ class StaticsBuilder(BuilderCore):
             return _threshold_guards(place, ">=", _number(where.get("minimum", 1)))
         gate = self._count_gate(side, name, index, condition)
         if gate is None or not isinstance(gate.rhs, Lin):
-            return None
+            return self._compared(condition, side)
         return [gate], [Guard(gate.place, "<=", Lin(gate.rhs.const - 1.0, gate.rhs.terms, floor=-BIG_GUARD))]
+
+    def _compared(self, condition: Mapping[str, Any], side: str) -> tuple[list[Guard], list[Guard]] | None:
+        """Two counts compared (`_counted`): the guard that holds while they do, and the one while they do not."""
+        op = condition.get("operator")
+        if condition.get("kind") != "compare" or op not in {">=", ">", "<=", "<"}:
+            return None
+        left, right = self._counted(condition.get("left"), side), self._counted(condition.get("right"), side)
+        if left is None or right is None:
+            return None
+        # `more` is at least `less` (+ 1)
+        more, less, least = (left, right, float(op == ">")) if op in {">=", ">"} else (right, left, float(op == "<"))
+        terms = [*more.terms, *((-c, p, h) for c, p, h in less.terms)]
+        lead = next((k for k, (c, _, _) in enumerate(terms) if abs(c) == 1.0), None)
+        if lead is None:
+            return None
+        sign, place, _ = terms[lead]
+        # sign * place + rest >= bound
+        rest = tuple((-c * sign, p, h) for k, (c, p, h) in enumerate(terms) if k != lead)
+        bound = (less.const + least - more.const) * sign
+        holds = Guard(place, ">=" if sign > 0 else "<=", Lin(bound, rest, floor=-BIG_GUARD))
+        fails = Guard(place, "<=" if sign > 0 else ">=", Lin(bound - sign, rest, floor=-BIG_GUARD))
+        return [holds], [fails]
+
+    def _counted(self, quantity: Any, side: str) -> Lin | None:
+        """A count the net keeps exactly, or a number; None for any other quantity."""
+        if not isinstance(quantity, Mapping) or quantity.get("kind") not in COUNTED:
+            return None
+        unread = Counter(self.net.unclassified)
+        count = self.quantity(quantity, side)
+        if self.net.unclassified != unread:
+            self.net.unclassified.clear()
+            self.net.unclassified.update(unread)
+            return None
+        return count if isinstance(count, Lin) and not any(p.startswith("bound:") for p in count.places()) else None
 
     def untargetable_targets(self) -> None:
         """Hexproof and shroud (CR 702.11b, 702.18a): a move that targets another player's creature
@@ -672,6 +724,8 @@ class StaticsBuilder(BuilderCore):
                     presence += [(place, carried_const(_number((modifier.get(key) or {}).get("value"))))
                                  for place, key in ((f"boost:{side}:{name}", "power"), (f"tough:{side}:{name}", "toughness"))
                                  if _number((modifier.get(key) or {}).get("value"))]
+                elif kind == "increaseDrawReplacementCount" and (most := _hand_at_most(rule.get("condition"))) is not None:
+                    self.more_drawn.append((side, name, _number(modifier.get("amount") or 1), most))
                 elif kind == "replaceDamage" and self._damage_shield(side, name, modifier, presence):
                     self.net.families["replaceDamage:prevent"] += 1
                 elif kind == "replaceEventQuantity" and self._counter_plus(side, modifier, presence):

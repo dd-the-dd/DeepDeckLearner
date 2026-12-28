@@ -336,6 +336,107 @@ def _counter_lock(rule: Mapping[str, Any]) -> str | None:
     return str(right.get("counter"))
 
 
+def _counted_value(where: Any) -> tuple[str, Any] | None:
+    """"With mana value equal to the number of charge counters on this": the counter, and the rest of the filter."""
+    parts = [w for w in where.get("operands") or [] if isinstance(w, Mapping)] if isinstance(where, Mapping) and \
+        where.get("kind") == "and" else [where] if isinstance(where, Mapping) else []
+    for i, part in enumerate(parts):
+        left, right = part.get("left") or {}, part.get("right") or {}
+        if part.get("kind") == "compare" and part.get("operator") == "==" and left.get("kind") == "manaValueOf" and \
+                (left.get("object") or {}).get("kind") == "candidate" and right.get("kind") == "countCounters" and \
+                (right.get("object") or {}).get("kind") == "self":
+            return str(right.get("counter")), {"kind": "and", "operands": parts[:i] + parts[i + 1:]}
+    return None
+
+
+def _untaps_entered(rule: Any) -> bool:
+    """"Whenever a permanent enters tapped and under your control, untap it" (Amulet of Vigor)."""
+    event, effects = rule.get("event") or {}, rule.get("effects") or []
+    return bool(rule.get("kind") == "triggeredAbility" and event.get("kind") == "permanentEntered" and not event.get("where")
+                and (event.get("entryState") or {}).get("tapped") is True and len(effects) == 1
+                and effects[0].get("kind") == "untapPermanent"
+                and (effects[0].get("permanent") or {}).get("kind") == "observedEventObject")
+
+
+class Take(NamedTuple):
+    """Cards an ability takes among those it looked at (`Dig`): how many, how many more under a condition, whether
+    it may take none, which ones, and where they go."""
+
+    most: int
+    more: tuple[int, Any] | None
+    optional: bool
+    where: Any
+    to: str
+    id: str
+
+
+class Dig(NamedTuple):
+    """"Look at the top N cards, put M of them into your hand and the rest on the bottom" (or in the graveyard)."""
+
+    look: int
+    takes: tuple[Take, ...]
+    rest: str
+    nodes: frozenset[int]
+
+
+def _dig(rule: Any) -> Dig | None:
+    """The dig a rule makes in its controller's library, None when it makes none (or one the net does not read)."""
+    if not isinstance(rule, Mapping):
+        return None
+    nodes = list(_walk_effects(rule.get("effects")))
+    look = next(((str(e.get("bind")), e) for e in nodes if e.get("kind") == "lookAtTopCards"), None) or \
+        next(((str(e.get("id")), e["value"]) for e in nodes if e.get("kind") == "bind" and isinstance(e.get("value"), Mapping)
+              and e["value"].get("kind") == "libraryTopCards"), None)
+    if look is None or "dread" in look[0] or (look[1].get("count") or {}).get("kind") != "integer" or \
+            not _controller_of_self((look[1].get("zone") or {}).get("player")):
+        return None
+    among = f"'binding': '{look[0]}'"
+    moves = [e for e in nodes if e.get("kind") == "moveCards"]
+    offered = {id(e) for o in nodes if o.get("kind") == "optionalEffects" for e in _walk_effects(o.get("effects"))}
+    takes, used = [], set()
+    for choice in nodes:
+        if choice.get("kind") != "chooseCards" or among not in repr(choice.get("from")):
+            continue
+        move = next((m for m in moves if (m.get("cards") or {}).get("decisionId") == choice.get("id")), None)
+        to = str((move.get("to") or {}).get("kind")) if move is not None else ""
+        given = choice.get("count") if choice.get("count") is not None else choice.get("maximum")
+        count, more = _dig_count(given)
+        if move is None or to not in {"hand", "battlefield"} or count is None:
+            return None
+        least = choice.get("minimum")
+        least = least.get("value") if isinstance(least, Mapping) else least
+        optional = id(choice) in offered or choice.get("count") is None and not _number(least)
+        takes.append(Take(count, more, optional, choice.get("where"), to, str(choice.get("id"))))
+        used |= {id(choice), id(move)}
+    orders = {str(e.get("id")) for e in nodes if e.get("kind") == "chooseOrder" and among in repr(e.get("objects"))}
+    rest = next((m for m in moves if id(m) not in used and
+                 (among in repr(m.get("cards")) or str((m.get("cards") or {}).get("decisionId")) in orders)), None)
+    if not takes or rest is None:
+        return None
+    away = rest.get("to") or {}
+    where = "bottom" if away.get("kind") == "library" and away.get("position") == "bottom" else str(away.get("kind"))
+    if where not in {"bottom", "graveyard"}:
+        return None
+    return Dig(int(look[1]["count"]["value"]), tuple(takes), where, frozenset({*used, id(rest)}))
+
+
+def _dig_count(given: Any) -> tuple[int | None, tuple[int, Any] | None]:
+    """How many cards a dig takes: (always, (how many more, under which condition))."""
+    if isinstance(given, int):
+        return given, None
+    if not isinstance(given, Mapping):
+        return None, None
+    if given.get("kind") == "integer":
+        return int(_number(given.get("value"))), None
+    if given.get("kind") == "minimum":
+        return next((int(_number(o.get("value"))) for o in given.get("operands") or [] if o.get("kind") == "integer"), None), None
+    if given.get("kind") == "conditionalValue":
+        less, more = _dig_count(given.get("ifFalse"))[0], _dig_count(given.get("ifTrue"))[0]
+        if less is not None and more is not None and more >= less:
+            return less, (more - less, given.get("condition"))
+    return None, None
+
+
 def _amassed(rule: Mapping[str, Any]) -> tuple[float, Any] | None:
     """Amass N (CR 701.47): (N, the Army token it creates when its player controls none)."""
     count, token = None, None
@@ -585,6 +686,22 @@ def _lifted_condition(rule: Mapping[str, Any]) -> tuple[Any, Mapping[str, Any]]:
             (effects[0].get("condition") or {}).get("kind") == "compare":
         return effects[0]["condition"], {**rule, "effects": effects[0].get("then") or []}
     return rule.get("condition"), rule
+
+
+def _found_by(rules: Any, path: str) -> str | None:
+    """Whose library a search looks through, when that is not its controller's for sure: "target" for the controller
+    of the permanent it targets ("destroy target land; its controller may search their library"), by itself or bound."""
+    at = re.match(r"rules\[(\d+)\]", path)
+    index = int(at.group(1)) if at else -1
+    if not isinstance(rules, list) or not 0 <= index < len(rules):
+        return None
+    node = _node_at(rules, path)
+    player = ((node.get("to") or {}).get("player") or {}) if isinstance(node, Mapping) else {}
+    if player.get("kind") == "boundValue":
+        player = next((e.get("value") or {} for e in _walk_effects(rules[index].get("effects"))
+                       if e.get("kind") == "bind" and e.get("id") == player.get("id")), {})
+    return "target" if player.get("kind") in {"controllerOf", "ownerOf"} and \
+        (player.get("object") or {}).get("kind") == "chosenTarget" else None
 
 
 def _looked_cards(rules: Sequence[Any], path: str) -> bool:

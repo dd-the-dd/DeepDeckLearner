@@ -841,6 +841,8 @@ class CardWalker:
                           quantity=value.get("count"))
             elif value.get("kind") == "powerOf":
                 self.values[str(effect.get("id", ""))] = value
+            elif value.get("kind") in {"controllerOf", "ownerOf"} and (value.get("object") or {}).get("kind") == "chosenTarget":
+                self.players[str(effect.get("id", ""))] = value  # ("its controller", named before it leaves)
             else:
                 bound = self.bound(value)
                 if bound is not None:

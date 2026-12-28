@@ -24,6 +24,7 @@ from .petri_ir import (
     _power,
     _split_faces,
     _toughness,
+    _untaps_entered,
     _x_entering,
 )
 from .petri_kinds import (
@@ -156,7 +157,8 @@ class NetBuilder(LinesBuilder):
             for name, definition in self.definitions[side].items():
                 rules = [r for r in definition.get("rules") or [] if isinstance(r, Mapping)]
                 for index, rule in enumerate(rules):
-                    if rule.get("kind") == "triggeredAbility" and not _damage_lifegain(rule) and _counter_lock(rule) is None:
+                    if rule.get("kind") == "triggeredAbility" and not _damage_lifegain(rule) and \
+                            _counter_lock(rule) is None and not _untaps_entered(rule):
                         self.trigger(side, name, index, rule)
         for side in ("me", "opponent"):
             for name, definition in self.definitions[side].items():
@@ -193,6 +195,7 @@ class NetBuilder(LinesBuilder):
         self.derived_abilities()
         self.fights()
         self.untargetable_targets()
+        self.searches_of_the_target()
         self.blank_moves()
         self.prowess()
         self.equipment_moves()
@@ -255,6 +258,8 @@ class NetBuilder(LinesBuilder):
         self.discard_requests()
         self.put_back_requests()
         self.look_requests()
+        self.dig_requests()
+        self.owed_picks_first()
         self.player_protection()
         self.dredges()
         self.delayed_exile_moves()
@@ -282,6 +287,7 @@ class NetBuilder(LinesBuilder):
         self.untaps_at_once()
         self.symbol_ways()
         self.colors_spent_counters()
+        self.sunbursts()
         self.own_discards_named()
         self.target_controller_draws()
         self.targeted_pumps()
@@ -296,6 +302,7 @@ class NetBuilder(LinesBuilder):
         self.generic_splits()
         self.read_flags()
         self.enters_tapped()
+        self.untaps_entered()
         self.life_gain_prohibited()
         for guard, side, card, present in self._presence_guards:
             guard.rhs = self._presence_rhs(side, card, present)  # every kind of the card now known
@@ -305,6 +312,7 @@ class NetBuilder(LinesBuilder):
             guard.rhs = Lin(n, tuple((-1.0, p, False) for p in others), floor=-BIG_GUARD)
         for guard, tally_side, tally_card, where, least in self._tally_guards:
             guard.rhs = self._tally_rhs(guard.place, tally_side, tally_card, where, least)
+        self.draws_replaced()
         self.draw_signals()
         self.hunts_go_on()
         self.land_names()

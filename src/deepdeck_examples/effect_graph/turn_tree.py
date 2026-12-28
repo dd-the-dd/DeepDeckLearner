@@ -22,7 +22,7 @@ from .win_share import ATTACKS, NO_LANDMARKS, put_off
 
 
 class _Base:
-    def __init__(s,e,compte): s.e=e; s.net=e.net; s.c=compte; s.notes={}; s.coups={}; s.trace=None; s.coince=None; s.dus=[t for t in s.net.transitions.values() if t.kind in('delve','discard','putBack') and not t.urgent]; s.tirs=[t for t in s.net.transitions.values() if t.kind=='draw']
+    def __init__(s,e,compte): s.e=e; s.net=e.net; s.c=compte; s.notes={}; s.coups={}; s.trace=None; s.coince=None; s.dus=[t for t in s.net.transitions.values() if (t.kind in('delve','discard','putBack') or t.provenance.get('owes')) and not t.urgent]; s.tirs=[t for t in s.net.transitions.values() if t.kind=='draw' and not t.provenance.get('digs')]; s.fouilles=s.carte_fouilles()
     def note(s,root: Any,m: Any,q: str) -> float:
         k=marking_key(m)
         if k not in s.notes: s.notes[k]=s.e.signed(s.racine(root,m),m,"me")
@@ -74,6 +74,7 @@ class _Base:
         for r in sorted(p for p,v in m.items() if p.startswith("lookReq:") and v>=1):
             _,q,sorte,quand=r.split(":"); base=f"look:{q}:{sorte}:{quand}"; garde=s.net.transitions[f"{base}:keep"]
             if not s.net.enabled(m,garde): continue
+            if sorte.startswith("order"): return s.remet(m,garde,q,int(m[r]),sorte!="order",ordre)
             loin=s.net.transitions[f"{base}:away"]
             s.c["cartes regardees"]+=1
             if m.get(f"known:{q}",0)>=1 or not ordre[q]:
@@ -99,12 +100,67 @@ class _Base:
             n={k:v for k,v in n.items() if v}
             return s.net.settle(s.net.fire(n,garde) if n.get(r,0)>=1 and s.net.enabled(n,garde) else {k:v for k,v in n.items() if k!=r})
         return None
+    def remet(s,m,garde,q,combien,brasse,ordre):
+        """Remettre les cartes vues dans l'ordre voulu, la meilleure au-dessus; si elle vaut moins que la carte moyenne et
+        qu'il peut brasser, il brasse (les cartes vues ne sont plus attendues)."""
+        fini=dict(s.net.settle(s.net.fire(m,garde))); s.c["cartes regardees"]+=1
+        L=ordre[q]; reste={}; vues=[]
+        for i,c in enumerate(L):
+            if len(vues)>=combien: break
+            n=reste.setdefault(c,m.get(f"lib:{q}:{c}",0))
+            if n>=1: reste[c]=n-1; vues.append(i)
+        if not vues or m.get(f"known:{q}",0)>=1: return fini
+        rang=sorted(vues,key=lambda i:(-s.tenue(fini,q,L[i]),i)); suite=[c for i,c in enumerate(L) if i not in vues]
+        noms={c:n for p,n in m.items() if n>=1 and p.startswith(f"lib:{q}:") for c in[p.split(":",2)[2]]}
+        ordre[q]=suite+[L[i] for i in rang] if brasse and s.tenue(fini,q,L[rang[0]])<s.moyenne(fini,q,noms) else [L[i] for i in rang]+suite
+        return fini
+    def carte_fouilles(s) -> Any:
+        """Les fouilles du reseau (`dig_requests`): cle -> prise -> carte (None: aucune) -> transition."""
+        F: Any={}
+        for t in s.net.transitions.values():
+            if t.kind=="draw" and t.provenance.get("digs") and not t.id.endswith(":unknown"):
+                F.setdefault(t.provenance["digs"],{}).setdefault(t.provenance["take"],{})[t.provenance["takes"]]=t
+        return F
+    def fouille(s,m,ordre):
+        """Regarder N cartes et en prendre: les N du dessus de l'ordre joue (celles qu'il connait d'abord), la meilleure de
+        chaque choix, le reste au fond ou au cimetiere. None: rien a fouiller."""
+        cle=next((p.split(":",1)[1].rsplit(":",1)[0] for p,v in m.items() if v>=1 and p.startswith("digReq:")),None)
+        if cle is None: return None
+        q=cle.split(":",1)[0]; prises=s.fouilles.get(cle,{}); une=next(t for j in prises.values() for t in j.values()); s.c["fouilles"]+=1
+        L=ordre[q]; reste={}; vues=[]; combien=int(m.get(f"digLeft:{cle}",0))
+        for prof in range(1,combien+1):
+            c=next((p.split(":",3)[3] for p,v in m.items() if v>=1 and p.startswith(f"top:{q}:{prof}:")),None)
+            if c is None: break
+            vues.append((None,c)); reste[c]=reste.get(c,m.get(f"lib:{q}:{c}",0))-1
+        for i,c in enumerate(L):
+            if len(vues)>=combien: break
+            n=reste.setdefault(c,m.get(f"lib:{q}:{c}",0))
+            if n>=1: reste[c]=n-1; vues.append((i,c))
+        n=dict(m); prises_ici=[]
+        for j in sorted(prises):
+            r=f"digReq:{cle}:{j}"
+            while n.get(r,0)>=1:
+                O=[]
+                for v in vues:
+                    t=prises[j].get(v[1])
+                    if v in prises_ici or t is None or not s.net.enabled(n,t): continue
+                    x=s.net.fire(n,t); O.append((s.note(s.root,{k:w for k,w in x.items() if not k.startswith(("digReq:","digLeft:"))},q),v[1],v[0] or -1,v,x))
+                if not O: n[r]=0; break
+                b=max(O,key=lambda o:o[:3]); prises_ici.append(b[3]); n=dict(b[4])
+        autres=[v for v in vues if v not in prises_ici]
+        for _,c in autres:
+            if une.provenance["rest"]!="graveyard": continue
+            for p,d in((f"lib:{q}",-1),(f"lib:{q}:{c}",-1),(f"gy:{q}",1),(f"gy:{q}:{c}",1),(f"libOut:{q}",1)): n[p]=n.get(p,0)+d
+        prises_i={i for i,_ in vues}; ordre[q]=[c for i,c in enumerate(L) if i not in prises_i]+([c for _,c in autres] if une.provenance["rest"]=="bottom" else [])
+        return s.net.settle({k:v for k,v in n.items() if v and k!=f"known:{q}" and not k.startswith((f"digLeft:{cle}",f"top:{q}:"))})
     def pioche(s,m,ordre):
         """Les pioches et les capacites declenchees en attente. Chacun choisit la facon qui monte le plus sa note."""
         for _ in range(40):
             if any(p.startswith("lookReq:") and v>=1 for p,v in m.items()):
                 n=s.regarde(m,ordre)
                 if n is not None: m=n; continue
+            n=s.fouille(m,ordre)
+            if n is not None: m=n; continue
             q=next((q for q in("me","opponent") if m.get(f"drawReq:{q}",0)>=1),None)
             if q:
                 n=s.tire(m,q,ordre)
@@ -120,7 +176,7 @@ class _Base:
                     L.append((s.note(s.root,c,q),mv[-1].transition,c))
                 if L: b=max(L,key=lambda x:x[:2]); m=b[2]; fait=True; s.c["capacites"]+=1; break
             if not fait:
-                L=[(s.note(s.root,c,t.side or q0),t.id,c) for q0 in("me",) for t in s.dus if s.net.enabled(m,t) for c in[s.net.settle(s.net.fire(m,t))]] if any(p.startswith(("delveReq","discardReq","putBackReq")) and v>=1 for p,v in m.items()) else []
+                L=[(s.note(s.root,c,t.side or q0),t.id,c) for q0 in("me",) for t in s.dus if s.net.enabled(m,t) for c in[s.net.settle(s.net.fire(m,t))]] if any(p.startswith(("delveReq","discardReq","putBackReq","owed:","untapOwed:")) and v>=1 for p,v in m.items()) else []
                 if not L: return m
                 m=max(L,key=lambda x:x[:2])[2]
         return m

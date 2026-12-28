@@ -15,8 +15,8 @@ from dataclasses import replace
 from .petri_build_stack import StackBuilder
 from .petri_ir import KEYWORD_COUNTERS, _is_type, _keywords
 from .petri_kinds import UNKNOWN_KINDS, in_play_places, power_of, toughness_of
-from .petri_net import BIG_GUARD, Expr, Guard, Least, Lin, Transition, Unless, const, tokens
-from .petri_zones import BATTLEFIELD_ZONES, IDLE_ZONES
+from .petri_net import BIG_GUARD, ORDER, Expr, Guard, Least, Lin, Transition, Unless, const, tokens
+from .petri_zones import BATTLEFIELD_ZONES, IDLE_ZONES, PRIORITY_MOVES, sorcery_window
 
 INDESTRUCTIBLE = "indestructible"
 Kind = tuple[str, str]
@@ -229,6 +229,63 @@ class FlagsBuilder(StackBuilder):
                 outputs += [(p, untapped), (f"tapped:{q}:{name}", Least(w, _while(places)))]
             t.outputs = outputs
 
+    def untaps_entered(self) -> None:
+        """"Whenever a permanent enters tapped and under your control, untap it" (`untapped_entries`): each move that
+        puts one there tapped asks for one untap per copy of the card (`untapOwed:side:kind`). Each resolves in its
+        turn: between two, the permanent may be tapped again for its mana (CR 603.3, 117.1b), but no land is played,
+        nothing is cast at sorcery speed and no step ends. Run once every entry's zone is known."""
+        for side in self.net.players:
+            sources = [(name, index) for q, name, index in self.untapped_entries if q == side]
+            if not sources:
+                continue
+            present = Lin(0.0, tuple(term for name, _ in sources for term in self.on_battlefield(side, name).terms))
+            owed: dict[str, str] = {}
+            for t in self.net.transitions.values():
+                if not any(p == f"perms:{side}" for p, _ in t.outputs):
+                    continue
+                left = {p.split(":", 2)[2] for p, _ in t.inputs if p.count(":") >= 2 and p.startswith(
+                    tuple(f"{zone}:{side}:" for zone in IDLE_ZONES))}
+                for p, w in list(t.outputs):
+                    zone, _, rest = p.partition(":")
+                    kind = rest.partition(":")[2]
+                    if zone != "tapped" or not rest.startswith(f"{side}:") or kind in left and not t.provenance.get("picks"):
+                        continue
+                    owed[kind] = self.net.place(f"untapOwed:{side}:{kind}", "rule", side)
+                    t.outputs.append((owed[kind], Least(present, _wherever(w))))
+            waits = [Guard(place, "<=", const(0), ORDER) for place in sorted(owed.values())]
+            for t in self.net.transitions.values() if waits else ():
+                if t.kind == "pass" or t.side == side and (t.kind == "land" or t.kind in PRIORITY_MOVES and any(
+                        p == sorcery_window(side) for p, _ in t.reads)):
+                    t.guards.extend(waits)
+            name, index = sources[0]
+            for kind, place in sorted(owed.items()):
+                body = self.net.kinds.get((side, kind))
+                sick = body is not None and "haste" not in (body.get("keywords") or ())
+                there = Least(const(1), tokens(f"tapped:{side}:{kind}"))
+                self.net.add(Transition(
+                    f"trigger:{side}:{name}:{index}:{kind}", "trigger", side, name, f"{name} untaps {kind}",
+                    inputs=[(place, const(1)), (f"tapped:{side}:{kind}", there)],
+                    outputs=[(self.net.place(f"{'new' if sick else 'bf'}:{side}:{kind}", "card", side), there)],
+                    provenance={"card": name, "ability": index, "path": f"rules[{index}]", "owes": place}))
+
+    def draws_replaced(self) -> None:
+        """"As long as you have one or fewer cards in hand, if you would draw one or more cards, you draw that many
+        cards plus one instead" (`more_drawn`, CR 614.11): every request to draw asks for one more, the hand counted
+        as the request is made (what the move takes from it and puts into it included). Run last."""
+        for side, name, more, most in self.more_drawn:
+            request, hand = f"drawReq:{side}", f"hand:{side}"
+            for t in self.net.transitions.values():
+                asked = [w for p, w in t.outputs if p == request]
+                if not asked or any(p == request for p, _ in t.inputs):
+                    continue
+                here = self.on_battlefield(side, name)
+                arriving = sum(w.constant() or 0.0 for p, w in t.outputs if p in {f"{z}:{side}:{name}" for z in IDLE_ZONES})
+                held = sum(w.constant() or 0.0 for p, w in t.outputs if p == hand) - \
+                    sum(w.constant() or 0.0 for p, w in t.inputs if p == hand)
+                small = Lin(BIG_GUARD * (most + 1 - held), ((-BIG_GUARD, hand, False),), floor=0.0)
+                one = Lin(more * (here.const + arriving), tuple((more * c, p, h) for c, p, h in here.terms))
+                t.outputs.append((request, Least(Least(one, small), _wherever(asked[0]))))
+
     def exiles_counted(self) -> None:
         """"If a card was put into exile this turn" (`cardEnteredExile`): every move that puts
         cards into exile counts them (`exiledThisTurn`, reset as a turn starts), one that returns
@@ -242,6 +299,16 @@ class FlagsBuilder(StackBuilder):
             if not put and t.provenance.get("effect") == "exilePermanent" and t.provenance.get("picks"):
                 put = [const(1)]
             t.outputs += [(counted, w) for w in put]
+
+
+def _wherever(weight: Expr) -> Expr:
+    """Without bound where a weight is one or more, 0 where it is 0."""
+    if isinstance(weight, Least):
+        return Least(_wherever(weight.a), _wherever(weight.b))
+    if isinstance(weight, Unless):
+        return Unless(weight.place, _wherever(weight.inner))
+    assert isinstance(weight, Lin)
+    return Lin(BIG_GUARD * weight.const, tuple((BIG_GUARD * c, p, h) for c, p, h in weight.terms), floor=0.0)
 
 
 def _while(places: list[str]) -> Lin:

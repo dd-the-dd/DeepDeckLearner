@@ -79,7 +79,7 @@ def test_a_discard_as_an_additional_cost_needs_another_card() -> None:
 @pytest.mark.parametrize(("card", "transition", "place"), [
     ("Jace Beleren", "act:me:Jace Beleren:0", "once:me:Jace Beleren"),  # loyalty: once per turn
     # a loyalty cost is the walker's own loyalty (`loyalty:`), taken once (not also as `counters:`)
-    ("Narset, Parter of Veils", "act:me:Narset, Parter of Veils:1:Narset, Parter of Veils",
+    ("Narset, Parter of Veils", "act:me:Narset, Parter of Veils:1",
      "loyalty:me:Narset, Parter of Veils"),
     ("Boseiju, Who Endures", "act:me:Boseiju, Who Endures:1@Boseiju, Who Endures", "hand:me"),  # channel
 ])
