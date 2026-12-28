@@ -18,8 +18,12 @@ from .petri_ir import (
     LEAVE_EVENTS,
     OWN_REMOVALS,
     X_DECISION,
+    _amassed,
     _animation,
+    _army_counters,
+    _bends_earth,
     _copied_keywords,
+    _earthbent,
     _effect_paths,
     _exiles_itself,
     _graveyard_keyword,
@@ -392,11 +396,18 @@ class EffectsBuilder(StaticsBuilder):
         own_rules = ability_card.get("rules") or []
         copied_keywords = 0 <= index < len(own_rules) and isinstance(own_rules[index], Mapping) and \
             _copied_keywords(own_rules[index]) is not None
+        own_rule = own_rules[index] if 0 <= index < len(own_rules) and isinstance(own_rules[index], Mapping) else {}
+        amassed, earth = _amassed(own_rule), _earthbent(own_rule)
         for edge in gated_edges():
             kind = edge["type"]
             q = edge.get("quantity")
             if self._other_mode(ability_card, str(edge.get("provenance", {}).get("path", ""))):
                 continue  # an effect of a mode this move does not choose
+            done = _node_at(own_rules, str(edge.get("provenance", {}).get("path", "")))
+            if amassed is not None and isinstance(done, Mapping) and (done.get("kind") == "createTokens" or _army_counters(done)):
+                continue  # amass: one request (`amasses`)
+            if earth is not None and _bends_earth(done):
+                continue  # earthbend: one request (`earthbends`)
             if kind == "protects" and edge.get("everything"):
                 # protection from everything until my next turn: no damage reaches me, nothing targets me
                 outputs += [(place, const(BIG_GUARD)) for place in self.protections(side)]
@@ -776,6 +787,15 @@ class EffectsBuilder(StaticsBuilder):
             return inputs, outputs, picks
         picks += self.grants(side, name, index)
         outputs += self._library_seen(side, name, index)
+        if amassed is not None:
+            army = self.token_kinds.get((side, _token_key(amassed[1])))
+            if army is None:
+                self.net.unclassified["amass:token"] += 1
+            else:
+                outputs.append((self.net.place(f"amassReq:{side}:{army}", "rule", side), const(amassed[0])))
+        if earth is not None:
+            outputs += [(self.net.place(f"earthReq:{side}", "rule", side), const(1)),
+                        (self.net.place(f"earthSize:{side}", "rule", side), self.quantity(earth, side))]
         if self.searches_matter and index < len(own_rules) and isinstance(own_rules[index], Mapping):
             outputs += [(self.net.place(f"searched:{q}", "counter", q, conserved=False), const(1))
                         for q in _searches(own_rules[index], side, other_side)]

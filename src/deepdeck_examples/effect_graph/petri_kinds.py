@@ -279,6 +279,8 @@ def toughness_left(side: str, kind: str, info: Mapping[str, Any]) -> Lin:
     return Lin(toughness.const, (*toughness.terms, (-1.0, f"dmgEach:{side}:{kind}", False)), floor=0.0)
 
 
+EARTH = "+earth"
+"""The suffix of the kind a land is once it was earthbent (`_earthbent`): a 0/0 creature with haste, still a land."""
 ANIMATED = "+creature"
 """The suffix of the kind a noncreature permanent is while it is a creature (`_animation`)."""
 

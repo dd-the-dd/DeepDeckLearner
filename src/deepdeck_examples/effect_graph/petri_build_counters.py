@@ -14,7 +14,15 @@ from typing import Any
 
 from .petri_build_mana import ManaBuilder
 from .petri_combat import _dies, _to_graveyard
-from .petri_ir import _creatures_may_match, _events_this_turn, _is_type, _keyword_abilities, _number
+from .petri_ir import (
+    _army_counters,
+    _bends_earth,
+    _creatures_may_match,
+    _events_this_turn,
+    _is_type,
+    _keyword_abilities,
+    _number,
+)
 from .petri_kinds import UNKNOWN_KINDS, counted_kind, power_of, toughness_of
 from .petri_net import (
     BIG_GUARD,
@@ -238,7 +246,7 @@ class CountersBuilder(ManaBuilder):
         out = [base]
         for effect in _walk(rule.get("effects")):
             if effect.get("kind") != "putCounters" or effect.get("counter") not in {"+1/+1", "-1/-1"} or \
-                    id(effect) in skip:
+                    id(effect) in skip or _army_counters(effect) or _bends_earth(effect):
                 continue
             target = effect.get("permanent") or {}
             count = (effect.get("count") or {})

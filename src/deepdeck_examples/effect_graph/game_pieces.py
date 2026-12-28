@@ -104,6 +104,9 @@ def inline_token(token: Any) -> dict[str, Any] | None:
         if value is None and "Creature" not in (token.get("types") or []):
             stats.append(None)
             continue
+        if isinstance(value, int) and not isinstance(value, bool):
+            stats.append(str(value))
+            continue
         if not isinstance(value, dict) or value.get("kind") != "integer" or not isinstance(value.get("value"), int):
             return None  # an X/X token: its size is the effect's, not the token's
         stats.append(str(value["value"]))

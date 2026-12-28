@@ -480,3 +480,70 @@ def test_a_land_that_leaves_is_no_longer_counted() -> None:
     net = build_petri_net([fetch, ISLAND], [ISLAND])
     used = _do(net, _with(net, {}, bf__me__Fetch=1, lands__me=1, perms__me=1), "act:me:Fetch:0")
     assert not used.get("lands:me") and not used.get("perms:me")
+
+
+def test_a_lock_on_a_mana_value_stops_the_spells_of_that_value_only() -> None:
+    lock = _card("Lock", "Artifact", "{X}{X}", {
+        "kind": "replacementEffect", "source": SELF, "event": {"kind": "wouldEnterBattlefield", "object": SELF}, "replacement": [{
+            "kind": "putEnteringCounters", "counter": "charge", "count": {"kind": "decisionResult", "decisionId": "xValue"}}]}, {
+        "kind": "triggeredAbility", "source": SELF, "effects": [{"kind": "counterSpell", "spell": {"kind": "triggeringStackObject"}}],
+        "event": {"kind": "spellCast", "anyPlayer": True, "where": {
+            "kind": "compare", "operator": "==", "left": {"kind": "manaValueOf", "object": {"kind": "candidate"}},
+            "right": {"kind": "countCounters", "counter": "charge", "object": SELF}}}})
+    net = build_petri_net([lock, _spell("Peek", "{U}", DRAW), BEAR, ISLAND], [_spell("Bolt", "{U}", DRAW), ISLAND])
+    start = _with(net, {"hand": ["Lock", "Peek", "Bear"]}, hand__opponent=1, hand__opponent__Bolt=1, mana__opponent=1,
+                  mana__opponent__U=1, **_mana(U=2, G=2))
+    assert net.enabled(start, net.transitions["cast:me:Peek"])
+    one = _do(net, start, "cast:me:Lock:n1@gen:U")
+    assert (one["pctr:me:Lock:charge"], one["mana:me"]) == (1, 2)
+    casts = {t.card for t in net.transitions.values() if t.kind == "cast" and net.enabled({**one, "mana:me:U": 1, "mana:me": 3}, t)}
+    assert casts == {"Bear"}
+
+
+def _army(count: int) -> list[dict[str, Any]]:
+    where = {"kind": "subtypeContains", "subtypeClass": "creature", "value": "Army"}
+    there = {"kind": "controlsPermanent", "where": where}
+    return [{"kind": "conditional", "condition": {"kind": "not", "operand": there}, "then": [{
+                "kind": "createTokens", "controller": ME, "quantity": _n(1), "token": {
+                    "name": "Army", "types": ["Creature"], "subtypes": ["Orc", "Army"], "power": 0, "toughness": 0}}]},
+            {"kind": "conditional", "condition": there, "then": [
+                {"kind": "choosePermanents", "id": "amassedArmy", "candidates": {"kind": "permanents", "controller": ME, "where": where},
+                 "minimum": _n(1), "maximum": _n(1), "player": ME},
+                {"kind": "putCounters", "counter": "+1/+1", "count": _n(count),
+                 "permanent": {"kind": "decisionResult", "decisionId": "amassedArmy"}}]}]
+
+
+def test_amass_makes_one_army_that_grows() -> None:
+    net = build_petri_net([_spell("Muster", "{B}", *_army(1)), _spell("Horde", "{B}", *_army(2)), ISLAND], [ISLAND])
+    first = _do(net, _with(net, {"hand": ["Muster", "Horde"]}, **_mana(B=2)), "cast:me:Muster")
+    assert (first["new:me:Army"], first["creatures:me"], first["boost:me:Army"], first["tough:me:Army"]) == (1, 1, 1, 1)
+    second = _do(net, first, "cast:me:Horde")
+    assert (second["new:me:Army"], second["creatures:me"], second["ctr:me:Army"], second["boost:me:Army"]) == (1, 1, 3, 3)
+
+
+def test_an_earthbent_land_is_a_creature_that_taps_for_mana_and_comes_back() -> None:
+    land = {"kind": "chosenTarget", "id": "earthbendLand"}
+    cub = _card("Cub", "Creature — Badger", "{G}", _enters(
+        {"kind": "becomeCreature", "object": land, "addTypes": ["Creature"], "basePower": _n(0), "baseToughness": _n(0)},
+        {"kind": "grantKeyword", "keyword": "haste", "object": land},
+        {"kind": "putCounters", "counter": "+1/+1", "count": _n(1), "permanent": land},
+        {"kind": "emitAbilitySignal", "abilityId": "earthbend", "player": ME},
+        declaration={"kind": "castingDeclaration", "decisions": [{
+            "kind": "chooseTargets", "id": "earthbendLand", "minimum": 1, "maximum": 1,
+            "candidates": {"kind": "permanents", "controller": ME, "where": {"kind": "cardTypeContains", "value": "Land"}}}]}), {
+        "kind": "triggeredAbility", "source": SELF, "effects": [{"kind": "addMana", "mana": "{G}", "player": ME}],
+        "event": {"kind": "controlledPermanentManaAbilityActivated", "player": ME, "where": CREATURE}}, power="2", toughness="2")
+    bolt = _spell("Bolt", "{U}", {"kind": "destroyPermanent", "permanent": {"kind": "chosenTarget", "id": "it"}}, declaration={
+        "kind": "castingDeclaration", "decisions": [{"kind": "chooseTargets", "id": "it", "minimum": 1, "maximum": 1,
+                                                     "candidates": {"kind": "permanents", "where": CREATURE}}]})
+    net = build_petri_net([cub, bolt, ISLAND], [ISLAND])
+    start = _with(net, {"hand": ["Cub", "Bolt"]}, bf__me__Island=1, lands__me=1, perms__me=1, **_mana(G=1))
+    asked = _do(net, start, "cast:me:Cub")
+    assert not any(net.enabled(asked, t) for t in net.transitions.values() if t.kind in {"pass", "mana"})
+    bent = _do(net, asked, "earthbend:me:Island")
+    assert (bent["bf:me:Island+earth"], bent["creatures:me"], bent["lands:me"], bent["boost:me:Island+earth"]) == (1, 2, 1, 1)
+    tapped = _do(net, bent, "mana:me:Island:0^Island+earth")
+    assert (tapped["mana:me:U"], tapped["mana:me:G"], tapped["mana:me"]) == (1, 1, 2)
+    back = _do(net, tapped, next(t.id for t in net.transitions.values() if t.card == "Bolt" and t.provenance.get("target") == "Island+earth"
+                                 and net.enabled(tapped, t)))
+    assert (back["tapped:me:Island"], back["lands:me"], back["creatures:me"], back.get("gy:me:Island", 0)) == (1, 1, 1, 0)

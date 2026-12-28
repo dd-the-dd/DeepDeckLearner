@@ -34,11 +34,12 @@ from .petri_ir import (
     _split_faces,
     _toughness,
     _walk_effects,
+    _x_counters,
     _x_entering,
     _x_in_costs,
 )
 from .petri_kinds import UNKNOWN_KINDS, _present
-from .petri_net import Expr, Guard, Lin, Transition, _bind_arcs, _bind_expr, const
+from .petri_net import Expr, Guard, Lin, Transition, _bind_arcs, _bind_expr, const, tokens
 from .petri_turn import life_payable
 from .petri_zones import IDLE_ZONES, instant_window, sorcery_window
 
@@ -534,6 +535,8 @@ class CastsBuilder(AttachmentsBuilder):
                 picks += more
         if permanent:
             t.outputs += self.enter_arcs(side, name, definition, cast=True)
+            if (charged := _x_counters(definition)) is not None:
+                t.outputs.append((self.net.place(f"pctr:{side}:{name}:{charged}", "counter", side), tokens(f"bound:chosen:{X_DECISION}")))
             for place in [] if self._quiet or always else self.etb.get(f"{side}:{name}", []):
                 ins, outs, more = place
                 t.inputs += ins

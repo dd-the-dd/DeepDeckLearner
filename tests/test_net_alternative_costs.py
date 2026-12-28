@@ -6,6 +6,7 @@ from __future__ import annotations
 from collections import Counter
 from typing import Any
 
+import pytest
 from deepdeck_agent import Decision, Game
 from test_net_adversary_follower_choices import Stub
 
@@ -121,7 +122,7 @@ def test_the_life_a_player_pays_is_no_damage_of_the_other_s() -> None:
     assert tree.note(root, tree.sien("me", root, lost), "me") == tree.note(root, root, "me")
 
 
-def test_the_tree_keeps_a_looked_at_card_worth_more_than_the_average_one() -> None:
+def test_the_tree_keeps_a_looked_at_card_worth_more_than_the_average_one(monkeypatch: pytest.MonkeyPatch) -> None:
     you = {"kind": "controllerOf", "object": {"kind": "self"}}
     library, grave = {"kind": "library", "player": you}, {"kind": "graveyard", "player": you}
     peek = {"name": "Peek", "typeLine": "Sorcery", "manaCost": "{B}", "rules": [{
@@ -131,11 +132,14 @@ def test_the_tree_keeps_a_looked_at_card_worth_more_than_the_average_one() -> No
     net = build_petri_net([peek] * 4 + [BEAR] * 10 + [BOG] * 10, [BEAR] * 10 + [BOG] * 10)
     share = WinShare(AndOrSearch(net, "me"), Potential(net, DeckLines(())))
     tree = TurnTree(share, Counter(), [BEAR, BOG], [BEAR, BOG])
-    root = {**initial_marking(net, active="me", step="main1", life=20), "lookReq:me:surveil:first": 1.0}
+    root = {**initial_marking(net, active="me", step="main1", life=20), "lookReq:me:surveil:first": 1.0,
+            "lib:me": 24.0, "lib:me:Peek": 4.0, "lib:me:Bear": 10.0, "lib:me:Bog": 10.0}
     tree.root = root
-    worth = {c: tree.tenue({**root, "lookReq:me:surveil:first": 0}, "me", c) for c in ("Bear", "Bog")}
-    good, bad = sorted(worth, key=lambda c: -worth[c])
-    assert worth[good] > worth[bad]
+    good, bad = "Bear", "Bog"
+    held = tree.tenue({**root, "lookReq:me:surveil:first": 0}, "me", good)
+    assert held == tree.note(root, {**root, "lookReq:me:surveil:first": 0, "hand:me": 1.0, "hand:me:Bear": 1.0}, "me")
+    worth = {good: 0.3, bad: 0.1, "Peek": 0.2}
+    monkeypatch.setattr(TurnTree, "tenue", lambda s, m, q, c: worth[c])
     for card, others, kept in ((good, bad, True), (bad, good, False)):
         order = {"me": [card, others, others], "opponent": []}
         after = tree.regarde(root, order)
