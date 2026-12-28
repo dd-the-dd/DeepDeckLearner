@@ -6,7 +6,7 @@ modes, X, kicker, a copy) and per land play.
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import replace
 from itertools import combinations, combinations_with_replacement
 from typing import Any
@@ -143,12 +143,12 @@ def _sacrificed_creature(definition: Mapping[str, Any]) -> tuple[Any, bool] | No
     return None
 
 
-def _with_copies(weight: Expr, side: str) -> Expr:
-    """A storm spell's effect: once for the spell, once per copy (the storm count)."""
+def _with_copies(weight: Expr, players: Iterable[str]) -> Expr:
+    """A storm spell's effect: once for the spell, once per copy (each spell any player cast before it this turn)."""
     value = weight.constant()
     if value is None:
         return weight
-    return Lin(value, ((value, f"storm:{side}", False),))
+    return Lin(value, tuple((value, f"storm:{side}", False) for side in players))
 
 
 def _must_target(rules: Sequence[Mapping[str, Any]]) -> set[str]:
@@ -290,7 +290,7 @@ class CastsBuilder(AttachmentsBuilder):
             guards: list[Guard] = []
             for part in _conjuncts(condition):
                 if part.get("kind") == "spellCastOrdinal" and part.get("period") == "game":
-                    cast_before = self.net.place(f"castThisGame:{side}", "counter", side, conserved=False)
+                    cast_before = self.count_casts(side, "game", None)
                     guards.append(Guard(cast_before, "<=", const(_number(part.get("ordinal")) - 1)))
                     continue
                 if part.get("kind") == "playerQuantifier" and part.get("quantifier") == "some" and \
@@ -305,11 +305,10 @@ class CastsBuilder(AttachmentsBuilder):
             for t in self.net.transitions.values():
                 if t.kind == "cast" and t.id.startswith(prefix):
                     t.guards.extend(guards)
-        for side in self.net.players:
-            if f"castThisGame:{side}" in self.net.places:
-                for t in self.net.transitions.values():
-                    if t.kind == "cast" and t.side == side:
-                        t.outputs.append((f"castThisGame:{side}", const(1)))
+        for place, (side, _, names) in self.net.cast_counts.items():
+            for t in self.net.transitions.values():
+                if t.kind == "cast" and t.side == side and (names is None or str(t.card) in names):
+                    t.outputs.append((place, const(1)))
 
     def _returning(self, side: str, where: Any, ways: list[Any]) -> list[Any]:
         """The casts that return a permanent of `side`'s to its hand (Daze: an Island): one per land the filter
@@ -729,7 +728,7 @@ class CastsBuilder(AttachmentsBuilder):
                 acts = acts or bool(ins or outs)
                 t.inputs += ins
                 if storm:
-                    outs = [(place, _with_copies(weight, side)) for place, weight in outs]
+                    outs = [(place, _with_copies(weight, self.net.players)) for place, weight in outs]
                 t.outputs += outs
                 picks += more
         if permanent:

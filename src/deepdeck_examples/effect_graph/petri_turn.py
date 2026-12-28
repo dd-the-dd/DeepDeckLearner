@@ -195,7 +195,8 @@ def _step_pass(net: PetriNet, player: str, step: str, nxt_player: str, nxt_step:
         # the cards that may no longer be played from exile (`play_exiled`)
         t.inputs += [(place, Lin(0.0, ((1.0, place, False), (-1.0, place.replace("playable:", "playableNext:", 1), False)), floor=0.0))
                      for place in net.places if place.startswith("playable:")]
-        t.resets += [f"powerEot:{q}" for q in players] + [f"storm:{q}" for q in players]
+        t.resets += [f"powerEot:{q}" for q in players] + [f"storm:{q}" for q in players] + [
+            place for place, (_, game, _) in net.cast_counts.items() if not game]
         # damage wears off, like the mana pool
         t.resets += [f"{zone}:{side}:{kind}" for side, kind in net.kinds for zone in ("dmg", "dmgEach")]
         t.resets += [f"{zone}:{side}:{kind}" for side, kind in net.kinds for zone in ("boostEot", "toughEot")]

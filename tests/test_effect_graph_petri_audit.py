@@ -8,7 +8,11 @@ from typing import Any
 
 import pytest
 
-from deepdeck_examples.effect_graph.petri import build_petri_net, initial_marking
+from deepdeck_examples.effect_graph.petri import (
+    build_petri_net,
+    initial_marking,
+    marking_from_decision,
+)
 
 SELF = {"kind": "self"}
 ME = {"kind": "controllerOf", "object": SELF}
@@ -1158,3 +1162,42 @@ def test_a_process_that_may_start_over_is_done_once() -> None:
     done = _do(net, _with(net, {"bf": ["Walker"]}, perms__me=1, loyalty__me__Walker=3, once__me__Walker=1,
                           lib__me=5, lib__me__Bear=5), "act:me:Walker:0")
     assert (done["new:me:Insect"], done["loyalty:me:Walker"], round(done["gy:me"], 6)) == (1, 4, 1)
+
+
+def test_a_trigger_on_the_nth_spell_waits_for_it() -> None:
+    enchanted = {"kind": "not", "operand": CREATURE}
+    cast = {"kind": "spellCast", "where": None}
+    cutter = _card("Cutter", "Enchantment", "{0}", {
+        "kind": "triggeredAbility", "source": SELF, "event": {**cast, "player": ME, "spellCastOrdinal": 2}, "effects": [DRAW]})
+    sentinel = _card("Sentinel", "Enchantment", "{0}", {"kind": "triggeredAbility", "source": SELF, "effects": [DRAW], "event": {
+        **cast, "opponentOfSourceController": True, "spellCastOrdinal": 1, "where": enchanted}})
+    free = _card("Free", "Sorcery", "{0}", {"kind": "spellAbility", "source": SELF, "effects": []})
+    man = _card("Man", "Creature — Elf", "{0}", power="1", toughness="1")
+    net = build_petri_net([cutter, sentinel, free, man] * 5, [free, man] * 10)
+    draws = [sum(w.value(start) for p, w in net.transitions["cast:me:Free"].outputs if p == "trig:me:Cutter:0")
+             for n in range(4) for start in [_with(net, {"hand": ["Free"], "bf": ["Cutter"]}, storm__me=n)]]
+    assert draws == [0, 1, 0, 0]
+    place = next(p for p in net.cast_counts if p.startswith("castOf:opponent"))
+    seen = "trig:me:Sentinel:0"
+    first = net.transitions["cast:opponent:Free"]
+    assert [sum(w.value({**_with(net, {"bf": ["Sentinel"]}), place: n}) for p, w in first.outputs if p == seen)
+            for n in (0.0, 1.0)] == [1, 0]
+    assert not any(p == seen for p, _ in net.transitions["cast:opponent:Man"].outputs)
+    assert not any(p == seen for p, _ in net.transitions["cast:me:Free"].outputs)
+
+
+def test_the_spells_already_cast_this_turn_count_for_storm() -> None:
+    drain = {"kind": "loseLife", "player": {"kind": "opponent", "of": ME}, "amount": _n(2)}
+    tendrils = _card("Tendrils", "Sorcery", "{0}", {"kind": "keywordAbility", "ability": {"kind": "storm"}, "source": SELF},
+                     {"kind": "spellAbility", "source": SELF, "effects": [drain]})
+    net = build_petri_net([tendrils] * 20, [BEAR] * 20)
+    spell = {"kind": "spellCast", "step": "precombatMain"}
+    marking = marking_from_decision(net, {"playerId": "a", "observation": {
+        "turnNumber": 3, "activePlayer": 0, "step": "precombatMain", "stack": [],
+        "events": [*({**spell, "turnNumber": 3, "playerId": "a"} for _ in range(4)),
+                   {**spell, "turnNumber": 3, "playerId": "b"}, {**spell, "turnNumber": 2, "playerId": "a"}],
+        "players": [{"id": "a", "life": 20, "hand": [{**tendrils, "instanceId": "a:1"}], "battlefield": [], "library": []},
+                    {"id": "b", "life": 20, "hand": [], "battlefield": [], "library": []}]}})
+    assert (marking["storm:me"], marking["storm:opponent"]) == (4, 1)
+    lost = sum(w.value(marking) for p, w in net.transitions["cast:me:Tendrils"].outputs if p == "lifeLost:opponent")
+    assert lost == 12

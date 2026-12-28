@@ -185,15 +185,24 @@ def marking_from_decision(net: PetriNet, decision: Mapping[str, Any], *,
             marking[f"drawnThisTurn:{side}"] = float(sum(
                 _number((e.get("detail") or {}).get("count", 1)) for e in turn_events
                 if e.get("kind") == "cardDrawn" and str(e.get("playerId")) == str(sides.get(side, {}).get("id"))))
+    named = {str(card.get("instanceId")): faces.get(_card_name(card), _card_name(card))
+             for zone in ([item.get("card") for item in observation.get("stack") or [] if isinstance(item, Mapping)],
+                         *(z for p in players for z in p.values())) if isinstance(zone, list)
+             for card in zone if isinstance(card, Mapping) and card.get("instanceId") and not _hidden_card(card)} \
+        if net.cast_counts else {}
     died_this_turn = Counter(str(e.get("playerId")) for e in observation.get("events") or []
                              if isinstance(e, Mapping) and e.get("kind") == "permanentDied"
                              and e.get("turnNumber") == turn and (e.get("detail") or {}).get("wasCreature"))
     for side in net.players:
         player = sides.get(side, {})
-        if f"castThisGame:{side}" in net.places:
-            marking[f"castThisGame:{side}"] = float(sum(
-                e.get("kind") == "spellCast" and str(e.get("playerId")) == str(player.get("id"))
-                for e in observation.get("events") or [] if isinstance(e, Mapping)))
+        cast = [e for e in observation.get("events") or [] if isinstance(e, Mapping) and e.get("kind") == "spellCast"
+                and str(e.get("playerId")) == str(player.get("id"))]
+        marking[f"storm:{side}"] = float(sum(e.get("turnNumber") == turn for e in cast))
+        for place, (caster, game, names) in net.cast_counts.items():
+            if caster == side:
+                marking[place] = float(sum(
+                    (game or e.get("turnNumber") == turn) and (names is None or named.get(str(e.get("cardInstanceId"))) in names)
+                    for e in cast))
         if attackers_this_turn.get(str(player.get("id"))):
             marking[f"attacked:{side}"] = float(attackers_this_turn[str(player.get("id"))])
         if died_this_turn.get(str(player.get("id"))):
