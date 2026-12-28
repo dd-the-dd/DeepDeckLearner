@@ -219,6 +219,19 @@ GENERIC_FIRST = "@gen:"
 """The id tag of a move paying its generic with one colour first (`paid_first`)."""
 
 
+NAMING = "#naming:"
+"""The id tag of a move whose permanent chooses a card name as it enters (`entered_naming`)."""
+
+
+def entered_naming(t: Transition, name: str) -> Transition | None:
+    """`t`, its permanent entering with `name` as its chosen card name (CR 201.4), one of its `names`; None for
+    another move or name."""
+    place = dict(t.provenance.get("names") or ()).get(name)
+    return None if place is None else replace(
+        t, id=f"{t.id}{NAMING}{name}", label=f"{t.label}, naming {name}", outputs=[*t.outputs, (place, const(1))],
+        provenance={**t.provenance, "naming": name})
+
+
 def paid_first(t: Transition, color: str) -> Transition | None:
     """`t` paying one of its generic mana with `color`, the rest as before; None when it has no fixed
     generic part, or takes that colour by a weight that reads the marking. The generic part of a cost may
@@ -257,14 +270,24 @@ def paid_first(t: Transition, color: str) -> Transition | None:
 class Moves(dict[str, Transition]):
     """A net's moves by id. A move's other payments (`paid_first`) are not listed: like the player who
     first asks whether a card can be cast, a reader sees the move once. Asked for by its id
-    (`<move>@gen:<colour>`), a payment is made, and kept."""
+    (`<move>@gen:<colour>`), a payment is made, and kept. So is the name a permanent chooses as it enters
+    (`<move>#naming:<card>`): as listed, the move has named none that matters."""
 
     def __init__(self, moves: Mapping[str, Transition] | None = None) -> None:
         super().__init__(moves or {})
         self._paid: dict[str, tuple[Transition, Transition | None]] = {}
-        """Each payment asked for, with the move it was made from."""
+        """Each payment (or name) asked for, with the move it was made from."""
 
     def payment(self, tid: str) -> Transition | None:
+        plain, tag, name = tid.partition(NAMING)
+        if tag:
+            entering = self.get(plain)
+            if entering is None:
+                return None
+            kept = self._paid.get(tid)
+            if kept is None or kept[0] is not entering:
+                kept = self._paid[tid] = (entering, entered_naming(entering, name))
+            return kept[1]
         base, tag, color = tid.rpartition(GENERIC_FIRST)
         t = super().get(base) if tag else None
         if t is None or color not in COLORS:

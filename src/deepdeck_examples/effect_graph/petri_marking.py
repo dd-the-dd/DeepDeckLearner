@@ -81,6 +81,25 @@ def _types_set(definition: Mapping[str, Any], without: str) -> bool:
     return bool(sets) and without not in sets[-1]
 
 
+def _chosen_name(card: Mapping[str, Any], definition: Mapping[str, Any], observation: Mapping[str, Any]) -> str:
+    """The card name a permanent chose as it entered: the Engine keeps it with its rules, and tells it in
+    its events; "" when it chose none."""
+    for rule in definition.get("rules") or []:
+        if isinstance(rule, Mapping) and rule.get("kind") == "storedDecisionValue" and rule.get("decisionId") == "chosenCardName":
+            return str(rule.get("value") or "")
+    for value in card.get("chosenValues") or []:
+        if isinstance(value, Mapping) and value.get("decisionId") == "chosenCardName":
+            return str(value.get("value") or "")
+    told = [e for e in observation.get("events") or [] if isinstance(e, Mapping) and e.get("kind") == "cardNameChosen"
+            and e.get("cardInstanceId") == card.get("instanceId")]
+    return str((told[-1].get("detail") or {}).get("name") or "") if told else ""
+
+
+def _same_card(listed: str, chosen: str) -> bool:
+    """Whether a chosen name is the listed card's, or one of its faces' (CR 201.4a)."""
+    return bool(chosen) and (listed == chosen or chosen in listed.split(" // ") or listed in chosen.split(" // "))
+
+
 def marking_from_decision(net: PetriNet, decision: Mapping[str, Any], *,
                           decks: Mapping[str, Sequence[Mapping[str, Any]]] | None = None) -> dict[str, float]:
     """The marking of the visible state of one Engine decision, as an agent receives it:
@@ -165,6 +184,11 @@ def marking_from_decision(net: PetriNet, decision: Mapping[str, Any], *,
                     sides.get(q, {}).get("counters"), Mapping) else {}).get("poison")) >= least
                     for q in net.players if q != side):
                 worn[str(card.get("instanceId") or "")] += list(kept)
+    named_by: dict[tuple[str, str], list[str]] = defaultdict(list)
+    for p in net.places:
+        if p.startswith("named:"):
+            _, whose_name, chooser, _ = p.split(":", 3)
+            named_by[whose_name, chooser].append(p)
     for side in net.players:  # every life first: a static's condition may read another player's
         player = sides.get(side, {})
         marking[f"startLife:{side}"] = _number(player.get("life", 20))
@@ -438,6 +462,11 @@ def marking_from_decision(net: PetriNet, decision: Mapping[str, Any], *,
                     marking[f"{count}:{side}"] += 1
             if animated:
                 marking[f"creatures:{side}"] += 1
+            if named_by[side, name]:
+                chosen = _chosen_name(card, definition, observation)
+                told = next((p for p in named_by[side, name] if _same_card(p.split(":", 3)[3], chosen)), None)
+                if told is not None:
+                    marking[told] += 1  # the card name it chose (`chosen_names`)
             for target, weight in net.cards.get(f"{side}:{name}", {}).get("presence", []):
                 if target.startswith("landDrops:"):
                     continue  # the land drops left are read from the observation
