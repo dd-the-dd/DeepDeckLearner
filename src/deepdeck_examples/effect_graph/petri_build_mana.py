@@ -191,7 +191,7 @@ class ManaBuilder(EffectsBuilder):
             for (q, kind), info in sorted(self.net.kinds.items()):
                 if q != side or kind in UNKNOWN_KINDS:
                     continue
-                definition = self.definitions.get(side, {}).get(str(info.get("card") or kind)) or {}
+                definition = self.definition_of(side, kind, info) or {}
                 shown = definition.get("colors")
                 colors = {COLOR_LETTERS.get(str(c), str(c)) for c in shown} if isinstance(shown, list) \
                     else card_colors(definition)

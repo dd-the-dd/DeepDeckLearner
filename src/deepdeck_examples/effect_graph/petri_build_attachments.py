@@ -22,6 +22,7 @@ from .petri_kinds import (
     _present,
     derive_kind,
     lineage,
+    owner_of,
     protected_colors,
     same_kind,
 )
@@ -211,7 +212,7 @@ class AttachmentsBuilder(ZonesBuilder):
         out = []
         for (q, kind), info in sorted(self.net.kinds.items(), key=lambda item: (owners.index(item[0][0])
                                                                                if item[0][0] in owners else 9, item[0][1])):
-            creature = self.definitions.get(q, {}).get(str(info.get("card")))
+            creature = self.definition_of(q, kind, info)
             if q not in owners or kind in UNKNOWN_KINDS or not self.kind_accepts(creature, info, where):
                 continue
             link = self.net.place(f"enchants:{side}:{name}:{q}:{kind}", "rule", side)
@@ -378,7 +379,7 @@ class AttachmentsBuilder(ZonesBuilder):
                 for (q, kind), info in self.net.kinds.items():
                     if kind in UNKNOWN_KINDS or info.get("card") is None:
                         continue
-                    creature = self.definitions.get(q, {}).get(str(info.get("card")))
+                    creature = self.definition_of(q, kind, info)
                     if self.kind_accepts(creature, info, where):
                         self.net.place(f"enchants:{side}:{name}:{q}:{kind}", "rule", side)
 
@@ -528,7 +529,7 @@ class AttachmentsBuilder(ZonesBuilder):
         kind asks for any creature (`equipReq`), a choice the Engine does not offer."""
         self.per_kind.add(place)
         for (q, kind), info in sorted(self.net.kinds.items()):
-            definition = self.definitions.get(q, {}).get(str(info.get("card")))
+            definition = self.definition_of(q, kind, info)
             if q != side or kind in UNKNOWN_KINDS or info.get("parents") or kind.startswith("stolen:") or \
                     definition is None or (where and not self._matches(definition, where)):
                 continue
@@ -633,9 +634,9 @@ class AttachmentsBuilder(ZonesBuilder):
                 dressed_in = None if source is None else worn(source) if wearer == source else str(wearer)
                 if source is not None and dressed_in is not None and sacrifices:
                     info = self.net.kinds[(side, source)]
-                    card = str(info.get("card") or source)
+                    card, owner = str(info.get("card") or source), owner_of(side, source)
                     gone: list[tuple[str, Expr]] = \
-                        [] if info.get("token") else [(f"gy:{side}", const(1)), (f"gy:{side}:{card}", const(1))]
+                        [] if info.get("token") else [(p, const(1)) for p in (f"gy:{owner}", f"gy:{owner}:{card}")]
                     left = [(f"{'' if where == 'bf' else '@' + where}:sacrificed",
                              [(f"{where}:{side}:{dressed_in}", const(1)), (f"creatures:{side}", const(1)),
                               (f"perms:{side}", const(1))], gone) for where in IDLE_ZONES]

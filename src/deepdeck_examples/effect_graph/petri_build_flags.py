@@ -113,7 +113,7 @@ class FlagsBuilder(StackBuilder):
         it too while it is there. A "destroy each permanent" move takes a flagged one all the same."""
         printed = {(q, kind) for (q, kind), info in self.net.kinds.items() if not info.get("blank") and
                    not info.get("token") and kind not in UNKNOWN_KINDS and
-                   INDESTRUCTIBLE in _keywords(self.definitions.get(q, {}).get(str(info.get("card") or kind)) or {})}
+                   INDESTRUCTIBLE in _keywords(self.definition_of(q, kind, info) or {})}
         if not printed and not flagged:
             return
         waiting: dict[str, tuple[Transition, Kind]] = {}

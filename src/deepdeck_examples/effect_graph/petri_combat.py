@@ -18,6 +18,7 @@ from .petri_kinds import (
     DESTROYS_DAMAGED,
     LIFE_ON_DAMAGE,
     MUST_BE_BLOCKED,
+    owner_of,
     power_of,
     protected_colors,
     toughness_left,
@@ -220,7 +221,7 @@ def _add_blocking_deaths(net: PetriNet, p: str, a: str, info: Mapping[str, Any])
             f"die:{p}:{a}:blocking{suffix}", "die", p, info["card"], f"{a} dies blocking", urgent=True, guards=guards,
             inputs=[(f"dmg:{p}:{a}", damage), (f"blocking:{p}:{a}", const(1)), *_dies(p)],
             # it absorbs no more damage from the attacker it blocked (a later damage step)
-            outputs=[*_to_graveyard(p, info), (net.place(f"fallen:{q}:{p}:{a}", "combat", q), const(1))],
+            outputs=[*_to_graveyard(p, a, info), (net.place(f"fallen:{q}:{p}:{a}", "combat", q), const(1))],
         ))
 
 
@@ -245,14 +246,15 @@ def _dies(side: str) -> list[tuple[str, Expr]]:
             (f"perms:{side}", Least(const(1), tokens(f"perms:{side}")))]
 
 
-def _to_graveyard(side: str, info: Mapping[str, Any]) -> list[tuple[str, Expr]]:
+def _to_graveyard(side: str, kind: str, info: Mapping[str, Any]) -> list[tuple[str, Expr]]:
     """A dying card adds to its owner's graveyard and to its card's copies there; an unlisted
     creature only to the count; a token to nothing (it ceases to exist, CR 111.7)."""
     if info.get("token"):
         return []
-    out: list[tuple[str, Expr]] = [(f"gy:{side}", const(1))]
+    owner = owner_of(side, kind)
+    out: list[tuple[str, Expr]] = [(f"gy:{owner}", const(1))]
     if info["cardCopy"]:
-        out.append((f"gy:{side}:{info['card']}", const(1)))
+        out.append((f"gy:{owner}:{info['card']}", const(1)))
     return out
 
 
@@ -359,7 +361,7 @@ def _add_blocked_pair(net: PetriNet, p: str, a: str, info: Mapping[str, Any], q:
             # it leaves the kind's blocked attackers: the last one takes all the damage left
             inputs=[(f"dmg:{p}:{a}", damage), (pair, const(1)), *_dies(p),
                     (f"blockedKind:{p}:{a}", Least(const(1), tokens(f"blockedKind:{p}:{a}")))],
-            outputs=_to_graveyard(p, info),
+            outputs=_to_graveyard(p, a, info),
         ))
 
 

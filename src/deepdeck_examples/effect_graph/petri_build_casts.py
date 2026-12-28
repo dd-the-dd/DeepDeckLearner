@@ -958,7 +958,7 @@ class CastsBuilder(AttachmentsBuilder):
         own = [arc for arc in base.outputs if arc[0] not in stays]
         out = [base]  # it copies nothing: it enters as itself (with no toughness, it dies: `zero_toughness_dies`)
         for (q, kind), info in sorted(self.net.kinds.items()):
-            copied = self.definitions.get(side, {}).get(str(info.get("card") or kind))
+            copied = self.definition_of(side, kind, info)
             if q != side or kind in (*UNKNOWN_KINDS, name) or info.get("parents") or copied is None or \
                     not self._matches(copied, choice):
                 continue

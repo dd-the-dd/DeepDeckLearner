@@ -293,7 +293,7 @@ class CountersBuilder(ManaBuilder):
         for (q, kind), info in sorted(self.net.kinds.items()):
             if q not in sides or kind in UNKNOWN_KINDS:
                 continue
-            definition = self.definitions.get(q, {}).get(str(info.get("card")))
+            definition = self.definition_of(q, kind, info)
             if where and definition is not None and not self.kind_accepts(definition, info, where):
                 continue
             if condition is not None and self.kind_accepts(definition, info, condition[0]) != condition[1]:
@@ -349,7 +349,7 @@ class CountersBuilder(ManaBuilder):
             variants = []
             for t in out:
                 for (q, kind), info in sorted(self.net.kinds.items()):
-                    definition = self.definitions.get(q, {}).get(str(info.get("card")))
+                    definition = self.definition_of(q, kind, info)
                     if q not in sides or kind in UNKNOWN_KINDS or \
                             (where and definition is not None and not self.kind_accepts(definition, info, where)):
                         continue
@@ -378,7 +378,7 @@ class CountersBuilder(ManaBuilder):
         counted = [arc for arc in t.outputs if arc[0].startswith("counters:")]
         outputs = [arc for arc in t.outputs if arc not in counted[:1]]
         for (q, kind), info in sorted(self.net.kinds.items()):
-            definition = self.definitions.get(q, {}).get(str(info.get("card") or kind))
+            definition = self.definition_of(q, kind, info)
             if q not in sides or kind in UNKNOWN_KINDS or (target.get("where") and definition is not None
                                                            and not self._matches(definition, target["where"])):
                 continue
@@ -579,7 +579,7 @@ class CountersBuilder(ManaBuilder):
             kinds = sorted(((info.get("power") or 0.0, kind, info) for (q, kind), info in self.net.kinds.items()
                             if q == side), key=lambda item: (item[0], item[1]))
             for _, kind, info in kinds:
-                definition = self.definitions.get(side, {}).get(str(info.get("card")))
+                definition = self.definition_of(side, kind, info)
                 if where and definition is not None and not self.kind_accepts(definition, info, where):
                     continue
                 for zone in (*IDLE_ZONES, "atk"):
@@ -587,7 +587,7 @@ class CountersBuilder(ManaBuilder):
                         f"{owed}:{kind}{'' if zone == 'bf' else '@' + zone}", "sacrifice", side, kind,
                         f"{side} sacrifices {kind}", urgent=side != "opponent",
                         inputs=[(owed, const(1)), (f"{zone}:{side}:{kind}", const(1)), *_dies(side)],
-                        outputs=list(_to_graveyard(side, info)), provenance={"card": kind, "edict": True}))
+                        outputs=list(_to_graveyard(side, kind, info)), provenance={"card": kind, "edict": True}))
             self.net.add(Transition(
                 f"{owed}:none", "clear", side, None, f"{side} has no creature to sacrifice", urgent=True,
                 guards=[Guard(owed, ">=", const(1)), Guard(f"creatures:{side}", "<=", const(0))],
@@ -656,7 +656,7 @@ class CountersBuilder(ManaBuilder):
                 continue
             if exclude_source and info.get("card") == name:
                 continue
-            definition = self.definitions.get(q, {}).get(str(info.get("card")))
+            definition = self.definition_of(q, kind, info)
             if where and definition is not None and not self.kind_accepts(definition, info, where):
                 continue
             stats = {"bound:power": power_of(q, kind, info), "bound:toughness": toughness_of(q, kind, info)}
@@ -668,7 +668,7 @@ class CountersBuilder(ManaBuilder):
                     f"{t.label}, sacrificing {kind}",
                     inputs=[*_bind_arcs(base_inputs, stats), (f"{zone}:{q}:{kind}", const(1)), *_dies(q)],
                     reads=list(t.reads), guards=list(t.guards),
-                    outputs=[*_bind_arcs(t.outputs, stats), *_to_graveyard(q, info)],
+                    outputs=[*_bind_arcs(t.outputs, stats), *_to_graveyard(q, kind, info)],
                     generic=t.generic, max_fires=t.max_fires,
                     provenance={**t.provenance, "sacrifices": kind},
                 ))

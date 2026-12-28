@@ -50,7 +50,7 @@ from .petri_ir import (
     _untaps_entered,
     _walk_effects,
 )
-from .petri_kinds import EARTH, UNKNOWN_KINDS, in_play_places, power_of, toughness_of
+from .petri_kinds import EARTH, UNKNOWN_KINDS, in_play_places, owner_of, power_of, toughness_of
 from .petri_net import (
     APPROX_PREFIX,
     BIG_GUARD,
@@ -79,7 +79,6 @@ from .petri_zones import (
     IN_PLAY_ZONES,
     PRIORITY_MOVES,
     SACRIFICE_ZONES,
-    _other,
     instant_window,
     sorcery_window,
 )
@@ -473,7 +472,7 @@ class AbilitiesBuilder(CastsBuilder):
         kinds: dict[str, list[str]] = defaultdict(list)
         for (q, kind), info in sorted(self.net.kinds.items()):
             definition = self.definitions.get(q, {}).get(str(info.get("base") or kind)) or \
-                self.definitions.get(q, {}).get(str(info.get("card") or kind))
+                self.definition_of(q, kind, info)
             if definition is not None and any(a.get("kind") == "prowess" for a in _keyword_abilities(definition)):
                 kinds[q].append(kind)
         for t in self.net.transitions.values():
@@ -495,7 +494,7 @@ class AbilitiesBuilder(CastsBuilder):
         self.per_kind.add(place)
         self.filtered.add(place)
         for (q, kind), info in sorted(self.net.kinds.items()):
-            definition = self.definitions.get(q, {}).get(str(info.get("card")))
+            definition = self.definition_of(q, kind, info)
             if q not in sides or kind in UNKNOWN_KINDS or info.get("parents") or kind.startswith("stolen:") or \
                     definition is None or (where and not self.kind_accepts(definition, info, where)):
                 continue
@@ -853,7 +852,7 @@ class AbilitiesBuilder(CastsBuilder):
         out = [t]
         for (q, kind), info in sorted(self.net.kinds.items()):
             definition = {} if info.get("blank") or info.get("token") else \
-                self.definitions.get(q, {}).get(str(info.get("card") or kind)) or {}
+                self.definition_of(q, kind, info) or {}
             has = [k for k in copied[1] if k in info["keywords"] or k in _keywords(definition)]
             if not has or kind in UNKNOWN_KINDS or q == side and info.get("card") == t.card:
                 continue
@@ -1236,16 +1235,15 @@ class AbilitiesBuilder(CastsBuilder):
                 if not kind.endswith(EARTH) or zone not in {"gy", "exile"}:
                     continue
                 # the lands bent are their player's own (`earthbends`): one another player took comes back
-                # to that player, from where the net put it (its controller's graveyard)
-                stolen = kind.startswith("stolen:")
-                owner = _other(side) if stolen else side
-                back = self.net.place(f"earthBack:{side}:{'stolen:' if stolen else ''}{land}:{zone}", "rule", side)
+                # to that player
+                owner = owner_of(side, kind)
+                back = self.net.place(f"earthBack:{owner}:{land}:{zone}", "rule", owner)
                 t.outputs.append((back, const(1)))
                 if f"{back}:return" in self.net.transitions:
                     continue
                 entered = self.enter_arcs(owner, land, self.definitions[owner][land])
-                from_zone = [(f"gy:{side}:{land}", const(1)), (f"gy:{side}", const(1))] if zone == "gy" else \
-                    [(f"exile:{side}", Least(const(1), tokens(f"exile:{side}")))]
+                from_zone = [(f"gy:{owner}:{land}", const(1)), (f"gy:{owner}", const(1))] if zone == "gy" else \
+                    [(f"exile:{owner}", Least(const(1), tokens(f"exile:{owner}")))]
                 self._picked_enter(self.net.add(Transition(
                     f"{back}:return", "return", owner, land, f"{land} returns tapped", urgent=True,
                     inputs=[(back, const(1)), *from_zone],
@@ -1559,7 +1557,7 @@ class AbilitiesBuilder(CastsBuilder):
         if not where:
             return True
         info = self.net.kinds.get((side, kind), {})
-        definition = self.definitions.get(side, {}).get(str(info.get("card") or kind))
+        definition = self.definition_of(side, kind, info)
         return definition is not None and self.kind_accepts(definition, info, where)
 
     def zone_change_signals(self) -> None:
@@ -1613,7 +1611,7 @@ class AbilitiesBuilder(CastsBuilder):
                         # it acts on the card that left: none for a token (it ceases to exist)
                         if info is not None and (info.get("token") or not info.get("cardCopy")):
                             continue
-                        fired = self.card_trigger(fired, side, card, zone)
+                        fired = self.card_trigger(fired, side, card, zone, owner_of(side, kind))
                         if fired is None:
                             continue
                     t.outputs.append((fired, presence))
@@ -1659,7 +1657,7 @@ class AbilitiesBuilder(CastsBuilder):
                 self.net.arrivals.setdefault((q, name), []).append((fired, weight, watch["from"]))
         for t in self.net.transitions.values() if self.net.arrivals else ():
             left = {p.split(":", 1)[1] for p, _ in t.inputs if p.startswith("lib:") and p.count(":") >= 2}
-            died = {(q, str((self.net.kinds.get((q, kind)) or {}).get("card") or kind)) for q, kind, zone in self._leaving(t) if zone == "gy"}
+            died = {(owner_of(q, kind), str((self.net.kinds.get((q, kind)) or {}).get("card") or kind)) for q, kind, zone in self._leaving(t) if zone == "gy"}
             for p, w in list(t.outputs):
                 zone, _, rest = p.partition(":")
                 q, _, name = rest.partition(":")
@@ -1776,7 +1774,7 @@ class AbilitiesBuilder(CastsBuilder):
                     if place in self.card_triggers:
                         # "return that card": the card the creature was (none for a token)
                         split = None if info.get("token") or not info.get("cardCopy") else \
-                            self.card_trigger(place, q, str(info.get("card")), zone)
+                            self.card_trigger(place, q, str(info.get("card")), zone, owner_of(q, kind))
                         if split is None:
                             continue
                         fired = split
@@ -1824,9 +1822,9 @@ class AbilitiesBuilder(CastsBuilder):
                             const(1)))
         return inputs, outputs
 
-    def card_trigger(self, place: str, q: str, card: str, zone: str) -> str | None:
+    def card_trigger(self, place: str, q: str, card: str, zone: str, owner: str) -> str | None:
         """The trigger place of `place` (a trigger acting on the card its event names,
-        `card_triggers`) for the card `card` of `q` that left the battlefield to `zone`, and its
+        `card_triggers`) for the card `card` of `q` that left the battlefield to `zone` of its `owner`, and its
         resolution, built once: the card moves from that zone ("exile it", "return that card to
         the battlefield" with its enter triggers, "return it to its owner's hand"), then a token
         copy of it enters ("If you do, create a token that's a copy of it", with the card's enter
@@ -1838,25 +1836,26 @@ class AbilitiesBuilder(CastsBuilder):
         definition = self.definitions.get(q, {}).get(card)
         copy = bool(plan["copied"])
         if q != side or definition is None or zone not in {"gy", "exile"} or \
-                (copy and not _is_type(definition, "Creature")):
+                (copy and not _is_type(definition, "Creature")) or owner != q and plan["to"] not in {None, "exile", "hand"}:
             if (place, q, card, zone) not in self.not_built:  # once, not per move that reaches it
                 self.not_built.add((place, q, card, zone))
                 self.net.unclassified["trigger:eventCard:notBuilt"] += 1
             return None
-        at = f"{place}@{card}" + ("" if zone == "gy" else f":{zone}")
+        named = card if owner == q else f"stolen:{card}"
+        at = f"{place}@{named}" + ("" if zone == "gy" else f":{zone}")
         if at in self.net.places:
             return at
         self.net.place(at, "event", side, f"{self.net.places[place].label} ({card})")
-        held = [(f"gy:{q}:{card}", const(1)), (f"gy:{q}", const(1))] if zone == "gy" else [(f"exile:{q}", const(1))]
+        held = [(f"gy:{owner}:{card}", const(1)), (f"gy:{owner}", const(1))] if zone == "gy" else [(f"exile:{owner}", const(1))]
         inputs: list[tuple[str, Expr]] = [(at, const(1))]
         outputs: list[tuple[str, Expr]] = []
         to = plan["to"]
         if to is not None:
             inputs += held
             if to == "exile":
-                outputs.append((f"exile:{q}", const(1)))
+                outputs.append((f"exile:{owner}", const(1)))
             elif to == "hand":
-                outputs += [(f"hand:{q}:{card}", const(1)), (f"hand:{q}", const(1))]
+                outputs += [(f"hand:{owner}:{card}", const(1)), (f"hand:{owner}", const(1))]
             else:  # the battlefield, under its controller's control: it enters as itself
                 ins, outs = self._enter_triggers(q, card)
                 inputs += ins
@@ -1872,7 +1871,7 @@ class AbilitiesBuilder(CastsBuilder):
                 (f"{'bf' if ready else 'new'}:{q}:{token}", const(1)),
                 *([(f"artifacts:{q}", const(1))] if _is_type(definition, "Artifact") else []),
                 *self._tokens_enter(q, token, const(1), {"Creature", *_permanent_types(definition)}), *outs])
-        suffix = f"@{card}" + ("" if zone == "gy" else f":{zone}")
+        suffix = f"@{named}" + ("" if zone == "gy" else f":{zone}")
         provenance = {"card": name, "ability": index, "path": f"rules[{index}].effects", "eventCard": card}
         t = self.net.add(Transition(
             f"trigger:{side}:{name}:{index}{suffix}", "trigger", side, name,
