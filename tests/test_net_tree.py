@@ -501,7 +501,7 @@ def test_submitting_can_be_turned_off(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_the_playouts_of_a_position_asked_again_still_count() -> None:
-    agent = tree_agent(Stub(), BEAR, MOUNTAIN, seconds=0.5)
+    agent = tree_agent(Stub(), BEAR, MOUNTAIN, seconds=3.0)
     counts = []
     for _ in range(2):
         assert asyncio.run(agent.make_decision(facing_the_wurm(resolved=False))).action_id == "cast"

@@ -15,7 +15,8 @@ from dataclasses import replace
 from itertools import product
 from typing import Any
 
-from .petri_build_core import STATIC_FLAGS, TOKEN_TIMES, BuilderCore
+from .petri_build_core import STATIC_FLAGS, TOKEN_TIMES
+from .petri_build_names import NamesBuilder
 from .petri_ir import (
     FLAG_KEYWORDS,
     OWN_COUNTERS_ELSEWHERE,
@@ -235,7 +236,7 @@ COUNTED = frozenset({"integer", "sumPowers", "countDistinctCardTypes", "countCar
 """The quantities a condition may compare: what the net counts, and numbers."""
 
 
-class StaticsBuilder(BuilderCore):
+class StaticsBuilder(NamesBuilder):
     """Static abilities: permissions, prohibitions, costs, timing, and their gates."""
 
     def _new_controller_statics(self, t: Transition, side: str, owner: str, kind: str,
@@ -550,6 +551,8 @@ class StaticsBuilder(BuilderCore):
         self.reducers: dict[str, list[tuple[Any, tuple[float, str, bool]]]] = defaultdict(list)
         self.flash: dict[str, list[tuple[Any, str]]] = defaultdict(list)
         self.prohibited: dict[str, list[str]] = defaultdict(list)
+        self.named_effects = {}
+        self.named_moves = defaultdict(lambda: defaultdict(set))
         self.attached_prohibitions: list[tuple[str, str]] = []
         """(side, Aura) of each "enchanted creature's activated abilities can't be activated"."""
         self.attack_filters: dict[str, Any] = {}
@@ -593,6 +596,8 @@ class StaticsBuilder(BuilderCore):
                 if not isinstance(modifier, Mapping):
                     continue
                 kind = str(modifier.get("kind", ""))
+                if self.named_static(side, name, modifier):
+                    continue  # on the sources with a chosen name only
                 player = (modifier.get("player") or modifier.get("players") or {})
                 player_kind = player.get("kind") if isinstance(player, Mapping) else None
                 targets = [other(side)] if player_kind in {"opponent", "opponentsOf"} else \

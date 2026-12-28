@@ -48,22 +48,37 @@ import time
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
+from functools import partial
 from typing import Any
 
 from deepdeck_agent import Action, Agent, Decision, DecisionResponse, Game
 
 from .effect_graph.holdings import Holdings
 from .effect_graph.petri_ir import _dig, _wished
-from .effect_graph.petri_net import NetTooLarge, PetriNet, Transition
+from .effect_graph.petri_net import NAMING, NetTooLarge, PetriNet, Transition
 from .effect_graph.premove import Plan, Point
 from .effect_graph.relevant import postponed
 from .effect_graph.scenarios import PLAYS, Choice, Line
 from .effect_graph.search import Step, marking_key
-from .effect_graph.turn_tree import Partie, TurnTree
+from .effect_graph.turn_tree import Partie, Suivie, TurnTree
 from .effect_graph.win_share import EPS, OutOfTime
 from .net_adversary import AdversarialPlannerAgent, _card_name
 from .net_ahead import Job
 from .net_mulligan import HAND, SMALLEST, OpeningHands, clearly_worse
+from .net_naming import (
+    LOOKED,
+    NONE,
+    STATED,
+    among,
+    applied,
+    entering,
+    faces,
+    meets,
+    nameable,
+    target_of,
+    what_it_does,
+    with_name,
+)
 from .net_planner import PASSES, _acting_card, _fold, _names
 from .net_playouts import PRIOR, Score, scores
 from .net_store import NetStore, store_here
@@ -96,6 +111,8 @@ has a transition per pair of mine: 70,000 were met, 600 MB, against 7,000 for a 
 GUESSES = 2
 SURE = 0.25
 """A deck is guessed from this probability on (the decks that share its list counted with it)."""
+NAMING_SHARE = 1 / 3
+"""The part of the time left that finds the best name of a card about to be played; the moves' playouts have the rest."""
 TRACE = "DEEPDECK_AGENT_TRACE"
 PROPOSES = "DEEPDECK_AGENT_PROPOSES"
 """0: the agent receives every legal action. An Engine that does not know `prioritySubmissions` sends them anyway."""
@@ -320,6 +337,8 @@ class TurnTreeAgent(NetValueAgent):
         """Whether to declare `prioritySubmissions` (`local_batch._runner`)."""
         self._bottom: list[str] = []
         """The cards to put on the bottom of the hand just kept."""
+        self._naming: tuple[str, str] | None = None
+        """The card of mine last weighed that chooses a name as it enters, and its best name."""
 
     def face(self, decks: Mapping[str, Sequence[Mapping[str, Any]]], library: Sequence[DeckList],
              again: bool = False) -> None:
@@ -455,6 +474,14 @@ class TurnTreeAgent(NetValueAgent):
             except Exception as error:  # noqa: BLE001 - Playbook v2's choice stands
                 self._note(error)
                 return response
+        if decision.kind in ("replacementChoice", "resolutionChoice"):
+            try:
+                named = self._name_chosen(decision)
+            except Exception as error:  # noqa: BLE001 - Playbook v2's choice stands
+                self._note(error)
+                named = None
+            if named is not None:
+                return named
         if decision.kind == "replacementChoice":
             return self._entered(decision) or response
         if decision.kind not in ("mulligan", "mulliganBottom") or self.hands is None:
@@ -509,6 +536,124 @@ class TurnTreeAgent(NetValueAgent):
                                          "mulligan": None if other is None else round(other.mean, 3), "bottom": self._bottom}}
         action = keep if kept or again is None else again
         return decision.choose(action)
+
+    def _name_chosen(self, decision: Decision) -> DecisionResponse | None:
+        """The card name (or the creature type) a card of mine asks for: the one that adds the most to the net's score
+        (`net_naming`). None for another choice."""
+        ids = ("chosenCreatureType", "chosenCardName", "resolutionCardName")
+        offered: dict[str, Action] = {}
+        for action in decision.actions:
+            said = next((v for i in ids if (v := (action.raw.get("decisions") or {}).get(i)) is not None), None)
+            if said:
+                offered[str(said[0] if isinstance(said, list) else said)] = action
+        card = decision.raw.get("sourceCard") or {}
+        source = _definition(card)
+        does = what_it_does(source) if offered else None
+        if does is None:
+            return None
+        self.max_ms = self.full_ms  # (as much as a play: it lasts as long as the card)
+        self._started, self._budget = time.perf_counter(), self._allowed()
+        bare = Decision(decision.request_id, decision.player_id, decision.raw,
+                        type(decision.game)({**decision.game.raw, "stack": []}, decision.player_id))
+        seat = self._seat(bare)
+        tree, name = self._tree(seat, decision), str(source.get("name"))
+        tree.noms = {}
+        answers = {k: decision.choose(a) for k, a in offered.items()}
+        if decision.raw.get("statedCardNames") is True and does != "shrinks":
+            # any other card I know they may have (or, of my library, I): the Engine offers the names in sight only
+            for k in nameable(source, {**tree.cartes["me"], **tree.cartes["opponent"]}):
+                answers.setdefault(k, DecisionResponse(action_id=f"{STATED}{k}"))
+        root = entering(seat.net, name, seat.marking) if decision.kind == "replacementChoice" else dict(seat.marking)
+        target = target_of(decision.game.raw, decision.player_id, str(card.get("instanceId")))
+        deals = self._deals(bare, root)
+
+        def opened(key: str, deal: Any) -> tuple[Any, Any]:
+            m, order = tree.melange(root, deal)
+            m, order = applied(tree, m, order, does, name, key, target, source)
+            return tree.net.settle(m), order
+
+        found = self._gains(tree, root, answers, deals, lambda key, deal: Partie(tree, root, lambda: opened(key, deal), self.turns),
+                            lambda key, deal: meets(tree, root, does, name, key, target, deal, self.turns), bare,
+                            name if does == "keeps" else None)
+        planned, self._naming = self._naming, None
+        theirs = {f for _, deck in self.guess for c in deck.copies for f in faces(c)}
+
+        def often(key: str) -> tuple[bool, int]:
+            return key in theirs or does == "shrinks", sum(meets(tree, root, does, name, key, target, deals(i), self.turns)
+                                                           for i in range(LOOKED))
+
+        if found or planned is None or planned[0] != name or planned[1] not in answers:
+            # between names the score does not tell apart, the opponent's card met the most often
+            best = max(answers, key=lambda k: (round(found.get(k, 0.0), 6), planned == (name, k), *often(k), k))
+            shown = sorted(found, key=lambda k: -found[k])[:4]
+            said = f"{best}: {found.get(best, 0.0):+.3f} against no name. " + ", ".join(f"{k} {found[k]:+.3f}" for k in shown)
+        else:
+            best, said = planned[1], f"{planned[1]}: the name the play of {name} was made for."
+        self.value_counters["name.weighed"] += 1
+        self._explanation = {"kind": decision.kind, "choice": best, "reason": said, "netPlan": {"model": "turn-tree-v5"}}
+        return answers[best]
+
+    def _gains(self, tree: TurnTree, root: Mapping[str, float], names: Iterable[str], deals: Callable[[int], Any],
+               play: Callable[[str, Any], Partie], met: Callable[[str, Any], bool], decision: Decision,
+               kept: str | None = None) -> dict[str, float]:
+        """What each name adds to the net's score, over what no name leaves, on the same deals; nothing when the time
+        was too short to play them. In a deal with no card a name reaches, its game is the one with no name. `kept`: the
+        card of mine that keeps the name, which then changes nothing until the card it names is played (`Suivie`)."""
+        plain: dict[int, Partie] = {}
+
+        def game(key: str, deal: Any) -> Partie:
+            simple = plain.get(id(deal))
+            if simple is None:
+                simple = plain[id(deal)] = play(NONE, deal)
+            if key == NONE or not met(key, deal):
+                return simple
+            return play(key, deal) if kept is None else Suivie(
+                simple, partial(among, key), partial(with_name, tree.net, kept, key), play(key, deal).ouvre)
+
+        names = list(names)
+        reached = [n for n in names if any(met(n, deals(i)) for i in range(LOOKED))]
+        if not reached:
+            return dict.fromkeys(names, 0.0)
+        means = self._explore(tree, dict.fromkeys([NONE, *reached], 0.0), game, decision, root, {NONE: "no name"}, deals=deals)
+        return {} if means is None else {n: means.get(n, means[NONE]) - means[NONE] for n in names}
+
+    def _best_naming(self, tree: TurnTree, seat: _Seat, decision: Decision, root: dict[str, float],
+                     moves: dict[str, Line]) -> dict[str, Line]:
+        """The moves, a card of mine that chooses a name as it enters choosing its best one: the card is worth what
+        that name makes it worth, played now or later (`TurnTree.noms`)."""
+        transitions = seat.net.transitions
+        tree.noms = {}
+
+        def naming(line: Line, name: str) -> Line:
+            steps = tuple(replace(x, transition=f"{x.transition}{NAMING}{name}") if transitions[x.transition].card == card
+                          and name in dict(transitions[x.transition].provenance.get("names") or ()) else x for x in line.steps)
+            place = f"named:me:{card}:{name}"
+            return line if steps == line.steps else replace(
+                line, steps=steps, position={**line.position, place: line.position.get(place, 0.0) + 1})
+
+        def followed(line: Line, name: str, deal: Any) -> Partie:
+            return tree.suite(naming(line, name) if name else line, root, deal, self.turns)
+
+        def met(card: str, name: str, deal: Any) -> bool:
+            return meets(tree, root, "keeps", card, name, "opponent", deal, self.turns)
+
+        asked = {str(t.card): (line, dict(t.provenance["names"])) for line in reversed(moves.values()) for x in line.steps
+                 if (t := transitions[x.transition]).provenance.get("names")}
+        for card, (line, places) in asked.items():
+            names = [n for n in places if decision.raw.get("statedCardNames") is True or _in_sight(root, n)]
+            budget = self._budget
+            self._budget -= 1000 * (1 - NAMING_SHARE) * max(0.0, self._left())
+            try:
+                found = self._gains(tree, root, names, self._deals(decision, root), partial(followed, line),
+                                    partial(met, card), decision, card)
+            finally:
+                self._budget = budget
+            best = max(found, key=lambda k: found[k], default=NONE)
+            if found and found[best] > 0:
+                self._naming = (card, best)
+                tree.noms["me", card] = places[best]
+                moves = {k: naming(li, best) for k, li in moves.items()}
+        return moves
 
     def _dug(self, decision: Decision) -> DecisionResponse | None:
         """The cards to take among those a dig shows ("look at the top five cards, put two of them into your hand"):
@@ -812,6 +957,7 @@ class TurnTreeAgent(NetValueAgent):
                 own = key
             moves.setdefault(key, line)
             names.setdefault(key, name)
+        moves = self._best_naming(tree, seat, decision, root, moves)
         # of a move's numbers (an X), those that change nothing in kind come after every other move
         later = self._postponed(tree, seat, list(moves.values()))
         moves = {k: moves[k] for k in sorted(moves, key=lambda k: id(moves[k]) in later)}
@@ -914,13 +1060,14 @@ class TurnTreeAgent(NetValueAgent):
 
     def _explore(self, tree: TurnTree, prior: dict[str, float], play: Callable[[str, Any], Partie],
                  decision: Decision, marking: Mapping[str, float], names: Mapping[str, str],
-                 lines: Mapping[str, tuple[Step, ...]] | None = None) -> dict[str, float] | None:
+                 lines: Mapping[str, tuple[Step, ...]] | None = None,
+                 deals: Callable[[int], Any] | None = None) -> dict[str, float] | None:
         """Each move's score, refined by its playouts until the clock stops them (`net_playouts.scores`); None when
         fewer than two moves were played at all. The moves go through the same deals, a turn each in turn, until each
         has `LEAST` whole playouts; then the most promising has the next one. `lines`: the moves' steps, for the
         playouts to count at the next decision too."""
         began = time.perf_counter()
-        deals = self._deals(decision, marking)
+        deals = deals or self._deals(decision, marking)
         root = dict(marking)
         tree.compte(root)
         tree.c = Counter()
@@ -1307,6 +1454,11 @@ def _stated(move: Transition, card: Mapping[str, Any]) -> dict[str, Any]:
     if move.kind == "cast" and isinstance(modes, list) and modes:
         out["modes"] = [str(mode) for mode in modes]
     return out
+
+
+def _in_sight(marking: Mapping[str, float], name: str) -> bool:
+    """Whether a card of the position bears this name: an Engine without `statedCardNames` takes no other name."""
+    return any(v > 0 and p.endswith(f":{name}") and not p.startswith(("lib:", "named:")) for p, v in marking.items())
 
 
 def _with(marking: Mapping[str, float], cards: Mapping[str, float]) -> dict[str, float]:
