@@ -251,12 +251,29 @@ is weighed again when something unexpected shows, and `replan.<reason>` counts w
 for, then the next play, the most promising position first, for a third of the time left. Each position
 is worth what it is once the turn is over (`TurnTree.acquis`): a land kept in hand and mana not spent are
 lost. Without that, doing nothing had the credit of everything that could still be played, and a land was
-worth nothing. No rule says to play lands or creatures: the net does. The first moves are all scored
-whatever the clock says, and the playouts choose their own turns the same way.
+worth nothing. No rule says to play lands or creatures: the net does. The moves are read and scored one by
+one (`TurnTree.au_fur`), one way to play each card first, so the search may stop at any of them and what it
+read stands. The playouts choose their own turns the same way.
 
 **Playouts and first scores.** How much the first scores weigh against the playouts is read from the
-playouts (`_trust`): the chance left in them once what each deal is worth to every move is taken out,
-against what sets the moves apart. Three lucky deals do not undo a clear difference.
+playouts (`net_playouts.trust`): the chance left in them once what each deal is worth to every move is taken
+out, against what sets the moves apart. Three lucky deals do not undo a clear difference.
+
+**No playout is thrown away.** A playout goes a turn at a time (`turn_tree.Partie`); one the clock cuts is
+read at its last complete turn. The moves go through the same deals in step, so they are compared at the same
+depth from the first turns on. `net_playouts.scores` puts together moves with more or fewer playouts, whole or
+cut: a cut one is brought to the end by what the turns it missed changed in the others, what a deal is worth to
+every move is fitted apart, and each move keeps its first score as a start. The next decision takes up the
+playouts that still hold: the same position, or one they reached by the moves that were made
+(`TurnTreeAgent._followed_on`), on a deal the cards seen since allow.
+
+**Nets on disk** (`net_store.py`). A net and its tables are kept in `.deepdeck/nets` (`DEEPDECK_NET_STORE`:
+another folder, or `0`), named by the cards with their rules and by the code that makes nets: a card whose
+rules changed or a new version makes a new one. The folder keeps 512 MB, the least lately used go first.
+
+**Nets on disk** (`net_store.py`). A net and its tables are kept in `.deepdeck/nets` (`DEEPDECK_NET_STORE`:
+another folder, or `0`), named by the cards with their rules and by the code that makes nets: a card whose
+rules changed or a new version makes a new one. The folder keeps 512 MB, the least lately used go first.
 
 **Several threats.** For v5 the doubt (blocked, removed, too late) is on each threat and not on their
 total (`Potential.share`), so a second threat counts beside a board that would win alone.

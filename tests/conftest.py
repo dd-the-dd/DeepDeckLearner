@@ -14,3 +14,5 @@ def _offline_card_legalities(monkeypatch):
     monkeypatch.setattr(format_pilots, "BACKGROUND", False)
     # Scheduling must not depend on the test machine's free memory.
     monkeypatch.setenv("DEEPDECK_MEMORY_RESERVE_MB", "0")
+    # Nets made by a test stay in it.
+    monkeypatch.setenv("DEEPDECK_NET_STORE", "0")
