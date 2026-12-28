@@ -19,6 +19,7 @@ from .cast_profile import matches, parse_cost
 from .mover import GENERIC_FIRST
 from .petri import STEPS, Transition, const, phase_place
 from .petri_zones import BATTLEFIELD_ZONES
+from .relevant_numbers import Watch, split
 from .scenarios import PLAYS
 from .search import marking_key
 from .win_share import ATTACKS, NO_LANDMARKS, put_off
@@ -27,19 +28,36 @@ from .win_share import ATTACKS, NO_LANDMARKS, put_off
 class Possibles:
     """Ce qu'un joueur peut jouer a une position, lu coup par coup: ce qui est lu le reste quand le temps s'arrete, et la suite
     reprend la. Seules les transitions jouables (`PLAYS`) dont les jetons sont la sont essayees; une facon de chaque carte
-    d'abord (`premiers` coups), puis ses autres facons."""
-    def __init__(s,net,mover,m):
+    d'abord (`premiers` coups), puis ses autres facons. D'un nombre choisi (un X), ceux qui changent quelque chose ici, lus a
+    partir de ce que le coup vise (`relevant_numbers`): les `utiles` premiers coups; les autres nombres viennent apres tout."""
+    def __init__(s,net,mover,m,taxes=()):
         s.net=net; s.mover=mover; s.m=m; s.lus=[]; pool,ici=mover._pool(m,None,True); ids={t.id for t in pool}; rang={}; L=[]
         for t in pool:
             if t.kind not in PLAYS or t.id in net.aimless or not mover.needs.get(t.id,frozenset())<=ici: continue
             if t.provenance.get("genericFirst") and str(t.id).rsplit(GENERIC_FIRST,1)[0] in ids: continue   # un autre paiement du meme coup
-            k=(t.kind,t.card or t.id); rang[k]=rang.get(k,-1)+1; L.append((rang[k],len(L),t))
-        L.sort(key=lambda x:x[:2]); s.suite=[t for _,_,t in L]; s.premiers=sum(n==0 for n,_,_ in L)
-    def __len__(s): return len(s.suite)
+            L.append(t)
+        for t in L: rang.setdefault((t.kind,t.card or t.id),t)
+        s.suite=list(rang.values()); s.premiers=len(s.suite); s.reste=L; s.taxes=taxes; s.utiles=s.premiers+(len(L)>s.premiers)
+    def __len__(s): return len(s.suite)+(s.reste is not None)
+    def ouvre(s):
+        """La suite apres les premiers coups. Lire quels nombres comptent demande de les payer: pas avant d'avoir un coup par carte."""
+        L,apres=split(s.mover,s.regarde(s.net),s.m,s.reste,s.taxes); vus={t.id for t in s.suite}; rang={}; R=[]
+        for i,t in enumerate(L):
+            k=(t.kind,t.card or t.id); rang[k]=rang.get(k,-1)+1; R.append((rang[k],i,t))
+        R.sort(key=lambda x:x[:2]); s.suite+=[t for _,_,t in R if t.id not in vus]; s.utiles=len(s.suite)
+        s.suite+=[t for t in apres if t.id not in vus]; s.reste=None
+    @staticmethod
+    def regarde(net):
+        """Ce que le reseau fait de lui-meme quand une place change (`Watch`), lu une fois par reseau."""
+        n=len(net.transitions); vu=net.__dict__.get("_watch")
+        if vu is None or vu[0]!=n: vu=net.__dict__["_watch"]=(n,Watch(net))
+        return vu[1]
     def lire(s,i):
         """Les coups de la i-eme transition: [(etapes, position apres)]."""
+        if i>=s.premiers and s.reste is not None: s.ouvre()
+        if i>=len(s.suite): return []
         while len(s.lus)<=i:
-            s.lus.append([(mv,s.net.resolve_held(c) if s.net.waiting(c) else c) for mv,c in s.mover.moves(s.m,choices=[s.suite[len(s.lus)]],forced=False,greedy_only=True)])
+            s.lus.append([(mv,s.net.resolve_held(c) if s.net.waiting(c) else c) for mv,c in s.mover.moves(s.m,choices=[s.suite[len(s.lus)]],forced=False,greedy_only=True,larger=False)])
         return s.lus[i]
 
 
@@ -673,16 +691,19 @@ class TurnTree(_Base):
         P=s.vus.get(k)
         if P is None:
             if len(s.vus)>10000: s.vus.clear()
-            seat.all_my_moves.tick=s.e.check; P=s.vus[k]=Possibles(s.net,seat.all_my_moves,m)
+            seat.all_my_moves.tick=s.e.check; P=s.vus[k]=Possibles(s.net,seat.all_my_moves,m,s.demandes(seat))
         return P
-    def au_fur(s,seat: Any,m: Any,q: str,root: Any) -> Any:
+    def demandes(s,seat: Any) -> Any:
+        """Les taxes que l'autre peut demander (un sort contre, sauf si on paie): du mana a garder."""
+        q=s.autre(seat.player); return tuple(sorted({int(x["taxe"]) for x in s.contres[q].values() if x["taxe"]}))
+    def au_fur(s,seat: Any,m: Any,q: str,root: Any,tout: bool=True) -> Any:
         """`liste`, coup par coup: rend (ce que la transition suivante ajoute, s'il reste des cartes sans aucune note). S'arrete
-        avec le temps (`OutOfTime`) sans rien perdre: rappele, il rend ce qui est lu puis continue."""
+        avec le temps (`OutOfTime`) sans rien perdre: rappele, il rend ce qui est lu puis continue. Sans `tout`: les coups utiles seulement (`Possibles`)."""
         k=marking_key(m); X=s.coups.get(k)
         if X is None: X=s.coups[k]=[[],0,s.possibles(seat,m,k)]; s.c["positions"]+=1
         L,n,P=X
         if L: yield list(L),n<P.premiers
-        while X[1]<len(P):
+        while X[1]<(len(P) if tout else P.utiles):
             plus=[]
             for mv,c in P.lire(X[1]):
                 c=s.sien(q,m,c); plus.append([s.acquis(root,c,q),mv[-1].transition,mv,c,s.note(root,c,q)])
@@ -691,8 +712,8 @@ class TurnTree(_Base):
     def liste(s,seat: Any,m: Any,q: str,root: Any) -> Any:
         """Les coups de q a cette position: [note acquise, transition, etapes, position apres, note si le tour continue]."""
         X=s.coups.get(marking_key(m))
-        if X is None or X[1]<len(X[2]):
-            for _ in s.au_fur(seat,m,q,root): pass
+        if X is None or X[1]<X[2].utiles:
+            for _ in s.au_fur(seat,m,q,root,False): pass
             X=s.coups[marking_key(m)]
         return X[0]
     def deux_temps(s,seat,m,q,root,L,v0):

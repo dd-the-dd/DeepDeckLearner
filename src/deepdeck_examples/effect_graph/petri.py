@@ -65,7 +65,6 @@ from .petri_build_attachments import _per_attached_count as _per_attached_count
 from .petri_build_attachments import _per_attachment as _per_attachment
 from .petri_build_attachments import _sacrifices_when_unattached as _sacrifices_when_unattached
 from .petri_build_casts import HELPFUL_EFFECTS as HELPFUL_EFFECTS
-from .petri_build_casts import MAX_CHOSEN as MAX_CHOSEN
 from .petri_build_casts import _entry_copy as _entry_copy
 from .petri_build_casts import _mode_choice as _mode_choice
 from .petri_build_casts import _mode_player as _mode_player
