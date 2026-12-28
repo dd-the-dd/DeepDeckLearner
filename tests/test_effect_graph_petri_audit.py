@@ -914,3 +914,77 @@ def test_damage_that_depends_on_the_card_types_in_a_graveyard() -> None:
     assert net.fire(net.settle(ready), marked.id)["dmg:opponent:Ox"] == 2
     assert not net.enabled(net.settle(ready), lethal)
     assert net.enabled(full, lethal) and not net.enabled(full, marked)
+
+
+FREE: dict[str, Any] = {"kind": "castAnyNumber", "player": ME, "withoutPayingManaCost": True, "sourceZone": "exile"}
+HELD: dict[str, Any] = {"kind": "cardsExiledWithSource", "link": "pair"}
+BOLT = _card("Bolt", "Instant", "{R}", {"kind": "spellAbility", "source": SELF, "effects": [
+    {"kind": "gainLife", "amount": _n(3), "player": ME}]})
+
+
+def _me_first(net: Any, **places: float) -> dict[str, float]:
+    return {**initial_marking(net, active="me", step="main1"), **{p.replace("__", ":"): v for p, v in places.items()}}
+
+
+def test_cascade_finds_a_lesser_nonland_card_and_offers_it() -> None:
+    outburst = _card("Outburst", "Instant", "{3}", {"kind": "keywordAbility", "source": SELF, "ability": {"kind": "cascade"}})
+    big, land = _plain("Big", "Creature — Ox"), _card("Hill", "Land")
+    net = build_petri_net([outburst] * 4 + [BOLT] * 4 + [{**big, "manaCost": "{5}"}] * 4 + [land] * 8, [land] * 20)
+    m = net.settle(net.fire(_me_first(net, hand__me=1, hand__me__Outburst=1, mana__me=3, lib__me=9, lib__me__Bolt=4, lib__me__Big=5),
+                            "cast:me:Outburst"))
+    found = [t.id for t in net.transitions.values() if t.provenance.get("gives") and t.kind == "draw" and net.enabled(m, t)]
+    assert found == ["give:me:Outburst:cascade:Bolt"]  # neither a land, nor a card that costs as much, nor itself
+    assert not any(net.enabled(m, t) for t in net.transitions.values() if t.kind == "pass")
+    m = net.settle(net.fire(m, found[0]))
+    m = net.settle(net.fire(m, "cast:me:Bolt@given"))
+    assert m["lifeGained:me"] == 3 and m["gy:me:Bolt"] == 1 and m["storm:me"] == 2
+    assert not m.get("given:me") and not m.get("exile:me")
+    assert any(net.enabled(m, t) for t in net.transitions.values() if t.kind == "pass")
+
+
+def test_a_card_hidden_under_a_land_is_cast_once_the_damage_is_dealt() -> None:
+    knoll = _card(
+        "Knoll", "Land", "",
+        {"kind": "triggeredAbility", "source": SELF, "event": {"kind": "enterBattlefield", "object": SELF}, "effects": [
+            {"kind": "lookAtTopCards", "bind": "seen", "count": _n(4), "zone": _zone("library")},
+            {"kind": "chooseCards", "id": "hidden", "count": _n(1), "player": ME, "from": {"kind": "boundObjects", "binding": "seen"}},
+            {"kind": "moveCards", "linkToSource": True, "cards": {"kind": "decisionResult", "decisionId": "hidden"},
+             "to": {"kind": "exile", "player": ME, "faceDown": True}},
+            {"kind": "moveCards", "cards": {"kind": "setDifference", "left": {"kind": "boundObjects", "binding": "seen"},
+                                            "right": {"kind": "decisionResult", "decisionId": "hidden"}},
+             "to": {"kind": "library", "position": "bottom", "player": ME}}]},
+        {"kind": "activatedAbility", "source": SELF, "costs": [TAP], "effects": [{"kind": "conditional", "condition": {
+            "kind": "compare", "operator": ">=", "right": _n(7), "left": {
+                "kind": "countEventsThisTurn", "event": "damageDealt", "measure": "amount", "where": None,
+                "player": {"kind": "opponentsOf", "player": ME}}}, "then": [{**FREE, "cards": HELD}], "else": []}]})
+    ox = _plain("Ox", "Creature — Ox")
+    net = build_petri_net([knoll] * 4 + [BOLT] * 8 + [ox] * 8, [ox] * 20)
+    m = net.settle(net.fire(_me_first(net, hand__me=1, hand__me__Knoll=1, landDrops__me=1, lib__me=9, lib__me__Bolt=9), "play:me:Knoll"))
+    m = net.settle(net.fire(m, "dig:me:Knoll:0:0:Bolt"))
+    assert m["held:me:Knoll:me:Bolt"] == 1 and m["exile:me"] == 1 and not m.get("hand:me")
+    asleep = net.settle(net.fire(m, "act:me:Knoll:1"))
+    assert asleep["held:me:Knoll:me:Bolt"] == 1 and not asleep.get("given:me")
+    awake = net.settle(net.fire({**m, "damaged:opponent": 7.0}, "act:me:Knoll:1"))
+    assert awake["given:me:Bolt"] == 1 and net.enabled(awake, net.transitions["cast:me:Bolt@given"])
+    hit = next(t for t in net.transitions.values() if t.kind == "hit" and t.side == "me" and t.card == "Ox")
+    assert any(p == "damaged:opponent" for p, _ in hit.outputs)
+
+
+def test_a_copy_of_the_card_a_permanent_holds_is_cast_each_time() -> None:
+    scepter = _card(
+        "Scepter", "Artifact", "{2}",
+        {"kind": "triggeredAbility", "source": SELF, "event": {"kind": "enterBattlefield", "object": SELF}, "effects": [
+            {"kind": "optionalEffects", "player": ME, "effects": [
+                {"kind": "chooseCards", "id": "imprinted", "count": _n(1), "player": ME, "from": {
+                    "kind": "cards", "zone": _zone("hand"), "where": {"kind": "cardTypeContains", "value": "Instant"}}},
+                {"kind": "moveCards", "linkToSource": True, "cards": {"kind": "decisionResult", "decisionId": "imprinted"},
+                 "to": {"kind": "exile", "player": ME}}]}]},
+        {"kind": "activatedAbility", "source": SELF, "costs": [TAP], "effects": [{"kind": "optionalAction", "player": ME, "action": {
+            "kind": "createCardCopy", "bind": "copy", "card": {"kind": "cardExiledWithSource", "link": "pair"}},
+            "onPerformed": [{**FREE, "cards": {"kind": "boundObjects", "binding": "copy"}}, {"kind": "ceaseToExist"}]}]})
+    net = build_petri_net([scepter] * 4 + [BOLT] * 16, [BOLT] * 20)
+    m = _me_first(net, bf__me__Scepter=1, artifacts__me=1, perms__me=1, exile__me=1, held__me__Scepter__me__Bolt=1)
+    m = net.settle(net.fire(m, "act:me:Scepter:1"))
+    m = net.settle(net.fire(m, "cast:me:Bolt@copied"))
+    assert m["lifeGained:me"] == 3 and m["storm:me"] == 1
+    assert m["held:me:Scepter:me:Bolt"] == 1 and m["exile:me"] == 1 and not m.get("gy:me")

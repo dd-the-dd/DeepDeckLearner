@@ -30,6 +30,7 @@ from .petri_ir import (
     _effect_paths,
     _exiles_itself,
     _found_by,
+    _gives,
     _graveyard_keyword,
     _is_type,
     _keywords,
@@ -434,7 +435,7 @@ class EffectsBuilder(StaticsBuilder):
         copied_keywords = 0 <= index < len(own_rules) and isinstance(own_rules[index], Mapping) and \
             _copied_keywords(own_rules[index]) is not None
         own_rule = own_rules[index] if 0 <= index < len(own_rules) and isinstance(own_rules[index], Mapping) else {}
-        amassed, earth, dig = _amassed(own_rule), _earthbent(own_rule), _dig(own_rule)
+        amassed, earth, dig, give = _amassed(own_rule), _earthbent(own_rule), _dig(own_rule), _gives(own_rule)
         for edge in gated_edges():
             kind = edge["type"]
             q = edge.get("quantity")
@@ -445,6 +446,8 @@ class EffectsBuilder(StaticsBuilder):
                 continue  # amass: one request (`amasses`)
             if dig is not None and id(done) in dig.nodes:
                 continue  # looked at, taken, the rest put away: one request (`dig_requests`)
+            if give is not None and id(done) in give.nodes:
+                continue  # a card given to cast for free: one request (`given_casts`)
             if edge.get("flip") and name in self.backs[side]:
                 continue  # its other face enters (`_other_face`)
             if earth is not None and _bends_earth(done):
@@ -854,6 +857,12 @@ class EffectsBuilder(StaticsBuilder):
                         (self.net.place(f"earthSize:{side}", "rule", side), self.quantity(earth, side))]
         if dig is not None:
             outputs += self._dig_asked(dig, side, name, index)
+        if give is not None:
+            path = next(at for at, node in _effect_paths(own_rules, "rules") if id(node) == give.cast)
+            gate = self._branch_taken(ability_card, path, side)
+            request = self.net.place(f"giveReq:{side}:{name}:{index}", "rule", side)
+            self.gives[request] = (side, name, give)
+            outputs.append((request, const(1) if gate is None else Least(const(1), gate)))
         if self.searches_matter and index < len(own_rules) and isinstance(own_rules[index], Mapping):
             outputs += [(self.net.place(f"searched:{q}", "counter", q, conserved=False), const(1))
                         for q in _searches(own_rules[index], side, other_side)]

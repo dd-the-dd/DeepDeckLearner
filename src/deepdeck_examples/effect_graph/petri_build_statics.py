@@ -223,7 +223,7 @@ def _hand_at_most(condition: Any) -> float | None:
     return _number(right.get("value"))
 
 
-COUNTED = frozenset({"integer", "countDistinctCardTypes", "countCards", "countPermanents", "countEventsThisTurn", "spellsCastThisTurn", "devotion", "boundValue",
+COUNTED = frozenset({"integer", "sumPowers", "countDistinctCardTypes", "countCards", "countPermanents", "countEventsThisTurn", "spellsCastThisTurn", "devotion", "boundValue",
                      "countOpponentCounters", "countPlayerCounters", "add", "subtract", "multiply"})
 """The quantities a condition may compare: what the net counts, and numbers."""
 

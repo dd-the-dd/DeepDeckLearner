@@ -25,6 +25,7 @@ from .petri_ir import (
     RETURNED_AS,
     X_DECISION,
     Dig,
+    Give,
     _counters_abilities,
     _event_cost,
     _is_type,
@@ -470,6 +471,10 @@ class BuilderCore:
         self.each_destroys: dict[str, tuple[tuple[str, ...], Any, str | None]] = {}
         self.ready_etb: dict[str, list[Any]] = defaultdict(list)
         """The enter triggers of a card that fire only when it enters untapped (`own_entries`)."""
+        self.given_waits: list[Guard] = []
+        """What must be empty before anyone does anything else: the cards given to cast (`given_first`)."""
+        self.gives: dict[str, tuple[str, str, Give]] = {}
+        """The requests of the cards given to cast for free (`giveReq:side:card:...`): whose, the source, which (`given_casts`)."""
         self.nth_draws: dict[str, tuple[str, int]] = {}
         """Triggers on a player's Nth card drawn in a turn: their place, (whose draws, N) (`draw_signals`)."""
         self.cast_origins: dict[str, tuple[bool, str]] = {}
@@ -771,6 +776,11 @@ class BuilderCore:
                 zone = (objects.get("zone") or quantity.get("zone") or {}).get("kind") \
                     if isinstance(objects.get("zone") or quantity.get("zone"), Mapping) else None
                 where = objects.get("where") or quantity.get("where")
+                if kind == "countPermanents" and "'powerOf'" in repr(where):
+                    # "a creature with power 7 or more": the kinds that have it as printed
+                    counted = self.permanent_terms(self._player_side(quantity.get("player"), side), where) or \
+                        [(1.0, self.net.place(f"none:{side}", "rule", side, conserved=False), False)]
+                    return Lin(0.0, tuple(counted), floor=0.0)
                 if kind == "countPermanents" or zone == "battlefield":
                     attached = self._attached_count(where)
                     if attached is not None:
@@ -812,6 +822,18 @@ class BuilderCore:
                     else None
                 if q is not None:
                     return Lin(0.0, ((1.0, f"lifeLost:{q}", False), (-1.0, f"lostAtTurn:{q}", False)), floor=0.0)
+            if kind == "countEventsThisTurn" and quantity.get("event") == "damageDealt" and quantity.get("measure") == "amount" \
+                    and not quantity.get("where") and (quantity.get("player") or {}).get("kind") in {"controllerOf", "opponentsOf"}:
+                # the damage dealt to a player this turn (`damage_dealt`), which is not all the life they lost
+                q = self._player_side(quantity["player"], side)
+                return tokens(self.net.place(f"damaged:{q}", "counter", q, conserved=False))
+            if kind == "sumPowers" and (quantity.get("where") or CREATURES) == CREATURES:
+                # the total power of a side's creatures: each kind's, by how many are in play, and their +1/+1 counters
+                q = self._player_side(quantity.get("player"), side)
+                terms = [(float(info["power"]), place, False) for (s, name), info in sorted(self.net.kinds.items())
+                         if s == q and info["power"] for place in in_play_places(self.net, q, name)]
+                terms += [(1.0, place, False) for place in sorted(self.net.places) if place.startswith(f"ctr:{q}:")]
+                return Lin(0.0, tuple(terms), floor=0.0)
             if kind == "countEventsThisTurn" and quantity.get("event") == "permanentLeftBattlefield" and \
                     (quantity.get("where") or CREATURES) == CREATURES:
                 # the permanents, or the creatures, that left under a player's control this turn (`left_this_turn`)

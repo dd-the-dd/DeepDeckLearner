@@ -172,6 +172,11 @@ def marking_from_decision(net: PetriNet, decision: Mapping[str, Any], *,
     if "exiledThisTurn" in net.places:
         marking["exiledThisTurn"] = float(sum(e.get("kind") == "cardEnteredExile" for e in turn_events))
     for side in net.players:
+        if f"damaged:{side}" in net.places:
+            whose = str(sides.get(side, {}).get("id"))
+            if any(e.get("kind") == "damageDealt" and str(e.get("playerId")) == whose for e in turn_events):
+                # the events do not say how much: the life lost this turn, most of it from damage
+                marking[f"damaged:{side}"] = float(lost_this_turn.get(whose) or 0)
         if f"drawnThisTurn:{side}" in net.places:
             marking[f"drawnThisTurn:{side}"] = float(sum(
                 _number((e.get("detail") or {}).get("count", 1)) for e in turn_events

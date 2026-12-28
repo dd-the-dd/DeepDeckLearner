@@ -185,6 +185,7 @@ class NetBuilder(LinesBuilder):
                 if _is_type(definition, "Land"):
                     self.basic_mana(side, name, definition, rules)
         self.casts()
+        self.given_casts()
         self.entry_discards()
         self.animated_variants()
         self.installed_triggers()
@@ -263,6 +264,8 @@ class NetBuilder(LinesBuilder):
         self.put_back_requests()
         self.look_requests()
         self.dig_requests()
+        self.given_first()
+        self.damage_dealt()
         self.own_entries()
         self.owed_picks_first()
         self.player_protection()

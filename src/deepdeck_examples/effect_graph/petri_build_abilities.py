@@ -1411,6 +1411,17 @@ class AbilitiesBuilder(CastsBuilder):
                 transfers=list(t.transfers), provenance={**t.provenance, "turnsOver": after}))
         return out
 
+    def damage_dealt(self) -> None:
+        """The damage dealt to a player this turn (`damaged:side`), for the abilities that ask how much: from every combat
+        hit, and from every spell or ability that deals damage and makes that player lose life no other way."""
+        counted = [q for q in self.net.players if f"damaged:{q}" in self.net.places]
+        for t in self.net.transitions.values() if counted else ():
+            definition = self.definitions.get(str(t.side), {}).get(str(t.card)) or {}
+            told = {str(e.get("kind")) for e in _walk_effects(definition.get("rules") or [])}
+            if t.kind in {"hit", "strike"} or t.kind != "pass" and "dealDamage" in told and "loseLife" not in told:
+                t.outputs += [(f"damaged:{q}", w) for q in counted for p, w in list(t.outputs)
+                              if p == f"lifeLost:{q}" and (q != t.side or t.kind in {"hit", "strike"})]
+
     def _none_left(self, side: str, name: str) -> list[Guard]:
         """No copy of the permanent is on the battlefield."""
         if (side, name) in self.net.kinds:
@@ -1422,7 +1433,7 @@ class AbilitiesBuilder(CastsBuilder):
         draws: one token per copy of the listening card on the battlefield. Every draw move gets
         it, whichever pass made it (an unseen card, a known top card), and once. Run last."""
         for t in self.net.transitions.values():
-            if t.kind != "draw" or t.side not in self.net.players or t.provenance.get("digs"):
+            if t.kind != "draw" or t.side not in self.net.players or {"digs", "gives"} & set(t.provenance):
                 continue
             fed = [(place, Least(weight, self._nth_draw(place)) if place in self.nth_draws else weight)
                    for place, weight in self.signal(f"cardDrawn:{t.side}")]

@@ -18,6 +18,7 @@ from .petri_ir import (
     GRAVEYARD_CASTS,
     WAS_CAST,
     X_DECISION,
+    _cascade,
     _controller_of_self,
     _event_cost,
     _exiles_itself,
@@ -26,6 +27,7 @@ from .petri_ir import (
     _keyword_abilities,
     _keywords,
     _kicker,
+    _mana_value,
     _mentions_x,
     _modal_effects,
     _number,
@@ -39,9 +41,9 @@ from .petri_ir import (
     _x_in_costs,
 )
 from .petri_kinds import UNKNOWN_KINDS, _present
-from .petri_net import Expr, Guard, Lin, Transition, _bind_arcs, _bind_expr, const, tokens
+from .petri_net import ORDER, Expr, Guard, Lin, Transition, _bind_arcs, _bind_expr, const, tokens
 from .petri_turn import life_payable
-from .petri_zones import IDLE_ZONES, instant_window, sorcery_window
+from .petri_zones import IDLE_ZONES, PRIORITY_MOVES, instant_window, sorcery_window
 
 EXILING = "~exiling:"
 RETURNING = "~returning:"
@@ -277,6 +279,80 @@ class CastsBuilder(AttachmentsBuilder):
                 whose = source if owner == side else f"{source} ({owner})"
                 out[whose] = (f"@free:{whose}", [(when, const(1)), (f"bf:{owner}:{source}", const(1))], [], "{0}")
         return list(out.values())
+
+    def given_casts(self) -> None:
+        """The cards an effect gives to cast without paying ("cascade", "you may play the exiled card", a copy of an
+        imprinted card): `giveReq:` asks for one. Which card it is comes from the exile it is held in, or from chance
+        (the first card of the library the filter accepts, one at random of the graveyard), as a draw does. The card
+        waits (`given:side:card`, `copied:` for a copy) until it is cast or left, before anyone does anything else."""
+        waits: list[str] = []
+        for side in self.net.players:
+            for zone, after in sorted({("copied", "nowhere") if g.copy else ("given" if g.after == "graveyard" else "givenAway", g.after)
+                                       for q, _, g in self.gives.values() if q == side}):
+                self.net.place(f"{zone}:{side}", "rule", side)
+                waits.append(f"{zone}:{side}")
+                names = {c for request, (q, _, _) in self.gives.items() if q == side for c in self._given_by(request)}
+                for card in sorted(names):
+                    self.net.place(f"{zone}:{side}:{card}", "rule", side)
+                    self.cast(side, card, self.definitions[side][card], f"@{zone}", [],
+                              [] if zone == "copied" else [(f"exile:{side}", const(1))], "{0}", zone=zone, after=after)
+        for request, (side, name, give) in sorted(self.gives.items()):
+            waits.append(request)
+            zone = "copied" if give.copy else "given" if give.after == "graveyard" else "givenAway"
+            prov = {"card": name, "gives": request, "rest": give.rest, "source": give.source}
+            wait = [Guard(f"{zone}:{side}", "<=", const(0), ORDER)]
+            origins = []
+            for card in self._given_by(request):
+                out: list[tuple[str, Expr]] = [(f"{zone}:{side}", const(1)), (f"{zone}:{side}:{card}", const(1))]
+                origin = {"held": f"held:{side}:{name}:{side}:{card}", "until": f"lib:{side}:{card}",
+                          "random": f"gy:{side}:{card}"}[give.source]
+                if give.source != "held" and origin not in self.net.places:
+                    continue
+                origins.append(self.net.place(origin, "rule", side))
+                if give.source == "held":
+                    self.net.add(Transition(
+                        f"give:{request[8:]}:{card}", "clear", side, name, f"{name} gives {card} to cast", urgent=True,
+                        inputs=[(request, const(1)), *([] if give.copy else [(origin, const(1))])],
+                        reads=[(origin, const(1))] if give.copy else [], outputs=out, guards=list(wait), provenance={**prov, "given": card}))
+                    continue
+                whole = f"{origin.split(':', 1)[0]}:{side}"
+                self.net.add(Transition(
+                    f"give:{request[8:]}:{card}", "draw", side, card, f"{name} finds {card}",
+                    inputs=[(request, const(1)), (whole, const(1)), (origin, const(1))], guards=list(wait),
+                    outputs=[(f"exile:{side}", const(1)), *([(f"libOut:{side}", const(1))] if give.source == "until" else []), *out],
+                    provenance={**prov, "given": card}))
+            self.net.add(Transition(
+                f"give:{request[8:]}:none", "clear", side, name, f"{name} finds no card", urgent=True, inputs=[(request, tokens(request))],
+                guards=[Guard(request, ">=", const(1)), *(Guard(p, "<=", const(0)) for p in origins)], provenance=dict(prov)))
+        for place in [p for p in self.net.places if p.startswith(("given:", "givenAway:", "copied:")) and p.count(":") >= 2]:
+            zone, side, card = place.split(":", 2)
+            kept = zone != "copied" and {g.declined for q, _, g in self.gives.values() if q == side and not g.copy} == {"hand"}
+            self.net.add(Transition(
+                f"leave:{place}", "trigger", side, card, f"{card} is not cast",
+                inputs=[(place, const(1)), (f"{zone}:{side}", const(1)), *([(f"exile:{side}", const(1))] if kept else [])],
+                outputs=[(f"hand:{side}", const(1)), (f"hand:{side}:{card}", const(1))] if kept else [],
+                provenance={"card": card, "declined": True}))
+        self.given_waits = [Guard(p, "<=", const(0), ORDER) for p in waits]
+
+    def _given_by(self, request: str) -> list[str]:
+        """The cards a request may give: those its filter accepts, or those its source may hold (an imprint names them)."""
+        side, name, give = self.gives[request]
+        mark = f"held:{side}:{name}:{side}:"
+        imprinted = {p[len(mark):] for p in self.net.places if p.startswith(mark)} if give.copy else set()
+        return [c for c in self._givable(side, give.where) if not imprinted or c in imprinted]
+
+    def _givable(self, side: str, where: Any) -> list[str]:
+        """The cards of a side that may be given to cast: a nonland card without {X} (it would be 0), that a filter accepts."""
+        return [c for c, d in sorted(self.definitions[side].items())
+                if c not in self.pieces[side] and c not in self.faces[side] and c not in self.borrowed[side] and not _split_faces(d)
+                and not _is_type(d, "Land") and "{X}" not in str(d.get("manaCost") or "") and (not where or self._matches(d, where))]
+
+    def given_first(self) -> None:
+        """Nobody does anything else while a card given to cast waits for its answer. Run once every move is built."""
+        for t in self.net.transitions.values() if self.given_waits else ():
+            if t.kind == "pass" or t.kind in PRIORITY_MOVES and t.side is not None and \
+                    not any(p.split(":", 1)[0] in {"given", "givenAway", "copied"} for p, _ in t.inputs):
+                t.guards.extend(self.given_waits)
 
     def recast_casts(self) -> None:
         """A card exiled so that its owner may cast it from there for a given cost ("its owner may
@@ -544,12 +620,18 @@ class CastsBuilder(AttachmentsBuilder):
                 picks += more
         elif after == "exile":
             t.outputs.append((f"exile:{side}", const(1)))
+        elif after == "nowhere":
+            pass  # a copy of a card: it ceases to exist
         elif after == "adventure":
             t.outputs += [(f"exile:{side}", const(1)), (f"adventure:{side}:{card or name}", const(1)),
                           (f"adventure:{side}", const(1))]
         else:
             t.outputs += [(f"gy:{side}:{card or name}", const(1)), (f"gy:{side}", const(1))]
         t.outputs += self.cast_signal(side, definition)
+        for _ in range(sum(a.get("kind") == "cascade" for a in _keyword_abilities(definition))):
+            request = self.net.place(f"giveReq:{side}:{name}:cascade", "rule", side)
+            self.gives[request] = (side, name, _cascade(_mana_value(definition)))
+            t.outputs.append((request, const(1)))
         sacrificed = _sacrificed_creature(definition)
         spell_rules = [r for r in rules if r.get("kind") == "spellAbility"]
         aims = _must_target(spell_rules) if not permanent and self._only_mode is None else set()

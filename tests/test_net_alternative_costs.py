@@ -193,3 +193,22 @@ def test_the_tree_names_the_cards_a_mill_turns_over() -> None:
     after = tree.pioche(net.settle(net.fire(root, "cast:me:Mill")), order)
     assert (after["lib:me"], after["lib:me:Moth"], after["lib:me:Bog"], after["gy:me:Bog"]) == (4, 1, 3, 1)
     assert after["new:me:Moth"] == 1 and order["me"] == ["Bog", "Moth", "Bog", "Bog"]
+
+
+def test_the_tree_cascades_into_the_first_card_of_its_order() -> None:
+    you = {"kind": "controllerOf", "object": {"kind": "self"}}
+    burst = {"name": "Burst", "typeLine": "Instant", "manaCost": "{3}", "rules": [
+        {"kind": "keywordAbility", "source": {"kind": "self"}, "ability": {"kind": "cascade"}}]}
+    heal = {"name": "Heal", "typeLine": "Instant", "manaCost": "{W}", "rules": [
+        {"kind": "spellAbility", "source": {"kind": "self"}, "effects": [
+            {"kind": "gainLife", "amount": {"kind": "integer", "value": 4}, "player": you}]}]}
+    net = build_petri_net([burst] * 4 + [heal] * 4 + [BOG] * 10, [BEAR] * 10 + [BOG] * 10)
+    share = WinShare(AndOrSearch(net, "me"), Potential(net, DeckLines(())))
+    tree = TurnTree(share, Counter(), [burst, heal, BOG], [BEAR, BOG])
+    root = {**initial_marking(net, active="me", step="main1", life=20), "hand:me": 1.0, "hand:me:Burst": 1.0, "mana:me": 3.0,
+            "lib:me": 5.0, "lib:me:Heal": 1.0, "lib:me:Burst": 1.0, "lib:me:Bog": 3.0}
+    tree.root, tree.base = root, tree.anonymes(root)
+    order = {"me": ["Bog", "Burst", "Heal", "Bog", "Bog"], "opponent": []}
+    after = tree.pioche(net.settle(net.fire(root, "cast:me:Burst")), order)
+    assert (after["lifeGained:me"], after["gy:me:Heal"], after["lib:me"]) == (4, 1, 4)  # found, cast, and it resolved
+    assert order["me"] == ["Bog", "Bog", "Bog", "Burst"]  # what it passed over is on the bottom

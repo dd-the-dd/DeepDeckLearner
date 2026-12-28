@@ -154,7 +154,7 @@ def _step_pass(net: PetriNet, player: str, step: str, nxt_player: str, nxt_step:
         t.resets += [f"attacked:{q}" for q in players]  # "this turn" counts start again
         t.resets += [f"leftThisTurn:{q}" for q in players]
         t.resets += [f"creaturesDied:{q}" for q in players]
-        t.resets += [p for p in ("exiledThisTurn", *(f"{count}:{q}" for count in ("creaturesLeft", "drawnThisTurn") for q in players)) if p in net.places]
+        t.resets += [p for p in ("exiledThisTurn", *(f"{count}:{q}" for count in ("creaturesLeft", "drawnThisTurn", "damaged") for q in players)) if p in net.places]
         for q in players:
             if f"gainedAtTurn:{q}" in net.places:
                 # the life gained so far, as `lostAtTurn` for the life lost
