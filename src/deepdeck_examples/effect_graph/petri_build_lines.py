@@ -58,23 +58,33 @@ class LinesBuilder(FlagsBuilder):
         """Mana is lost as each step ends (CR 500.4), unless a permanent says it is not (Omnath, Locus of
         Mana; Upwelling): the passes then take the mana no `keep:side:symbol` holds, instead of all of it."""
         for q in self.net.players:
-            if not any(p.startswith(f"keep:{q}:") for p in self.net.places):
+            if not any(p.startswith((f"keep:{q}:", f"retained:{q}:")) for p in self.net.places):
                 continue
             pool = f"mana:{q}"
             colors = [f"{pool}:{c}" for c in COLORS]
 
-            def lost(symbol: str, amount: Expr, q: str = q) -> Expr:
-                keep = f"keep:{q}:{symbol}"
+            def lost(symbol: str, amount: Expr, last: bool, q: str = q) -> Expr:
+                keep, retained = f"keep:{q}:{symbol}", f"retained:{q}:{symbol}"
+                if not last and retained in self.net.places and isinstance(amount, Lin):
+                    amount = Lin(amount.const, (*amount.terms, (-1.0, retained, False)), floor=0.0)
                 return Unless(keep, amount) if keep in self.net.places else amount
 
             for t in self.net.transitions.values():
                 if t.kind != "pass" or pool not in t.resets:
                     continue
                 t.resets = [p for p in t.resets if p != pool and p not in colors]
+                last = any(p.startswith("phase:") and p.endswith(":untap") for p, _ in t.outputs)  # the turn ends
                 # what has no colour first: it is read from the whole pool
-                t.inputs.append((pool, lost("C", Lin(0.0, ((1.0, pool, False), *((-1.0, p, False) for p in colors))))))
+                t.inputs.append((pool, lost("C", Lin(0.0, ((1.0, pool, False), *((-1.0, p, False) for p in colors))), last)))
                 for color, place in zip(COLORS, colors, strict=True):
-                    t.inputs += [(place, lost(color, tokens(place))), (pool, lost(color, tokens(place)))]
+                    t.inputs += [(place, lost(color, tokens(place), last)), (pool, lost(color, tokens(place), last))]
+                    retained = f"retained:{q}:{color}"
+                    if retained in self.net.places:
+                        # kept until end of turn: what was spent of it is no longer there to keep
+                        if last:
+                            t.resets.append(retained)
+                        else:
+                            t.inputs.append((retained, Lin(0.0, ((1.0, retained, False), (-1.0, place, False)), floor=0.0)))
 
     def land_names(self) -> None:
         """How many lands with different names a player controls, kept as lands come and go."""

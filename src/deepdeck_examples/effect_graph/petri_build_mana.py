@@ -6,11 +6,12 @@ costs, mana abilities, and the lands an effect untaps.
 
 from __future__ import annotations
 
+import json
 import re
 from collections import Counter, defaultdict
 from collections.abc import Iterable, Mapping
 from dataclasses import replace
-from itertools import combinations_with_replacement
+from itertools import combinations_with_replacement, product
 from typing import Any
 
 from .graph import other
@@ -26,7 +27,7 @@ from .petri_ir import (
     _own_counter,
 )
 from .petri_kinds import UNKNOWN_KINDS, counted_kind
-from .petri_net import ORDER, Expr, Guard, Lin, Transition, const
+from .petri_net import ORDER, Expr, Guard, Least, Lin, Transition, const, tokens
 from .petri_turn import life_payable
 from .petri_zones import COLORS, IDLE_ZONES, SACRIFICE_ZONES, phase_place
 
@@ -71,6 +72,35 @@ def _counts_colors_spent(definition: Mapping[str, Any]) -> bool:
                for r in definition.get("rules") or [] if isinstance(r, Mapping))
 
 
+def _net_cost(mana_cost: Any) -> dict[str, Any]:
+    """A mana cost as the net pays it: {C} is one colourless mana and nothing else (CR 107.4c), a hybrid symbol its
+    first colour and a Phyrexian one its colour (the other ways to pay them: `symbol_ways`)."""
+    from .cast_profile import parse_cost
+
+    cost = parse_cost(mana_cost)
+    pips, generic = dict(cost["pips"]), int(cost["generic"])
+    for symbol in re.findall(r"\{([^}]+)\}", str(mana_cost or "")):
+        if symbol == "C":
+            pips["C"] = pips.get("C", 0) + 1
+            generic -= 1
+        elif symbol.endswith("/P") and symbol[0] in COLORS:
+            pips[symbol[0]] = pips.get(symbol[0], 0) + 1
+    return {"generic": generic, "pips": pips, "total": generic + sum(pips.values())}
+
+
+def _symbol_choices(mana_cost: Any) -> list[tuple[str, list[str]]]:
+    """Each symbol of a cost with several ways to pay it: (the colour `_net_cost` pays it with, the other ways: a
+    colour, "2" generic, or "life")."""
+    out = []
+    for symbol in re.findall(r"\{([^}]+)\}", str(mana_cost or "")):
+        parts = symbol.split("/")
+        if len(parts) < 2 or parts[0] not in COLORS:
+            continue
+        others = ["life" if p == "P" else p for p in parts[1:] if p in COLORS or p in {"P", "2"}]
+        out.append((parts[0], others))
+    return out
+
+
 OUT_OF_PLAY = frozenset({"hand", "gy", "lib", "libSeen", "exile", "known", "discarded"})
 """Places of a card that is not on the battlefield."""
 
@@ -86,9 +116,7 @@ class ManaBuilder(EffectsBuilder):
         for it (`cvk:side:C`), the generic part less the ones tapped for {1} (`cvk:side`). The
         cast spends them all (`convoke_resets`): a creature tapped for more than the cost needs
         pays nothing."""
-        from .cast_profile import parse_cost
-
-        cost = parse_cost(mana_cost)
+        cost = _net_cost(mana_cost)
         reducers = tuple(reducers)
         if convoke:
             arcs: list[tuple[str, Expr]] = []
@@ -118,9 +146,7 @@ class ManaBuilder(EffectsBuilder):
         symbols, each creature it taps paying one), and the follower would ask it for a cast
         with more creatures than the plan's mana leaves to pay. `order` guards: the relaxation,
         where credits only grow, ignores them."""
-        from .cast_profile import parse_cost
-
-        cost = parse_cost(mana_cost)
+        cost = _net_cost(mana_cost)
         guards = [Guard(f"cvk:{side}", "<=", Lin(float(cost["generic"]), tuple(reducers), floor=0.0), ORDER)]
         guards += [Guard(f"cvk:{side}:{c}", "<=", const(float(cost["pips"].get(c, 0))), ORDER) for c in "WUBRG"]
         return guards
@@ -566,6 +592,138 @@ class ManaBuilder(EffectsBuilder):
                     provenance={"card": name, "ability": index, "path": f"rules[{index}].effects",
                                 "color": choice}))
         return place
+
+    def _choice_symbols(self, t: Transition) -> list[tuple[str, list[str]]]:
+        """The symbols of the cost `t` pays that may be paid several ways: its card's own cost for a cast by its
+        printed cost, the mana costs of its ability for an activation."""
+        definition = self.definitions.get(str(t.side), {}).get(str(t.card)) or {}
+        if t.kind == "cast" and t.provenance.get("path") == "manaCost" and not any(
+                mark in t.id for mark in ("@alt", "@flashback", "@escape", "@free")):
+            return _symbol_choices(str(definition.get("manaCost") or "").split("//")[0])
+        rules = definition.get("rules") or []
+        index = t.provenance.get("ability")
+        if t.kind != "activate" or not isinstance(index, int) or not 0 <= index < len(rules):
+            return []
+        return [s for cost in rules[index].get("costs") or [] if isinstance(cost, Mapping) and
+                cost.get("kind") == "payMana" for s in _symbol_choices(cost.get("manaCost"))]
+
+    def symbol_ways(self) -> None:
+        """A hybrid symbol is paid with either of its colours (CR 107.4e), a Phyrexian one with its colour or 2 life
+        (CR 107.4f): one variant per way to pay the symbols of a cost, beside the move that pays each with its first
+        colour."""
+        for t in list(self.net.transitions.values()):
+            symbols = self._choice_symbols(t) if t.side is not None else []
+            if not symbols:
+                continue
+            seen = {tuple(sorted(first for first, _ in symbols))}
+            for way in product(*([first, *others] for first, others in symbols)):
+                if tuple(sorted(way)) in seen:
+                    continue
+                seen.add(tuple(sorted(way)))
+                pool, ok = f"mana:{t.side}", True
+                less: Counter[str] = Counter()
+                more: Counter[str] = Counter()
+                for (first, _), paid in zip(symbols, way, strict=True):
+                    if paid == first:
+                        continue
+                    less[f"{pool}:{first}"] += 1
+                    if paid == "2":
+                        more["generic"] += 2
+                        less[pool] += 1
+                    elif paid == "life":
+                        more["life"] += 2
+                        less[pool] += 1
+                    else:
+                        more[f"{pool}:{paid}"] += 1
+                inputs = []
+                for place, weight in t.inputs:
+                    n = weight.constant()
+                    if n is not None and less[place]:
+                        gone = min(less[place], n)
+                        less[place] -= int(gone)
+                        weight = const(n - gone)
+                    if weight.constant() != 0:
+                        inputs.append((place, weight))
+                ok = not any(less.values())
+                if not ok:
+                    continue  # the cost was changed (a free cast): nothing to choose
+                inputs += [(place, const(n)) for place, n in more.items() if place not in {"life", "generic"}]
+                generic = t.generic
+                if more["generic"]:
+                    base = generic[1] if generic is not None else const(0)
+                    if not isinstance(base, Lin):
+                        continue
+                    generic = (str(t.side), Lin(base.const + more["generic"], base.terms, base.floor))
+                guards, outputs = list(t.guards), list(t.outputs)
+                if more["life"]:
+                    outputs.append((f"lifeLost:{t.side}", const(more["life"])))
+                    guards += life_payable(str(t.side), [const(more["life"])])
+                name = "+".join(sorted(way))
+                self.net.add(replace(
+                    t, id=f"{t.id}@pay:{name}", label=f"{t.label} (paid {name})", inputs=inputs, generic=generic,
+                    guards=guards, outputs=outputs, reads=list(t.reads), resets=list(t.resets),
+                    transfers=list(t.transfers), provenance={**t.provenance, "pays": name}))
+
+    def _mana_rule(self, t: Transition, key: str) -> list[Mapping[str, Any]]:
+        """The `spendRestriction`s with `key` of the mana `t` adds, read in its rule."""
+        from .cast_profile import _walk
+
+        rules = (self.definitions.get(str(t.side), {}).get(str(t.card)) or {}).get("rules") or []
+        index = t.provenance.get("ability")
+        if not isinstance(index, int) or not 0 <= index < len(rules):
+            return []
+        return [r for n in _walk(rules[index]) if n.get("kind") == "addMana" and
+                isinstance(r := n.get("spendRestriction"), Mapping) and r.get(key)]
+
+    def restricted_mana(self) -> None:
+        """Mana some moves only may spend ("spend this mana only to cast a creature spell", CR 106.6): it is in the
+        pool with the rest, and counted apart (`only:side:n`). A move it may pay for spends it first; any other must
+        find its whole cost beside it. It is lost with the pool. And mana kept until end of turn
+        (`retained:side:symbol`, `mana_kept`)."""
+        filters: dict[str, tuple[str, Mapping[str, Any]]] = {}
+        for t in list(self.net.transitions.values()):
+            if t.side is None or t.kind not in {"mana", "trigger", "cast", "activate", "resolve"}:
+                continue
+            pool = f"mana:{t.side}"
+            added = [(p, w) for p, w in t.outputs if p == pool or p.startswith(f"{pool}:")]
+            if not added:
+                continue
+            if self._mana_rule(t, "retainedUntilEndOfTurn"):
+                t.outputs += [(self.net.place(f"retained:{t.side}:{p.rsplit(':', 1)[1]}", "mana", t.side), w)
+                              for p, w in added if p != pool]
+            for restriction in self._mana_rule(t, "kind")[:1]:
+                if restriction.get("kind") not in {"castSpell", "castSpellOrActivateAbility"}:
+                    self.net.unclassified[f"mana:only:{restriction.get('kind')}"] += 1
+                    continue
+                key = json.dumps([t.side, restriction.get("kind"), restriction.get("where")], sort_keys=True)
+                at = next((p for p, (_, r) in filters.items() if json.dumps(
+                    [p.split(":")[1], r.get("kind"), r.get("where")], sort_keys=True) == key), None)
+                if at is None:
+                    at = self.net.place(f"only:{t.side}:{len(filters)}", "mana", t.side)
+                    filters[at] = (t.side, restriction)
+                t.outputs += [(at, w) for p, w in added if p == pool]
+        for at, (side, restriction) in filters.items():
+            pool = f"mana:{side}"
+            for t in self.net.transitions.values():
+                if t.kind == "pass":
+                    t.resets.append(at)
+                    continue
+                paid = [w for p, w in t.inputs if p == pool] + \
+                    ([t.generic[1]] if t.generic is not None and t.generic[0] == side else [])
+                if not paid:
+                    continue
+                if any(not isinstance(w, Lin) for w in paid):
+                    self.net.unclassified["mana:only:cost"] += 1
+                    continue
+                parts = [w for w in paid if isinstance(w, Lin)]
+                total = Lin(sum(w.const for w in parts), tuple(x for w in parts for x in w.terms), floor=0.0)
+                definition = self.definitions.get(side, {}).get(str(t.card))
+                spends = definition is not None and self._matches(definition, restriction.get("where")) and (
+                    t.kind == "cast" or t.kind == "activate" and restriction.get("kind") == "castSpellOrActivateAbility")
+                if spends:
+                    t.inputs.append((at, Least(total, tokens(at))))
+                else:
+                    t.guards.append(Guard(pool, ">=", Lin(total.const, (*total.terms, (1.0, at, False)), floor=0.0)))
 
     def generic_splits(self) -> None:
         """The generic part of a cost may be paid with any mana in the pool (CR 601.2h, 106.4):

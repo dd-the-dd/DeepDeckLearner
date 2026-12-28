@@ -22,7 +22,7 @@ from .win_share import ATTACKS, NO_LANDMARKS, put_off
 
 
 class _Base:
-    def __init__(s,e,compte): s.e=e; s.net=e.net; s.c=compte; s.notes={}; s.coups={}; s.trace=None; s.coince=None; s.dus=[t for t in s.net.transitions.values() if t.kind in('delve','discard') and not t.urgent]; s.tirs=[t for t in s.net.transitions.values() if t.kind=='draw']
+    def __init__(s,e,compte): s.e=e; s.net=e.net; s.c=compte; s.notes={}; s.coups={}; s.trace=None; s.coince=None; s.dus=[t for t in s.net.transitions.values() if t.kind in('delve','discard','putBack') and not t.urgent]; s.tirs=[t for t in s.net.transitions.values() if t.kind=='draw']
     def note(s,root: Any,m: Any,q: str) -> float:
         k=marking_key(m)
         if k not in s.notes: s.notes[k]=s.e.signed(s.racine(root,m),m,"me")
@@ -79,7 +79,7 @@ class _Base:
                     L.append((s.note(s.root,c,q),mv[-1].transition,c))
                 if L: b=max(L,key=lambda x:x[:2]); m=b[2]; fait=True; s.c["capacites"]+=1; break
             if not fait:
-                L=[(s.note(s.root,c,t.side or q0),t.id,c) for q0 in("me",) for t in s.dus if s.net.enabled(m,t) for c in[s.net.settle(s.net.fire(m,t))]] if any(p.startswith(("delveReq","discardReq")) and v>=1 for p,v in m.items()) else []
+                L=[(s.note(s.root,c,t.side or q0),t.id,c) for q0 in("me",) for t in s.dus if s.net.enabled(m,t) for c in[s.net.settle(s.net.fire(m,t))]] if any(p.startswith(("delveReq","discardReq","putBackReq")) and v>=1 for p,v in m.items()) else []
                 if not L: return m
                 m=max(L,key=lambda x:x[:2])[2]
         return m

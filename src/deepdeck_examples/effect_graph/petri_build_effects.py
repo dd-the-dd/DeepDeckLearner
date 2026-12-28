@@ -165,6 +165,70 @@ def _delayed_exile_step(definition: Mapping[str, Any], path: str) -> str | None:
     return None
 
 
+def _delayed_leave(definition: Mapping[str, Any], path: str) -> tuple[str, str] | None:
+    """(the step, "exile" or "sacrifice") at whose beginning the card the `moveCards` at `path` puts onto the
+    battlefield leaves it again, by a delayed trigger the same ability installs (it captures their binding,
+    CR 603.7: "exile it at the beginning of the next end step"); None when it stays."""
+    from .cast_profile import _walk
+
+    moved = _node_at(definition.get("rules"), path)
+    head = re.match(r"rules\[\d+\]", path)
+    if not isinstance(moved, Mapping) or moved.get("kind") != "moveCards" or not moved.get("bind") or not head:
+        return None
+    bind = str(moved["bind"])
+    for node in _walk(_node_at(definition.get("rules"), head.group(0))):
+        if node.get("kind") != "installDelayedStepTrigger" or bind not in (node.get("captureBindings") or []):
+            continue
+        for e in node.get("effects") or []:
+            how = {"exilePermanent": "exile", "sacrificePermanent": "sacrifice"}.get(str(e.get("kind")))
+            if how is not None and (e.get("permanent") or {}).get("binding") == bind:
+                return ENGINE_STEPS.get(str(node.get("step")), str(node.get("step"))), how
+    return None
+
+
+def _in_delayed_leave(definition: Mapping[str, Any], path: str) -> bool:
+    """The effect at `path` is the leaving `_delayed_leave` reads on the move it follows."""
+    node = _node_at(definition.get("rules"), path)
+    bind = (node.get("permanent") or {}).get("binding") if isinstance(node, Mapping) else None
+    head = path.split(".", 1)[0]
+    return bind is not None and any(
+        effect.get("kind") == "moveCards" and effect.get("bind") == bind and _delayed_leave(definition, at) is not None
+        for at, effect in _effect_paths(_node_at(definition.get("rules"), head), head))
+
+
+def _later_step(node: Any) -> tuple[str, bool] | None:
+    """(the step, its controller's only) of a delayed trigger that stands on its own (CR 603.7: "draw a card at the
+    beginning of the next turn's upkeep"): it captures nothing and waits for no turn of its own; None otherwise."""
+    if not isinstance(node, Mapping) or node.get("kind") != "installDelayedStepTrigger" or any(
+            node.get(key) for key in ("captureBindings", "captureReferences", "gameTurnOrdinal", "duringTurn")):
+        return None
+    turn = (node.get("turnOf") or {}).get("kind")
+    if turn not in {None, "controllerOf"}:
+        return None
+    return ENGINE_STEPS.get(str(node.get("step")), str(node.get("step"))), turn is not None
+
+
+def _in_later_trigger(definition: Mapping[str, Any], path: str) -> bool:
+    """The effect at `path` is one of a delayed trigger the net plays at its step (`later_triggers`)."""
+    parts = path.split(".")
+    return len(parts) > 2 and _later_step(_node_at(definition.get("rules"), ".".join(parts[:2]))) is not None
+
+
+def _put_back(quantity: Any) -> float | None:
+    """How many cards of a hand go into the library: a fixed count, as many as the hand holds."""
+    if not isinstance(quantity, Mapping):
+        return None
+    if quantity.get("kind") == "integer":
+        return float(quantity.get("value") or 0)
+    if quantity.get("kind") == "minimum":
+        fixed = [float(o.get("value") or 0) for o in quantity.get("operands") or [] if o.get("kind") == "integer"]
+        rest = [o for o in quantity.get("operands") or [] if o.get("kind") != "integer"]
+        if len(fixed) == 1 and all((o.get("objects") or {}).get("kind") == "cardsInZone" and
+                                   ((o["objects"].get("zone") or {}).get("kind")) == "hand" for o in rest):
+            return fixed[0]
+    return None
+
+
 def _in_delayed_trigger(definition: Mapping[str, Any], path: str) -> bool:
     """The effect at `path` lies inside a delayed trigger an ability installs (CR 603.7)."""
     head = re.match(r"rules\[\d+\](?:\.effects\[\d+\])+", path)
@@ -345,6 +409,9 @@ class EffectsBuilder(StaticsBuilder):
                     continue  # the exiled target's return at that step (`delayed_flickers`)
                 if _in_created_trigger(ability_card, str(edge.get("provenance", {}).get("path", ""))):
                     continue  # done each time the created trigger fires (`installed_triggers`)
+                if _in_later_trigger(ability_card, str(edge.get("provenance", {}).get("path", ""))) or \
+                        _in_delayed_leave(ability_card, str(edge.get("provenance", {}).get("path", ""))):
+                    continue  # done at its step (`later_triggers`, `delayed_exile_moves`)
                 # a delayed trigger's effect ("at the beginning of the next end step, sacrifice
                 # it"): not done as the ability resolves, so the next main phase and combat do not see it
                 self.net.unclassified[f"delayed:{edge.get('effect')}"] += 1
@@ -578,7 +645,8 @@ class EffectsBuilder(StaticsBuilder):
                     continue
                 whole_hand = source == "hand" and target == "graveyard" and (q or {}).get("kind") == "all" and \
                     (".costs[" in at or (_node_at(own_rules, at) or {}).get("kind") == "discardHand")
-                every = whole_hand or source == "graveyard" and target == "exile" and (q or {}).get("kind") == "all"
+                every = whole_hand or (q or {}).get("kind") == "all" and (
+                    source == "graveyard" and target == "exile" or source in {"hand", "graveyard"} and target == "library")
                 # (a whole graveyard exiled: `graveyards_exiled` takes every card of it)
                 amount = self.quantity(q, owner) if q is not None and not every else const(1)
                 if source == "graveyard" and target == "hand" and _returns_itself(own_rules, index):
@@ -615,6 +683,23 @@ class EffectsBuilder(StaticsBuilder):
                 elif source == target == "library":
                     if owner == side:  # a card found and put on top (which one the other player takes is theirs)
                         picks.append((edge, source, target))
+                elif source in {"hand", "graveyard"} and target == "library" and owner == owner_to and \
+                        (q or {}).get("kind") == "all":
+                    # a whole hand or graveyard shuffled into the library: every card, by name
+                    whole = "hand" if source == "hand" else "gy"
+                    outputs.append((f"lib:{owner}", tokens(f"{whole}:{owner}")))
+                    inputs.append((f"{whole}:{owner}", tokens(f"{whole}:{owner}")))
+                    for held in sorted(self.definitions[owner]):
+                        if held not in self.pieces[owner] and held not in self.faces[owner]:
+                            at_name = self.net.place(f"{whole}:{owner}:{held}", "card", owner)
+                            outputs.append((self.net.place(f"lib:{owner}:{held}", "card", owner), tokens(at_name)))
+                            inputs.append((at_name, tokens(at_name)))
+                elif source == "hand" and target == "library" and owner == owner_to and \
+                        (back := _put_back(q)) is not None:
+                    # "put two cards from your hand on top of your library": asked as the effect
+                    # resolves, after its draws, card by card (`put_back_requests`)
+                    where = "bottom" if edge.get("position") == "bottom" else "top"
+                    outputs.append((self.net.place(f"putBackReq:{owner}:{where}", "rule", owner), const(back)))
                 elif source == "graveyard" and target == "library" and owner == owner_to:
                     picks.append((edge, source, target))  # a card of the graveyard put into the library
                 elif source == "hand" and target == "graveyard" and edge.get("keyword") == "cycling":
@@ -671,6 +756,13 @@ class EffectsBuilder(StaticsBuilder):
                         for q in _searches(own_rules[index], side, other_side)]
         outputs += self._proliferate(side, name, index)
         outputs += self._installs(side, name, index)
+        for k, effect in enumerate(own_rules[index].get("effects") or [] if 0 <= index < len(own_rules)
+                                   and isinstance(own_rules[index], Mapping) else []):
+            if (later := _later_step(effect)) is not None:
+                path = f"rules[{index}].effects[{k}]"
+                place = self.net.place(f"later:{side}:{name}:{path}", "rule", side)
+                self.later[place] = (side, name, index, path, *later)
+                outputs.append((place, const(1)))
         outputs += self._team_keywords(side, name, index)
         return inputs, outputs, picks
 

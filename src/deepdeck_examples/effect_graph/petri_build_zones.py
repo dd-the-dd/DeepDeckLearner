@@ -13,11 +13,15 @@ from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import replace
 from typing import Any
 
-from .petri_build_core import _token_extra
+from .petri_build_core import (
+    TARGET_MANA,
+    _token_extra,
+)
 from .petri_build_targets import TargetsBuilder
 from .petri_ir import (
     _is_type,
     _kicker_branch,
+    _mana_value,
     _node_at,
     _number,
     _target_controllers,
@@ -32,6 +36,7 @@ from .petri_net import (
     Least,
     Lin,
     Transition,
+    _bind_arcs,
     const,
     mark_approximate,
     tokens,
@@ -781,6 +786,93 @@ class ZonesBuilder(TargetsBuilder):
                 # 608.2) until the last one, so no land, cast, activation or tap comes between
                 t.guards.extend(waits)
 
+    def put_back_requests(self) -> None:
+        """Cards a player puts back from their hand into their library ("draw three cards, then put two cards from
+        your hand on top of your library in any order"): as the effect resolves, after its draws (CR 608.2c), one
+        card at a time, the last one put being the top one; an empty hand ends it. Mine by name, each of them then
+        the known top card (`known_library_order`); a card the net does not name hides what lies under it."""
+        requests = sorted(p for p in self.net.places if p.startswith("putBackReq:"))
+        waits = [Guard(place, "<=", const(0), ORDER) for place in requests]
+        for place in requests:
+            _, q, where = place.split(":", 2)
+            hand, library = f"hand:{q}", f"lib:{q}"
+            after = [Guard(f"drawReq:{q}", "<=", const(0), ORDER)] if f"drawReq:{q}" in self.net.places else []
+            base, prov = f"putBack:{q}:{where}", {"request": place, "putsBack": where}
+            self.net.add(Transition(
+                f"{base}:none", "putBack", q, None, f"{q} has no card left to put back", inputs=[(place, const(1))],
+                guards=[Guard(hand, "<=", const(0)), *after], urgent=True, provenance=dict(prov)))
+            names = [c for c in sorted(self.definitions.get(q, {}))
+                     if f"{hand}:{c}" in self.net.places and f"{library}:{c}" in self.net.places] if q == "me" else []
+            blind = {**prov, "topHidden": q} if where == "top" else prov
+            unnamed = Transition(
+                f"{base}:hidden", "putBack", q, None, f"{q} puts back a card the net does not name", urgent=True,
+                inputs=[(place, const(1)), (hand, const(1))], outputs=[(library, const(1))], provenance=dict(blind),
+                guards=[*(Guard(f"{hand}:{c}", "<=", const(0)) for c in names), *after])
+            self.net.add(unnamed)
+            if names:
+                hidden = Guard(hand, ">=", Lin(1.0, tuple((1.0, f"{hand}:{c}", False) for c in names)))
+                self.net.add(replace(unnamed, id=f"{base}:hidden?", urgent=False, guards=[hidden, *after],
+                                     inputs=list(unnamed.inputs), outputs=list(unnamed.outputs), reads=[], resets=[],
+                                     transfers=[], provenance=dict(blind)))
+            for c in names:
+                self.net.add(Transition(
+                    f"{base}:{c}", "putBack", q, c, f"{q} puts {c} on the {where} of the library",
+                    inputs=[(place, const(1)), (hand, const(1)), (f"{hand}:{c}", const(1))],
+                    outputs=[(f"{library}:{c}", const(1)), (library, const(1))], guards=list(after),
+                    provenance={**prov, "puts": c, **({"toTop": c} if where == "top" else {})}))
+        for t in self.net.transitions.values():
+            if t.kind == "pass" or t.kind in PRIORITY_MOVES and t.side is not None:
+                t.guards.extend(waits)  # (part of the resolution: nobody has priority until the last one)
+
+    def later_triggers(self) -> None:
+        """A delayed trigger that stands on its own ("draw a card at the beginning of the next turn's upkeep", CR
+        603.7): it waits (`later:side:card:path`), the pass into its step fires it, and its effects are then those
+        of any trigger. One installed during that very step waits for the next one, as the rules say."""
+        for place, (side, name, index, path, step, own) in sorted(self.later.items()):
+            pending = self.net.place(f"trig:{side}:{name}:later:{path}", "event", side, f"{name}: {step}")
+            for t in self.net.transitions.values():
+                if t.kind == "pass" and any(p == phase_place(q, step) for p, _ in t.outputs
+                                            for q in self.net.players if q == side or not own):
+                    t.transfers.append((place, pending))
+            self._only_path = f"{path}.effects"
+            try:
+                inputs, outputs, picks = self.effect_arcs(side, name, index)
+            finally:
+                self._only_path = None
+            base = Transition(
+                f"trigger:{side}:{name}:later:{path}", "trigger", side, name, f"{name}: its delayed trigger ({step})",
+                inputs=[(pending, const(1)), *inputs], outputs=list(outputs),
+                provenance={"card": name, "ability": index, "path": path, "later": step})
+            for variant in self.expand_picks(base, picks):
+                self.net.add(variant)
+
+    def whole_zones_left(self) -> None:
+        """A spell that moves a whole hand or graveyard was cast from there: it is on the stack by then (CR 601.2a),
+        not among the cards moved (the inputs take what the ones before them left). Run once the kept spells and their resolutions are told apart."""
+        for t in self.net.transitions.values():
+            whole = [p for p, w in t.inputs if p.startswith(("hand:", "gy:")) and w == tokens(p)]
+            for place in whole:
+                gone = sum(w.constant() or 0.0 for p, w in t.inputs if p == place)
+                if t.kind != "cast" or not gone:
+                    continue
+                left = Lin(-gone, ((1.0, place, False),), floor=0.0)
+                t.outputs = [(p, left if w == tokens(place) else w) for p, w in t.outputs]
+
+    def target_mana_values(self) -> None:
+        """"You lose life equal to its mana value": the mana value of the card each variant takes or aims at, X
+        being 0 off the stack (CR 202.3)."""
+        for t in self.net.transitions.values():
+            if not any(TARGET_MANA in w.places() for _, w in (*t.inputs, *t.outputs)):
+                continue
+            aimed = str(t.provenance.get("picks") or t.provenance.get("target") or "")
+            card = aimed.split(":", 1)[1] if aimed.startswith("stolen:") else next(
+                (str(info["card"]) for (_, kind), info in self.net.kinds.items() if kind == aimed and info.get("card")), aimed)
+            definition = next((d[card] for d in self.definitions.values() if card in d), None)
+            if definition is None:
+                self.net.unclassified["quantity:targetManaValue"] += 1
+            value = 1.0 if definition is None else _mana_value(definition)
+            t.inputs, t.outputs = (_bind_arcs(arcs, {TARGET_MANA: const(value)}) for arcs in (t.inputs, t.outputs))
+
     def _named_request_discards(self, place: str, q: str, names: list[str]) -> None:
         """A move that asks one card of my hand (`discardReq`) and draws me no card has nothing to
         wait for: the move names the card at once, one
@@ -911,6 +1003,9 @@ class ZonesBuilder(TargetsBuilder):
             forget = [place for level in stack for place in level] + [known]
             for t in list(self.net.transitions.values()):
                 top = t.provenance.get("toTop")
+                if t.provenance.get("topHidden") == side:
+                    t.resets += forget  # a card nobody named here is on top: what lies under it is not drawn next
+                    continue
                 if top in names and any(p == library for p, _ in t.outputs):
                     if t.provenance.get("shuffled"):
                         # found in the library, shuffled, then put on top: the one card known there
@@ -1002,14 +1097,21 @@ class ZonesBuilder(TargetsBuilder):
         died first) is forgotten."""
         for owner, token, step in sorted(self.delayed_exiles):
             owed = f"delayed:{owner}:{token}:{step}"
-            now = Guard(phase_place(owner, step), ">=", const(1))
+            now = Guard(phase_place(owner, step), ">=",
+                        Lin(1.0, ((-1.0, phase_place(_other(owner), step), False),), floor=-BIG_GUARD))
+            info = self.net.kinds.get((owner, token)) or {}
+            how = self.delayed_how.get((owner, token, step))
+            holder, card = (_other(owner), token.split(":", 1)[1]) if token.startswith("stolen:") \
+                else (owner, str(info.get("card") or token))
             for zone in (*IDLE_ZONES, "atk"):
                 self.net.add(Transition(
                     f"delayed:{owner}:{token}:{step}:exile{'' if zone == 'bf' else '@' + zone}", "exile", owner, token,
                     f"{token} is exiled ({step})", urgent=True, guards=[now],
                     inputs=[(owed, const(1)), (f"{zone}:{owner}:{token}", const(1)),
                             (f"creatures:{owner}", const(1)), (f"perms:{owner}", const(1))],
-                    outputs=[(f"exile:{owner}", const(0))],  # to exile (it ceases to exist there)
+                    outputs=[(f"exile:{owner}", const(0))] if how is None else  # a token ceases to exist there
+                    [(f"exile:{holder}", const(1))] if how == "exile" else
+                    [(self.net.place(f"gy:{holder}:{card}", "card", holder), const(1)), (f"gy:{holder}", const(1))],
                     provenance={"card": token, "delayed": step}))
             left = Lin(0.0, tuple((1.0, f"{zone}:{owner}:{token}", False) for zone in (*IDLE_ZONES, "atk")), floor=0.0)
             self.net.add(Transition(

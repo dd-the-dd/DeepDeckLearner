@@ -15,6 +15,7 @@ from typing import Any
 
 from .petri_build_core import TARGET_POWER
 from .petri_build_counters import CountersBuilder
+from .petri_build_effects import _delayed_leave
 from .petri_combat import defender_of
 from .petri_ir import (
     OPTIONAL_EFFECTS,
@@ -1352,6 +1353,7 @@ class TargetsBuilder(CountersBuilder):
                 if hasty:
                     t.outputs = [(f"bf:{owner}:{name}", w) if p == f"new:{owner}:{name}" else (p, w)
                                  for p, w in t.outputs]
+                self._leaves_later(t, edge, controller, name if controller == owner else f"stolen:{name}")
             t.provenance["picks"] = name
             out.append(t)
         if zone == "side" and out:
@@ -1382,6 +1384,21 @@ class TargetsBuilder(CountersBuilder):
                 outputs=list(base.outputs), generic=base.generic, max_fires=base.max_fires,
                 provenance={**base.provenance, "picks": None}))
         return out
+
+    def _leaves_later(self, t: Transition, edge: Mapping[str, Any], controller: str, kind: str) -> None:
+        """The creature the move at `edge` puts onto the battlefield is exiled or sacrificed at a step to come
+        (`_delayed_leave`): `t` owes it (`delayed_exile_moves`)."""
+        definition = self.definitions.get(str(t.side), {}).get(str(t.card)) or {}
+        leaves = _delayed_leave(definition, str(edge.get("provenance", {}).get("path", "")))
+        if leaves is None:
+            return
+        if (controller, kind) not in self.net.kinds:
+            self.net.unclassified["delayed:notACreature"] += 1
+            return
+        step, how = leaves
+        t.outputs.append((self.net.place(f"delayed:{controller}:{kind}:{step}", "rule", controller), const(1)))
+        self.delayed_exiles.add((controller, kind, step))
+        self.delayed_how[(controller, kind, step)] = how
 
     def _no_card_picked(self, base: Transition, picked: list[Transition], zone: str, owner: str) -> None:
         """A trigger that picks a card from a graveyard, with no card there its filter accepts: it

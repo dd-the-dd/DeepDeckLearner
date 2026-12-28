@@ -15,8 +15,10 @@ from .petri_build_lines import LinesBuilder
 from .petri_ir import (
     _animation,
     _damage_lifegain,
+    _effect_paths,
     _is_type,
     _keywords,
+    _own_counter,
     _power,
     _split_faces,
     _toughness,
@@ -74,6 +76,11 @@ class NetBuilder(LinesBuilder):
             for name in self.definitions[side]:
                 self.card_places(side, name)
                 definition = self.definitions[side][name]
+                for _, node in _effect_paths(definition.get("rules") or [], "rules"):
+                    # its own counters, there before any ability counts them (a trigger may come before the ability
+                    # that puts them)
+                    if (own := _own_counter(node)) is not None:
+                        self.net.place(f"pctr:{side}:{name}:{own}", "counter", side)
                 self.net.cards[f"{side}:{name}"] = {"presence": [], "power": _power(definition),
                                                     "creature": _is_type(definition, "Creature"),
                                                     "land": _is_type(definition, "Land"),
@@ -187,6 +194,8 @@ class NetBuilder(LinesBuilder):
         self.kind_colors()
         self.graveyard_types()
         add_control_net(self.net)
+        self.later_triggers()
+        self.target_mana_values()
         self.blocked_targets()
         self.sweep_fates()
         self.convoke_taps()
@@ -226,6 +235,7 @@ class NetBuilder(LinesBuilder):
         self.until_returns()
         self.draws_at_once()
         self.discard_requests()
+        self.put_back_requests()
         self.dredges()
         self.delayed_exile_moves()
         self.undying_returns()
@@ -248,6 +258,7 @@ class NetBuilder(LinesBuilder):
         self.forced_triggers()
         self.attach_at_once()
         self.untaps_at_once()
+        self.symbol_ways()
         self.colors_spent_counters()
         self.own_discards_named()
         self.target_controller_draws()
@@ -274,6 +285,7 @@ class NetBuilder(LinesBuilder):
         self.draw_signals()
         self.hunts_go_on()
         self.land_names()
+        self.restricted_mana()
         self.mana_kept()
         self.searches_forgotten()
         self.stack_waits()
@@ -285,6 +297,7 @@ class NetBuilder(LinesBuilder):
         self.graveyards_exiled()
         self.exiles_counted()
         self.combat_is_over()
+        self.whole_zones_left()
         merge_duplicates(self.net)
         self.net.builder_base_kinds = self.base_kinds
         return self.net

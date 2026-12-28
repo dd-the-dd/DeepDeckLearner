@@ -245,3 +245,31 @@ def test_proliferate_takes_the_poisoned_opponent_and_leaves_my_weakened_creature
                   for k, ids in enumerate((["c1", "c2", "t1"], ["c2", "t1"], ["c2"]))]
     ask = _decision("resolutionChoice", permanents, game, "resolution:x:proliferatePermanents")
     assert asyncio.run(agent.make_decision(ask)).action_id == "p1"
+
+
+def test_the_cards_put_back_on_the_library_are_the_plans_in_its_order() -> None:
+    hand = {"kind": "hand", "player": {"kind": "controllerOf", "object": SELF}}
+    ponder = _card("Swell", rules=[{"kind": "spellAbility", "source": SELF, "effects": [
+        {"kind": "chooseCards", "id": "back", "count": {"kind": "integer", "value": 2},
+         "player": hand["player"], "from": {"kind": "cardsInZone", "where": None, "zone": hand}},
+        {"kind": "chooseOrder", "id": "order", "objects": {"kind": "decisionResult", "decisionId": "back"}},
+        {"kind": "moveCards", "cards": {"kind": "decisionResult", "decisionId": "order"},
+         "to": {"kind": "library", "player": hand["player"], "position": "top"}}]}])
+    net = build_petri_net([ponder] * 4 + [HEAP] * 4 + [PEBBLE] * 4 + [MIRE] * 8)
+    plan = [Step("cast:me:Swell"), Step("putBack:me:top:Mire"), Step("putBack:me:top:Heap"), Step("pass:me:main1")]
+    source = {"instanceId": "r1", "definition": {k: ponder[k] for k in ("name", "typeLine", "rules")}}
+    options = [{"id": "select", "kind": "chooseCards"}]
+
+    def ask(agent: Any, kind: str, request: str, **choice: Any) -> Any:
+        game = _game(hand=[_instance(i, c) for i, c in (("h1", HEAP), ("p1", PEBBLE), ("m1", MIRE))])
+        decision = _decision("resolutionChoice", options, game, f"resolution:r1:{request}", sourceCard=source,
+                             choice={"kind": kind, "decisionId": request, **choice})
+        return asyncio.run(agent.make_decision(decision)).card_instance_ids
+
+    agent = AdversarialPlannerAgent(Stub())
+    assert agent._first_action(net, plan) is plan[0]
+    picked = ask(agent, "cardSelection", "back", candidateCardInstanceIds=["h1", "p1", "m1"], minimum=2, maximum=2)
+    assert set(picked) == {"h1", "m1"}
+    # the last one put back is the top one, the first of the order given
+    assert ask(agent, "cardOrder", "order", cardInstanceIds=["m1", "h1"]) == ["h1", "m1"]
+    assert agent.counters["planned.putBack"] == 2 and agent._put_backs == []
