@@ -1216,3 +1216,13 @@ def test_a_trigger_already_used_this_turn_is_not_used_again() -> None:
             "players": [{"id": "a", "life": 20, "hand": [], "library": [], "battlefield": [{**scout, "instanceId": "a:1"}]},
                         {"id": "b", "life": 20, "hand": [], "battlefield": [], "library": []}]}}).get("fired:me:Scout:0", 0)
     assert (read(3), read(2)) == (1, 0)
+
+
+def test_a_permanent_that_left_this_turn_is_remembered() -> None:
+    net = build_petri_net([BEAR] * 20, [BEAR] * 20)
+    left = {"kind": "permanentLeftBattlefield", "step": "precombatMain", "cardInstanceId": "a:1", "playerId": "a"}
+    marking = marking_from_decision(net, {"playerId": "a", "observation": {
+        "turnNumber": 3, "activePlayer": 0, "step": "precombatMain", "stack": [],
+        "events": [{**left, "turnNumber": 3}, {**left, "turnNumber": 2}, {**left, "turnNumber": 2, "playerId": "b"}],
+        "players": [{"id": q, "life": 20, "hand": [], "library": [], "battlefield": []} for q in ("a", "b")]}})
+    assert (marking.get("leftThisTurn:me", 0), marking.get("leftThisTurn:opponent", 0)) == (1, 0)

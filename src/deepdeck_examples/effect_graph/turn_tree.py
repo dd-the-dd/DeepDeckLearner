@@ -154,6 +154,7 @@ class _Base:
         for _,c in autres:
             if une.provenance["rest"]!="graveyard": continue
             for p,d in((f"lib:{q}",-1),(f"lib:{q}:{c}",-1),(f"gy:{q}",1),(f"gy:{q}:{c}",1),(f"libOut:{q}",1)): n[p]=n.get(p,0)+d
+        if une.provenance["rest"]=="top": return s.net.settle({k:v for k,v in n.items() if v and not k.startswith(f"digLeft:{cle}")})
         prises_i={i for i,_ in vues}; ordre[q]=[c for i,c in enumerate(L) if i not in prises_i]+([c for _,c in autres] if une.provenance["rest"]=="bottom" else [])
         return s.net.settle({k:v for k,v in n.items() if v and k!=f"known:{q}" and not k.startswith((f"digLeft:{cle}",f"top:{q}:"))})
     def donne(s,m,ordre):

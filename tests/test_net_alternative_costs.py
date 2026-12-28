@@ -173,6 +173,35 @@ def test_the_tree_takes_the_best_of_the_cards_a_dig_shows(monkeypatch: pytest.Mo
     assert tree.fouille(root, order).get("hand:me:Bear", 0) == 0 and order["me"][0] == "Bear"
 
 
+def test_the_tree_turns_over_a_creature_when_the_top_card_suits() -> None:
+    you = {"kind": "controllerOf", "object": {"kind": "self"}}
+    looked = {"kind": "boundObjects", "binding": "looked"}
+    one = {"kind": "integer", "value": 1}
+    delver = {"name": "Delver // Flyer", "typeLine": "Creature — Human", "manaCost": "{B}",
+        "power": "1", "toughness": "1", "rules": [
+            {"kind": "rulesMarker", "transformFaces": [{"name": "Delver"}, {
+                "name": "Flyer", "typeLine": "Creature — Insect", "power": "3", "toughness": "2"}]}, {
+            "kind": "triggeredAbility", "source": {"kind": "self"}, "event": {"kind": "stepBegan", "player": you, "step": "upkeep"},
+            "effects": [
+                {"kind": "lookAtTopCards", "bind": "looked", "count": one, "zone": {"kind": "library", "player": you}},
+                {"kind": "optionalEffects", "player": you, "effects": [{"kind": "revealCards", "cards": looked}, {
+                    "kind": "conditional", "else": [], "then": [{"kind": "transformPermanent", "object": {"kind": "self"}}],
+                    "condition": {"kind": "compare", "operator": ">=", "right": one, "left": {"kind": "countObjects", "objects": {
+                        "kind": "filterObjects", "objects": looked, "where": {"kind": "cardTypeContains", "value": "Sorcery"}}}}}]}]}]}
+    ritual = {"name": "Ritual", "typeLine": "Sorcery", "manaCost": "{B}", "rules": []}
+    net = build_petri_net([delver] * 4 + [ritual] * 10 + [BEAR] * 10, [BEAR] * 20)
+    tree = TurnTree(WinShare(AndOrSearch(net, "me")), Counter(), [BEAR], [BEAR])
+    name = "Delver // Flyer"
+    root = {**initial_marking(net, active="me", step="upkeep", life=20), f"digReq:me:{name}:1:0": 1.0, f"digLeft:me:{name}:1": 1.0,
+            "lib:me": 20.0, "lib:me:Ritual": 10.0, "lib:me:Bear": 10.0, f"bf:me:{name}": 1.0, "creatures:me": 1.0, "perms:me": 1.0}
+    tree.root = root
+    for top, face in (("Ritual", "Flyer"), ("Bear", name)):
+        order = {"me": [top, "Bear", "Ritual"], "opponent": []}
+        after = tree.fouille(root, order)
+        assert after[f"bf:me:{face}"] == 1 and after["creatures:me"] == 1
+        assert order["me"][0] == top and after["lib:me"] == 20
+
+
 def test_the_tree_names_the_cards_a_mill_turns_over() -> None:
     you = {"kind": "controllerOf", "object": {"kind": "self"}}
     mill = {"name": "Mill", "typeLine": "Sorcery", "manaCost": "{B}", "rules": [{

@@ -1424,6 +1424,16 @@ class AbilitiesBuilder(CastsBuilder):
                 transfers=list(t.transfers), provenance={**t.provenance, "turnsOver": after}))
         return out
 
+    def turned_by_digs(self) -> None:
+        """The permanent a card looked at turns over (`_turned_by`): done at once, wherever it is on the battlefield."""
+        for place in [p for p in self.net.places if p.startswith("turns:")]:
+            _, side, name = place.split(":", 2)
+            if name in self.backs.get(side, {}):
+                for t in self._other_face(Transition(
+                        f"turns:{side}:{name}", "clear", side, name, f"{name} transforms", urgent=True,
+                        inputs=[(place, const(1))], provenance={"card": name}), side, name, "transforms"):
+                    self.net.add(t)
+
     def damage_dealt(self) -> None:
         """The damage dealt to a player this turn (`damaged:side`), for the abilities that ask how much: from every combat
         hit, and from every spell or ability that deals damage and makes that player lose life no other way."""

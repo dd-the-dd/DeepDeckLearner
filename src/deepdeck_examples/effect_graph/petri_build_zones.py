@@ -916,7 +916,7 @@ class ZonesBuilder(TargetsBuilder):
                 nothing = Transition(
                     f"{base}:none", "draw", side, None, f"{side} takes no card ({name})", inputs=[(request, tokens(request))],
                     guards=[Guard(request, ">=", const(1)), *before], provenance={**prov, "takes": None})
-                if take.to == "battlefield":
+                if take.to in {"battlefield", "turns"}:
                     self.net.add(nothing)
                 for card, definition in sorted(self.definitions[side].items()):
                     if f"{library}:{card}" not in self.net.places or take.where and not self._matches(definition, take.where):
@@ -925,7 +925,12 @@ class ZonesBuilder(TargetsBuilder):
                         f"{base}:{card}", "draw", side, card, f"{side} takes {card} ({name})",
                         inputs=[(request, const(1)), (left, const(1)), (library, const(1)), (f"{library}:{card}", const(1))],
                         outputs=[(f"libOut:{side}", const(1))], guards=list(before), provenance={**prov, "takes": card})
-                    if take.to == "held":
+                    if take.to == "turns":
+                        # the card stays where it is: it only turns the source over (`turned_by_digs`)
+                        self.net.add(replace(t, label=f"{side} reveals {card} ({name})", outputs=[
+                            (self.net.place(f"turns:{side}:{name}", "rule", side), const(1))],
+                            inputs=[(request, const(1)), (left, const(1))], reads=[(f"{library}:{card}", const(1))]))
+                    elif take.to == "held":
                         t.outputs += [(f"exile:{side}", const(1)),
                                       (self.net.place(f"held:{side}:{name}:{side}:{card}", "rule", side), const(1))]
                         t.provenance["holds"] = True

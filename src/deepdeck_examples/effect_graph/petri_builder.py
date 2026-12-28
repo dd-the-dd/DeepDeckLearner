@@ -266,6 +266,7 @@ class NetBuilder(LinesBuilder):
         self.put_back_requests()
         self.look_requests()
         self.dig_requests()
+        self.turned_by_digs()
         self.given_first()
         self.exiled_first()
         self.damage_dealt()

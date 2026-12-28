@@ -189,7 +189,7 @@ def marking_from_decision(net: PetriNet, decision: Mapping[str, Any], *,
              for zone in ([item.get("card") for item in observation.get("stack") or [] if isinstance(item, Mapping)],
                          *(z for p in players for z in p.values())) if isinstance(zone, list)
              for card in zone if isinstance(card, Mapping) and card.get("instanceId") and not _hidden_card(card)} \
-        if net.cast_counts or net.fired_once else {}
+        if net.cast_counts or net.fired_once or any(p.startswith("installed:") for p in net.places) else {}
     for place, (side, name) in net.fired_once.items():
         marking[place] = float(sum(
             e.get("kind") == "triggeredAbilityResolved" and named.get(str(e.get("cardInstanceId"))) == name
@@ -207,6 +207,14 @@ def marking_from_decision(net: PetriNet, decision: Mapping[str, Any], *,
                 marking[place] = float(sum(
                     (game or e.get("turnNumber") == turn) and (names is None or named.get(str(e.get("cardInstanceId"))) in names)
                     for e in cast))
+        # what an effect installed for the turn ("whenever you cast a creature spell this turn"): once per time it resolved
+        for place in [p for p in net.places if p.startswith(f"installed:{side}:")]:
+            marking[place] = float(sum(
+                e.get("kind") in {"spellResolved", "activatedAbilityResolved"} and str(e.get("playerId")) == str(player.get("id"))
+                and place.startswith(f"installed:{side}:{named.get(str(e.get('cardInstanceId')))}:") for e in turn_events))
+        if (gone := sum(e.get("kind") == "permanentLeftBattlefield" and str(e.get("playerId")) == str(player.get("id"))
+                        for e in turn_events)):
+            marking[f"leftThisTurn:{side}"] = float(gone)
         if attackers_this_turn.get(str(player.get("id"))):
             marking[f"attacked:{side}"] = float(attackers_this_turn[str(player.get("id"))])
         if died_this_turn.get(str(player.get("id"))):
