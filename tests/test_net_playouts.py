@@ -86,3 +86,25 @@ def test_uneven_playouts_are_not_biased() -> None:
 
 def test_the_first_scores_stand_for_a_few_playouts_until_chance_is_known() -> None:
     assert trust({"a": [0.5], "b": [0.1]}, {"a": 0.0, "b": 0.0}) == PRIOR
+
+
+def test_one_move_alone_that_varies_keeps_every_score_among_what_was_seen() -> None:
+    # what the deals change is then all this move's own: their worth to every move is 0, but for a rounding
+    varied = [-0.997, -0.997, -0.486, -0.486, -0.997, -0.486, -0.997, -0.997]
+    ends = {"a": whole(*[-1.0] * 5), "b": whole(*[-1.0] * 5), "c": whole(*varied), "d": whole(*[-1.0] * 5)}
+    found = scores(ends, every(ends), dict.fromkeys(ends, 0.0), TURNS)
+    assert found is not None
+    assert all(-1.01 < found[k].mean < -0.9 for k in "abd") and found["a"].mean < found["c"].mean < -0.4
+
+
+def test_scores_stay_the_same_as_the_worth_of_deals_goes_to_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    rng = random.Random(4)
+    ends = {k: whole(*[rng.uniform(-1, 1) for _ in range(n)]) for k, n in (("a", 4), ("b", 9), ("c", 6))}
+    found = []
+    for between in (1e-7, 1e-12, 1e-18, 1e-300, 0.0):
+        monkeypatch.setattr("deepdeck_examples.net_playouts.spread", lambda *_, between=between: (0.2, 0.1, between))
+        got = scores(ends, every(ends), dict.fromkeys(ends, 0.0), TURNS)
+        assert got is not None
+        found.append([got[k].mean for k in ends])
+    for row in found:
+        assert row == pytest.approx(found[-1], abs=1e-5)

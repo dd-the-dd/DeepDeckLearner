@@ -25,6 +25,9 @@ FREE = 1e-6
 """What a deal's own worth is held back by when nothing says how much deals differ: next to nothing, so that only
 moves tried on the same deal are compared through it."""
 
+HELD = 1e9
+"""The same when deals are worth nothing of their own: a deal's worth is then 0, to a billionth."""
+
 
 @dataclass(frozen=True)
 class Score:
@@ -94,7 +97,7 @@ def scores(ends: Mapping[str, Mapping[int, Sequence[float]]], over: Mapping[str,
     if varied is not None:
         chance, apart, between = varied
         draw = chance / apart
-        free = chance / between if between > 0 else 1e9
+        free = min(HELD, chance / between) if between > 0 else HELD
     draw, free = max(draw, 1e-9), max(free, FREE)
 
     # y = level + first score + u (the move, held to 0 by `draw`) + b (the deal, held to 0 by `free`): least squares,
@@ -105,10 +108,11 @@ def scores(ends: Mapping[str, Mapping[int, Sequence[float]]], over: Mapping[str,
     right = [0.0] * size
     for n in sorted({n for deals in read.values() for n in deals}):
         here = [(i, *read[k][n]) for i, k in enumerate(keys, 1) if n in read[k]]
-        total = sum(w for _, _, w in here) + free
+        weight = sum(w for _, _, w in here)
+        total = weight + free
         gone = sum(w * (y - prior[keys[i - 1]] + centre) for i, y, w in here) / total
-        kept = 1.0 - (total - free) / total
-        left[0][0] += (total - free) * kept
+        kept = free / total
+        left[0][0] += weight * kept
         for i, y, w in here:
             residue = w * (y - prior[keys[i - 1]] + centre - gone)
             right[0] += residue
