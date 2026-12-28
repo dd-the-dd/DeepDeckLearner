@@ -6,10 +6,12 @@ from __future__ import annotations
 from collections import Counter
 from typing import Any
 
+import pytest
 from deepdeck_agent import Decision, Game
 from test_net_adversary_follower_choices import Stub
 
 from deepdeck_examples.effect_graph.adversarial import AndOrSearch
+from deepdeck_examples.effect_graph.deck_lines import DeckLines, Potential
 from deepdeck_examples.effect_graph.petri import build_petri_net, initial_marking
 from deepdeck_examples.effect_graph.search import Step
 from deepdeck_examples.effect_graph.turn_tree import TurnTree
@@ -118,3 +120,29 @@ def test_the_life_a_player_pays_is_no_damage_of_the_other_s() -> None:
     lost = {**root, "lifeLost:me": 8.0}
     assert tree.note(root, lost, "me") < tree.note(root, root, "me")
     assert tree.note(root, tree.sien("me", root, lost), "me") == tree.note(root, root, "me")
+
+
+def test_the_tree_keeps_a_looked_at_card_worth_more_than_the_average_one(monkeypatch: pytest.MonkeyPatch) -> None:
+    you = {"kind": "controllerOf", "object": {"kind": "self"}}
+    library, grave = {"kind": "library", "player": you}, {"kind": "graveyard", "player": you}
+    peek = {"name": "Peek", "typeLine": "Sorcery", "manaCost": "{B}", "rules": [{
+        "kind": "spellAbility", "source": {"kind": "self"}, "effects": [
+            {"kind": "lookAtTopCards", "bind": "surveilLookedCards", "count": {"kind": "integer", "value": 1}, "zone": library},
+            {"kind": "moveCards", "to": grave, "cards": {"kind": "decisionResult", "decisionId": "surveilGraveyardCards"}}]}]}
+    net = build_petri_net([peek] * 4 + [BEAR] * 10 + [BOG] * 10, [BEAR] * 10 + [BOG] * 10)
+    share = WinShare(AndOrSearch(net, "me"), Potential(net, DeckLines(())))
+    tree = TurnTree(share, Counter(), [BEAR, BOG], [BEAR, BOG])
+    root = {**initial_marking(net, active="me", step="main1", life=20), "lookReq:me:surveil:first": 1.0,
+            "lib:me": 24.0, "lib:me:Peek": 4.0, "lib:me:Bear": 10.0, "lib:me:Bog": 10.0}
+    tree.root = root
+    good, bad = "Bear", "Bog"
+    held = tree.tenue({**root, "lookReq:me:surveil:first": 0}, "me", good)
+    assert held == tree.note(root, {**root, "lookReq:me:surveil:first": 0, "hand:me": 1.0, "hand:me:Bear": 1.0}, "me")
+    worth = {good: 0.3, bad: 0.1, "Peek": 0.2}
+    monkeypatch.setattr(TurnTree, "tenue", lambda s, m, q, c: worth[c])
+    for card, others, kept in ((good, bad, True), (bad, good, False)):
+        order = {"me": [card, others, others], "opponent": []}
+        after = tree.regarde(root, order)
+        assert not after.get("lookReq:me:surveil:first")
+        assert (order["me"][0] == card, after.get(f"gy:me:{card}", 0) == 0) == (kept, kept)
+        assert after["lib:me"] == root["lib:me"] - (0 if kept else 1)

@@ -183,8 +183,8 @@ class WinShare:
                          for p, _ in t.outputs)
             for q in self.net.players}
         """The places a draw of each player fills."""
-        self._turn_steps = [t for kind in ("draw", "pass") for t in self.net.transitions.values()
-                            if t.kind == kind and not t.urgent]
+        self._turn_steps = [t for kind in ("look", "draw", "pass") for t in self.net.transitions.values()
+                            if t.kind == kind and not t.urgent and (kind != "look" or t.provenance.get("keeps"))]
         """What a turn does when nobody acts, a draw before a pass (`advance`)."""
         self._in_step: dict[str | None, list[Transition]] = {}
         for t in self._turn_steps:

@@ -1172,7 +1172,9 @@ class CardWalker:
             self.emit("reads", res(other(me), "hand"), self.ability, path, expression=kind)
         elif kind == "grantPlayerProtection":
             # Protection from everything (The One Ring): no damage, no targets until my next turn.
-            self.emit("protects", self.ability, res(me, "life"), path, protection=kind)
+            self.emit("protects", self.ability, res(me, "life"), path, protection=kind,
+                      everything=(effect.get("from") or []) == ["everything"] and
+                      (effect.get("duration") or {}).get("kind") == "untilNextTurn" or None)
         elif kind == "grantPlayerKeyword":
             # Hexproof for a player (Veil of Summer).
             self.emit("protects", self.ability, res(me, "life"), path, protection=str(effect.get("keyword") or kind))

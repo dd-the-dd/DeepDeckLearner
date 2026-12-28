@@ -18,8 +18,12 @@ from .petri_ir import (
     LEAVE_EVENTS,
     OWN_REMOVALS,
     X_DECISION,
+    _amassed,
     _animation,
+    _army_counters,
+    _bends_earth,
     _copied_keywords,
+    _earthbent,
     _effect_paths,
     _exiles_itself,
     _graveyard_keyword,
@@ -27,12 +31,14 @@ from .petri_ir import (
     _keywords,
     _kicker,
     _kicker_branch,
+    _looked_cards,
     _modal_effects,
     _node_at,
     _number,
     _own_counter,
     _permanent_types,
     _read_in_flicker,
+    _sacrifices_itself,
     _searches,
     _selection_mode,
     _shrink,
@@ -41,10 +47,11 @@ from .petri_ir import (
     _target_power_life,
     _target_pump,
     _token_key,
+    _unless_escaped,
     _walk_effects,
 )
 from .petri_kinds import ANIMATED, GRANTED, _protection_choices, is_combat_keyword, register_kind
-from .petri_net import APPROX_PREFIX, Expr, Least, Lin, Transition, const, tokens
+from .petri_net import APPROX_PREFIX, BIG_GUARD, Expr, Least, Lin, Transition, const, tokens
 from .petri_zones import BATTLEFIELD_ZONES, ENGINE_STEPS
 
 TARGET_EFFECTS = frozenset({"destroyPermanent", "exilePermanent", "returnToOwnersHand", "dealDamage",
@@ -389,11 +396,22 @@ class EffectsBuilder(StaticsBuilder):
         own_rules = ability_card.get("rules") or []
         copied_keywords = 0 <= index < len(own_rules) and isinstance(own_rules[index], Mapping) and \
             _copied_keywords(own_rules[index]) is not None
+        own_rule = own_rules[index] if 0 <= index < len(own_rules) and isinstance(own_rules[index], Mapping) else {}
+        amassed, earth = _amassed(own_rule), _earthbent(own_rule)
         for edge in gated_edges():
             kind = edge["type"]
             q = edge.get("quantity")
             if self._other_mode(ability_card, str(edge.get("provenance", {}).get("path", ""))):
                 continue  # an effect of a mode this move does not choose
+            done = _node_at(own_rules, str(edge.get("provenance", {}).get("path", "")))
+            if amassed is not None and isinstance(done, Mapping) and (done.get("kind") == "createTokens" or _army_counters(done)):
+                continue  # amass: one request (`amasses`)
+            if earth is not None and _bends_earth(done):
+                continue  # earthbend: one request (`earthbends`)
+            if kind == "protects" and edge.get("everything"):
+                # protection from everything until my next turn: no damage reaches me, nothing targets me
+                outputs += [(place, const(BIG_GUARD)) for place in self.protections(side)]
+                continue
             branch = _kicker_branch(ability_card, str(edge.get("provenance", {}).get("path", "")))
             if branch is not None and (branch == "then") != self._kicked:
                 # "if this spell was kicked": the cast with its kicker paid (`@kicked`, `casts`)
@@ -624,8 +642,24 @@ class EffectsBuilder(StaticsBuilder):
                     continue  # draws are the draw transitions; mana costs come from the rule
                 elif resource == "counters" and ".costs[" in str(edge.get("provenance", {}).get("path", "")):
                     continue  # a counter cost (loyalty, "remove three counters"): the rule's costs pay it
+                elif resource == "counters" and (removed := _node_at(
+                        own_rules, str(edge.get("provenance", {}).get("path", "")))) and (taken_off := _own_counter(removed)):
+                    # "remove an ice counter from this": from its own counters
+                    place = self.net.place(f"pctr:{side}:{name}:{taken_off}", "counter", side)
+                    self.spent_counters.add(place)
+                    count = removed.get("count")
+                    inputs.append((place, const(float(count)) if isinstance(count, int) else amount))
                 elif resource == "counters":
                     inputs.append((f"counters:{owner}", amount))
+                elif resource in {"creatures", "permanents"} and index < len(own_rules) and \
+                        own_rules[index].get("kind") == "triggeredAbility" and _sacrifices_itself(
+                            _node_at(own_rules, str(edge.get("provenance", {}).get("path", "")))):
+                    # it sacrifices itself, wherever it is on the battlefield: `sacrifices_asked`
+                    place = self.net.place(f"sacReq:{side}:{name}", "rule", side)
+                    if not any(p == place for p, _ in outputs):
+                        outputs.append((place, const(1)))
+                    if _unless_escaped(own_rules, str(edge.get("provenance", {}).get("path", ""))):
+                        self.unless_escaped.add((side, name, index))
                 elif resource in {"creatures", "permanents"} and not edge.get("selfLoss"):
                     inputs.append((f"{'creatures' if resource == 'creatures' else 'perms'}:{owner}", const(1)))
                 else:
@@ -640,6 +674,8 @@ class EffectsBuilder(StaticsBuilder):
                 if source == "exile" and _read_in_flicker(ability_card, str(edge.get("provenance", {}).get("path", ""))):
                     continue  # the exiled target comes back: read on each of its variants (`expand_targets`)
                 at = str(edge.get("provenance", {}).get("path", ""))
+                if source == "library" and _looked_cards(own_rules, at):
+                    continue  # surveil, scry: its player chooses among the cards looked at (`_library_seen`)
                 if source == "hand" and target == "lands" and (q or {}).get("kind") == "all" and owner == owner_to:
                     self._lands_enter(owner, inputs, outputs)
                     continue
@@ -751,6 +787,15 @@ class EffectsBuilder(StaticsBuilder):
             return inputs, outputs, picks
         picks += self.grants(side, name, index)
         outputs += self._library_seen(side, name, index)
+        if amassed is not None:
+            army = self.token_kinds.get((side, _token_key(amassed[1])))
+            if army is None:
+                self.net.unclassified["amass:token"] += 1
+            else:
+                outputs.append((self.net.place(f"amassReq:{side}:{army}", "rule", side), const(amassed[0])))
+        if earth is not None:
+            outputs += [(self.net.place(f"earthReq:{side}", "rule", side), const(1)),
+                        (self.net.place(f"earthSize:{side}", "rule", side), self.quantity(earth, side))]
         if self.searches_matter and index < len(own_rules) and isinstance(own_rules[index], Mapping):
             outputs += [(self.net.place(f"searched:{q}", "counter", q, conserved=False), const(1))
                         for q in _searches(own_rules[index], side, other_side)]
@@ -872,6 +917,17 @@ class EffectsBuilder(StaticsBuilder):
         rule = rules[index] if 0 <= index < len(rules) and isinstance(rules[index], Mapping) else {}
         effects = self._chosen_effects(rule)
         out: list[tuple[str, Expr]] = []
+        drawn = any(e.get("kind") == "drawCards" for r in rules[:index] if isinstance(r, Mapping) and
+                    r.get("kind") == rule.get("kind") == "spellAbility" for e in _walk_effects(r.get("effects")))
+        for effect in effects:
+            drawn = drawn or effect.get("kind") == "drawCards"
+            which = next((w for w in ("surveil", "scry") if str(effect.get("bind") or "").endswith(f"{w}LookedCards")), None)
+            player = ((effect.get("zone") or {}).get("player") or {}).get("kind")
+            if effect.get("kind") == "lookAtTopCards" and which and player in {"controllerOf", "you"} and \
+                    (effect.get("count") or {}).get("kind") == "integer":
+                # surveil, scry: how many cards its player looks at, then chooses for (`look_requests`)
+                place = self.net.place(f"lookReq:{side}:{which}:{'then' if drawn else 'first'}", "rule", side)
+                out.append((place, const(_number(effect["count"].get("value")))))
         for look in effects:
             count, zone = look.get("count") or {}, look.get("zone") or {}
             player = (zone.get("player") or {}).get("kind")

@@ -155,6 +155,34 @@ PAIRED_EFFECTS = frozenset({"destroyPermanent", "exilePermanent", "returnToOwner
 """The effects an "up to N targets" move may take two creatures with (`_target_pairs`)."""
 
 
+def _target_id(definition: Mapping[str, Any], path: str) -> str | None:
+    """The id of the chosen target the effect at `path` is done to."""
+    node = _node_at(definition.get("rules"), path)
+    objects = [node.get(key) for key in ("permanent", "object", "recipient")] if isinstance(node, Mapping) else []
+    return next((str(o.get("id")) for o in objects if isinstance(o, Mapping) and o.get("kind") == "chosenTarget"), None)
+
+
+def _tested_target(definition: Mapping[str, Any], path: str, target: Any) -> list[Any]:
+    """The filters the chosen `target` must meet for the effect at `path` to be done ("destroy it if it's blue"),
+    read on the conditionals over it; the number of colours spent is not one of them (`converge_targets`)."""
+    parts = path.split(".")
+    out: list[Any] = []
+    for depth in range(1, len(parts)):
+        node = _node_at(definition.get("rules"), ".".join(parts[:depth]))
+        condition = (node or {}).get("condition") or {} if isinstance(node, Mapping) else {}
+        aimed = condition.get("object") or {}
+        if condition.get("kind") != "objectMatchesFilter" or aimed.get("kind") != "chosenTarget" or \
+                target is not None and str(aimed.get("id")) != str(target) or not condition.get("where") or \
+                "colorsOfManaSpentToCastSource" in str(condition["where"]):
+            continue
+        branch = parts[depth].split("[", 1)[0]
+        if branch == "then":
+            out.append(condition["where"])
+        elif branch == "else":
+            out.append({"kind": "not", "operand": condition["where"]})
+    return out
+
+
 class TargetsBuilder(CountersBuilder):
     """The expansion of a move by its picked cards and targets; grants and pumps."""
 
@@ -204,6 +232,8 @@ class TargetsBuilder(CountersBuilder):
                         variant = renamed
                     by_id.setdefault(variant.id, variant)
             out = list(by_id.values())
+            if len(edges) == 1:
+                out += self._instead_targets(base, targets, out)
         for effect, _, keyword in grants[:2]:
             if effect.get("choices"):
                 # one keyword chosen as it resolves (a colour): a variant per choice, the moves
@@ -292,6 +322,34 @@ class TargetsBuilder(CountersBuilder):
                     (f"perms:{side}", const(1))], outputs=[*base.outputs, *back],
                     provenance={**base.provenance, "returns": name}))
         return out or [base]
+
+    def _instead_targets(self, base: Transition, targets: list[tuple[Mapping[str, Any], str, str]],
+                         made: list[Transition]) -> list[Transition]:
+        """"Destroy it if its mana value is 4 or less instead if a permanent left this turn": the targets only a
+        later ability of the spell reaches, each under that ability's condition."""
+        source = self.definitions.get(str(base.side), {}).get(str(base.card)) or {}
+        first = targets[0][0]
+        out: list[Transition] = []
+        seen = {t.id for t in made}
+        for edge, _, _ in targets[1:]:
+            path = str(edge.get("provenance", {}).get("path", ""))
+            head = re.match(r"rules\[(\d+)\]\.effects\[\d+\]", path)
+            effect = _node_at(source.get("rules"), head.group(0)) if head else None
+            if head is None or edge.get("effect") != first.get("effect") or not isinstance(effect, Mapping) or \
+                    effect.get("kind") not in {"conditional", "conditionalEffect"} or \
+                    (effect.get("condition") or {}).get("kind") == "selectionContains" or \
+                    _target_id(source, path) != _target_id(source, str(first.get("provenance", {}).get("path", ""))):
+                continue
+            read = self.condition_read(effect.get("condition"), str(base.side), str(base.card), int(head.group(1)))
+            if read is None:
+                self.net.unclassified["target:condition"] += 1
+                continue
+            for variant in self.expand_targets(base, edge):
+                if variant.id not in seen:
+                    seen.add(variant.id)
+                    variant.guards = [*variant.guards, *read[0]]
+                    out.append(variant)
+        return out
 
     def _edge_mode(self, base: Transition, edge: Mapping[str, Any]) -> str | None:
         """The mode (a `selectionContains` value) whose conditional holds the effect of `edge`."""
@@ -782,6 +840,10 @@ class TargetsBuilder(CountersBuilder):
         # "target attacking or blocking creature": only a creature in combat, in that place
         combat = _combat_zones(edge.get("filter"))
         accepted = _without_combat(edge.get("filter")) if combat is not None else edge.get("filter")
+        tested = _tested_target(source, path, decision.get("id"))
+        if tested:
+            # "destroy it if its mana value is 2 or less": nothing happens to another target
+            accepted = {"kind": "and", "operands": [*([accepted] if accepted else []), *tested]}
         pump: tuple[float, float] | None = None
         if effect == "modifyPowerToughness":
             # -X/-X until end of turn: the creature dies when X reaches its toughness (CR 704.5f)
@@ -1260,6 +1322,7 @@ class TargetsBuilder(CountersBuilder):
         source = self.definitions.get(side, {}).get(str(base.card)) or {}
         path = str((edge.get("provenance") or {}).get("path", ""))
         found = _flicker(source, path) if effect == "exilePermanent" else None
+        filters = [edge.get("filter"), *_tested_target(source, path, _target_id(source, path))]
         out: list[Transition] = []
         for q in sorted(sides):
             for name, definition in sorted(self.definitions.get(q, {}).items()):
@@ -1268,7 +1331,7 @@ class TargetsBuilder(CountersBuilder):
                         not any(_is_type(definition, t) for t in ("Land", "Artifact", "Enchantment", "Planeswalker")):
                     continue
                 if another and q == side and name == base.card or \
-                        edge.get("filter") and not self._matches(definition, edge["filter"]):
+                        any(where and not self._matches(definition, where) for where in filters):
                     continue
                 counts = [(f"{place}:{q}", const(1)) for card_type, place in (("Land", "lands"), ("Artifact", "artifacts"))
                           if _is_type(definition, card_type)]

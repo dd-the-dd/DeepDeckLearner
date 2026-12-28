@@ -13,6 +13,7 @@ from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from typing import Any, NamedTuple
 
+from .game_pieces import separate_modes
 from .petri_kinds import (
     BLOCKS_ONLY_FLYERS,
     COMBAT_KEYWORDS,
@@ -44,6 +45,14 @@ def _creatures_may_match(where: Any) -> bool:
     return True
 
 
+WAS_CAST = "wasCast"
+"""The condition of an enter trigger that works only for a permanent its controller cast (`etb_if`)."""
+
+PROTECTED = "protected"
+"""`prevent:side:source:protected`: the player has protection from everything (CR 702.16), damage from `source`
+prevented. More than any damage dealt."""
+
+
 def _definition(card: Mapping[str, Any]) -> Mapping[str, Any]:
     definition = card.get("definition", card)
     return definition if isinstance(definition, Mapping) else card
@@ -54,7 +63,7 @@ def _main_deck(deck: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
     for card in deck:
         if card.get("isSideboard") or str(card.get("section", "main")) in {"sideboard", "considering"}:
             continue
-        definition = _definition(card)
+        definition = separate_modes(_definition(card))
         out += [definition] * max(1, int(card.get("quantity") or 1)) if "quantity" in card else [definition]
     return out
 
@@ -290,11 +299,76 @@ def _damage_lifegain(rule: Any) -> bool:
 
 
 def _spell_x(definition: Mapping[str, Any]) -> bool:
-    """An instant or sorcery with X in its mana cost whose effects use the X paid."""
-    return (_is_type(definition, "Instant") or _is_type(definition, "Sorcery")) and \
+    """An instant or sorcery with X in its mana cost whose effects use the X paid, or a permanent that enters with
+    X counters of its own (`_x_counters`)."""
+    return _x_counters(definition) is not None or (_is_type(definition, "Instant") or _is_type(definition, "Sorcery")) and \
         "{X}" in str(definition.get("manaCost") or "") and \
         any(_mentions_x(r.get("effects")) for r in definition.get("rules") or []
             if isinstance(r, Mapping) and r.get("kind") == "spellAbility")
+
+
+def _x_counters(definition: Mapping[str, Any]) -> str | None:
+    """The counter a permanent enters with as many of as the X paid for it (Chalice of the Void's charges), one the
+    net keeps on the permanent (`_own_counter`)."""
+    if "{X}" not in str(definition.get("manaCost") or "") or _is_type(definition, "Creature"):
+        return None
+    for rule in definition.get("rules") or []:
+        for effect in (rule.get("replacement") or []) if isinstance(rule, Mapping) and rule.get("kind") == "replacementEffect" else []:
+            if isinstance(effect, Mapping) and effect.get("kind") == "putEnteringCounters" and _mentions_x(effect.get("count")) and \
+                    effect.get("counter") not in OWN_COUNTERS_ELSEWHERE:
+                return str(effect.get("counter"))
+    return None
+
+
+def _counter_lock(rule: Mapping[str, Any]) -> str | None:
+    """"Whenever a player casts a spell with mana value equal to the number of charge counters on this, counter that
+    spell": the counter it reads."""
+    event, effects = rule.get("event") or {}, rule.get("effects") or []
+    if rule.get("kind") != "triggeredAbility" or event.get("kind") != "spellCast" or not event.get("anyPlayer") or len(effects) != 1 or \
+            not isinstance(effects[0], Mapping) or effects[0].get("kind") != "counterSpell" or \
+            (effects[0].get("spell") or {}).get("kind") != "triggeringStackObject":
+        return None
+    where = event.get("where") or {}
+    left, right = where.get("left") or {}, where.get("right") or {}
+    if where.get("kind") != "compare" or where.get("operator") != "==" or left.get("kind") != "manaValueOf" or \
+            right.get("kind") != "countCounters" or (right.get("object") or {}).get("kind") != "self":
+        return None
+    return str(right.get("counter"))
+
+
+def _amassed(rule: Mapping[str, Any]) -> tuple[float, Any] | None:
+    """Amass N (CR 701.47): (N, the Army token it creates when its player controls none)."""
+    count, token = None, None
+    for node in _walk_effects(rule.get("effects")):
+        if node.get("kind") == "putCounters" and _army_counters(node) and (node.get("count") or {}).get("kind") == "integer":
+            count = _number(node["count"].get("value"))
+        elif node.get("kind") == "createTokens" and isinstance(node.get("token"), Mapping) and \
+                "Army" in (node["token"].get("subtypes") or []):
+            token = node["token"]
+    return None if count is None or token is None else (count, token)
+
+
+def _army_counters(node: Mapping[str, Any]) -> bool:
+    return str((node.get("permanent") or {}).get("decisionId") or "").endswith("amassedArmy")
+
+
+def _earthbent(rule: Mapping[str, Any]) -> Any:
+    """Earthbend N: N as the rule writes it (a land its player controls becomes a 0/0 creature with haste that is
+    still a land, with N +1/+1 counters; it comes back tapped when it dies or is exiled). None for another rule."""
+    effects = [e for e in rule.get("effects") or [] if isinstance(e, Mapping)]
+    if not any(e.get("kind") == "emitAbilitySignal" and e.get("abilityId") == "earthbend" for e in effects):
+        return None
+    count = next((e.get("count") for e in effects if _bends_earth(e) and e.get("kind") == "putCounters"), None)
+    if isinstance(count, Mapping) and count.get("kind") == "boundValue":
+        count = next((e.get("value") for e in effects if e.get("kind") == "bind" and e.get("id") == count.get("id")), None)
+    return count
+
+
+def _bends_earth(node: Any) -> bool:
+    if not isinstance(node, Mapping):
+        return False
+    aimed = node.get("object") or node.get("permanent") or node.get("trackedObject") or {}
+    return isinstance(aimed, Mapping) and str(aimed.get("id") or "").startswith("earthbendLand")
 
 
 def _kicker_branch(definition: Mapping[str, Any], path: str) -> str | None:
@@ -513,6 +587,52 @@ def _lifted_condition(rule: Mapping[str, Any]) -> tuple[Any, Mapping[str, Any]]:
     return rule.get("condition"), rule
 
 
+def _looked_cards(rules: Sequence[Any], path: str) -> bool:
+    """The move at `path` is the one of a surveil or a scry (CR 701.25, 701.18): the cards its player chose among
+    those looked at, put away or back on top."""
+    node = _node_at(rules, path)
+    cards = node.get("cards") if isinstance(node, Mapping) else None
+    decision = str(cards.get("decisionId") or "") if isinstance(cards, Mapping) else ""
+    return any(f"{which}{part}" in decision for which in ("surveil", "scry") for part in ("Graveyard", "Bottom", "Top"))
+
+
+def _sacrifices_itself(node: Any) -> bool:
+    return isinstance(node, Mapping) and node.get("kind") == "sacrificePermanent" and \
+        (node.get("permanent") or {}).get("kind") == "self"
+
+
+def _unless_escaped(rules: Sequence[Any], path: str) -> bool:
+    """The effect at `path` is done "unless it escaped" (Uro, Kroxa, Phlage)."""
+    found = re.match(r"(.*)\.then\[\d+\]$", path)
+    condition = (_node_at(rules, found.group(1)) or {}).get("condition") if found else None
+    operand = condition.get("operand") if isinstance(condition, Mapping) and condition.get("kind") == "not" else None
+    return isinstance(operand, Mapping) and operand.get("kind") == "castChoiceMade" and operand.get("choice") == "escape"
+
+
+def _unless_paid(rule: Mapping[str, Any]) -> Mapping[str, Any] | None:
+    """The cost of "sacrifice this unless you pay ..." (echo, an upkeep): a payment tried, then the sacrifice
+    if it was not made. None for any other rule."""
+    effects = [e for e in rule.get("effects") or [] if isinstance(e, Mapping)]
+    if len(effects) != 2 or effects[0].get("kind") != "tryPayCost" or effects[1].get("kind") != "conditional":
+        return None
+    condition, then = effects[1].get("condition") or {}, effects[1].get("then") or []
+    if condition.get("kind") != "costWasPaid" or condition.get("value") is not False or effects[1].get("else") or \
+            condition.get("decisionId") != effects[0].get("id") or len(then) != 1 or not _sacrifices_itself(then[0]):
+        return None
+    cost = effects[0].get("cost")
+    return cost if isinstance(cost, Mapping) else None
+
+
+def _counters_abilities(definition: Mapping[str, Any]) -> bool:
+    """A spell that counters a triggered ability (Stifle, Consign to Memory)."""
+    for rule in definition.get("rules") or []:
+        if isinstance(rule, Mapping) and rule.get("kind") == "spellAbility" and \
+                any(e.get("kind") == "counterStackObject" for e in _walk_effects(rule.get("effects"))) and \
+                "isTriggeredAbility" in repr((rule.get("declaration") or {}).get("decisions")):
+            return True
+    return False
+
+
 def _own_counter(node: Any) -> str | None:
     """The counter kind of a `putCounters` effect or a `removeCounters` cost on its own permanent
     (`self`), one the net does not keep elsewhere (`OWN_COUNTERS_ELSEWHERE`): a charge, a spore.
@@ -599,6 +719,9 @@ def _kind_matches(definition: Mapping[str, Any], keywords: Iterable[str], where:
     ones included), the rest on its card."""
     if not isinstance(where, Mapping):
         return True
+    if not _is_type(definition, "Creature"):
+        # a land or an artifact that became a creature, still what it was
+        definition = {**definition, "typeLine": f"Creature {definition.get('typeLine') or ''}"}
     kind = where.get("kind")
     if kind == "hasKeyword":
         return str(where.get("value")) in set(keywords)

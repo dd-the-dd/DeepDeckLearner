@@ -12,9 +12,10 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from .petri_combat import _strike_steps
-from .petri_ir import RETURNED_AS, _definition, _keywords, _main_deck, _number
+from .petri_ir import PROTECTED, RETURNED_AS, _definition, _keywords, _main_deck, _number
 from .petri_kinds import (
     ANIMATED,
+    EARTH,
     UNKNOWN_KIND,
     UNKNOWN_TOKEN,
     _keyword_kind,
@@ -23,7 +24,7 @@ from .petri_kinds import (
     same_kind,
     toughness_left,
 )
-from .petri_net import PetriNet
+from .petri_net import BIG_GUARD, PetriNet
 from .petri_turn import _set_phase
 from .petri_zones import (
     BATTLEFIELD_ZONES,
@@ -318,7 +319,9 @@ def marking_from_decision(net: PetriNet, decision: Mapping[str, Any], *,
             # a noncreature permanent the Engine shows with a power is a creature now (`_animation`)
             animated = not creature and isinstance(engine_stats, Mapping) and "currentPower" in engine_stats \
                 and (side, name + ANIMATED) in net.kinds
-            if animated:
+            if not creature and plus_on and (side, name + EARTH) in net.kinds:
+                kind, creature = name + EARTH, True  # an earthbent land
+            elif animated:
                 kind, creature = name + ANIMATED, True
             elif not creature and f"fresh:{side}:{name}" in net.places and \
                     (card.get("summoningSick") or card.get("summoningSickness")):
@@ -362,6 +365,8 @@ def marking_from_decision(net: PetriNet, decision: Mapping[str, Any], *,
                 marking[f"loyalty:{side}:{name}"] = marking.get(f"loyalty:{side}:{name}", 0.0) + loyalty
                 marking[f"loyaltyKnown:{side}:{name}"] = 1.0  # `walkers_die`
             for counter, amount in (card.get("counters") or {}).items() if isinstance(card.get("counters"), Mapping) else ():
+                if f"lock:{side}:{name}:{int(_number(amount))}" in net.places:
+                    marking[f"lock:{side}:{name}:{int(_number(amount))}"] += 1  # the mana value it counters (`counter_locks`)
                 if f"pctr:{side}:{name}:{counter}" in net.places:
                     marking[f"pctr:{side}:{name}:{counter}"] += _number(amount)  # its own (`_own_counter`)
             lore = _number((card.get("counters") or {}).get("lore")) if isinstance(card.get("counters"), Mapping) else 0.0
@@ -456,6 +461,12 @@ def marking_from_decision(net: PetriNet, decision: Mapping[str, Any], *,
         step = "firstStrikeDamage"
     _set_phase(marking, net.players, active, step)
     _combat_progress(net, marking, combat, placed, step)
+    for modifier in observation.get("ruleModifiers") or []:
+        # a player with protection from everything until their next turn (The One Ring)
+        if isinstance(modifier, Mapping) and modifier.get("kind") == "protectionFromEverything":
+            held = "me" if str(modifier.get("playerId")) == me_id else "opponent"
+            marking.update({place: BIG_GUARD for source in net.players
+                            if (place := f"prevent:{held}:{source}:{PROTECTED}") in net.places})
     # a regeneration shield on a creature (CR 701.15a): on its kind, when the net reads shields
     for modifier in observation.get("ruleModifiers") or []:
         if isinstance(modifier, Mapping) and modifier.get("kind") == "regenerationShield" and \

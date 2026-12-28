@@ -20,8 +20,10 @@ from .petri_ir import (
     OPTIONAL_EFFECTS,
     OWN_COUNTERS_ELSEWHERE,
     RETURNED_AS,
+    WAS_CAST,
     _copied_keywords,
     _copies_for_each_target,
+    _counter_lock,
     _creature_count_guards,
     _damage_lifegain,
     _destroys_damaged,
@@ -32,17 +34,20 @@ from .petri_ir import (
     _keywords,
     _lifted_condition,
     _mana_added,
+    _mana_value,
     _number,
     _permanent_types,
     _returned_types,
     _threshold_guards,
     _trigger_modes,
+    _unless_paid,
     _walk_effects,
 )
-from .petri_kinds import UNKNOWN_KINDS, power_of, toughness_of
+from .petri_kinds import EARTH, UNKNOWN_KINDS, in_play_places, power_of, toughness_of
 from .petri_net import (
     APPROX_PREFIX,
     BIG_GUARD,
+    ORDER,
     Expr,
     Guard,
     Least,
@@ -55,10 +60,19 @@ from .petri_net import (
     _guard_difference,
     _move_key,
     _renamed_arcs,
+    carried_const,
     const,
     tokens,
 )
-from .petri_zones import BATTLEFIELD_ZONES, ENGINE_STEPS, instant_window, sorcery_window
+from .petri_turn import life_payable
+from .petri_zones import (
+    BATTLEFIELD_ZONES,
+    ENGINE_STEPS,
+    IN_PLAY_ZONES,
+    PRIORITY_MOVES,
+    instant_window,
+    sorcery_window,
+)
 
 LAND_FILTER = {"kind": "cardTypeContains", "value": "Land"}
 
@@ -297,7 +311,7 @@ class AbilitiesBuilder(CastsBuilder):
                 if q == side and info.get("card") == name for zone in ("bf", "new")] \
             if any(isinstance(e, Mapping) and e.get("kind") == "tapPermanent" and
                    (e.get("permanent") or {}).get("kind") == "self" for e in rule.get("effects") or []) else []
-        if not t.outputs and not untaps:
+        if not t.outputs and not untaps and not any(p.startswith("pctr:") for p, _ in ins):
             self.net.unclassified["activated:noProduct"] += 1
         seen: set[tuple[Any, ...]] = set()
         colored = [replace(t, id=f"{t.id}:{color}", outputs=[*t.outputs, (f"mana:{side}:{color}", const(n)),
@@ -576,6 +590,13 @@ class AbilitiesBuilder(CastsBuilder):
             block: tuple[str, Any, bool] | None = None
             if kind == "enterBattlefield" and obj == "self":
                 added = _mana_added(rule)
+                if self.ability_counters and rule.get("condition") is None and modes is None and copied is None:
+                    # a deck here counters triggered abilities (Stifle): the trigger waits where it can be
+                    waits = self.net.place(f"trig:{side}:{name}:{index}", "event", side, "enters")
+                    self.etb[f"{side}:{name}"].append(([], [(waits, const(1))], []))
+                    if len(events or []) == 1:
+                        self._trigger_moves(side, name, index, rule, item, waits, "enters", arcs)
+                    continue
                 if len(added) == 1:
                     # mana it adds as it enters (CR 106.4: it stays in the pool until the step ends)
                     units = added[0][1]
@@ -599,6 +620,8 @@ class AbilitiesBuilder(CastsBuilder):
                         self._trigger_moves(side, name, index, rule, item, waits, "enters", ([], [], []))
                 elif condition is None:
                     self.etb[f"{side}:{name}"].append(arcs)
+                elif condition.get("kind") == "wasCast" and (condition.get("object") or {}).get("kind") == "self":
+                    self.etb_if[f"{side}:{name}"].append((arcs, (WAS_CAST, 1.0)))
                 elif (check := _events_this_turn(condition, side)) is not None:
                     self.etb_if[f"{side}:{name}"].append((arcs, check))
                 else:
@@ -617,6 +640,11 @@ class AbilitiesBuilder(CastsBuilder):
                     self.net.unclassified["trigger:spellCast:targets"] += 1
                 else:
                     self.target_cast_triggers.append((side, name, sides, item, rule))
+                continue
+            if kind == "controlledPermanentManaAbilityActivated":
+                continue  # a mana ability: read on the mana moves (`tapped_creature_mana`)
+            if kind == "stateConditionMet":
+                self._state_trigger(side, name, index, rule, item, arcs)
                 continue
             if kind == "stepBegan":
                 step = ENGINE_STEPS.get(str(item.get("step")), str(item.get("step")))
@@ -876,6 +904,17 @@ class AbilitiesBuilder(CastsBuilder):
                 f"{t.id}:limited", "trigger", side, name, f"{name} trigger (once each turn, already done)",
                 urgent=True, inputs=[(place, const(1))], guards=[Guard(fired, ">=", Lin(0.0, copies, floor=1.0))],
                 provenance={"card": name, "ability": index, "path": f"rules[{index}].triggerLimit", "declined": True}))
+        if isinstance(condition, Mapping) and condition.get("kind") == "sourceNeedsEcho":
+            # echo (CR 702.30): at the first upkeep after it came
+            owed = f"echo:{side}:{name}"
+            t.inputs.append((owed, const(1)))
+            self.net.add(Transition(
+                f"{t.id}:unmet", "trigger", side, name, f"{name} trigger (its echo was paid)",
+                inputs=[(place, const(1))], guards=[Guard(owed, "<=", const(0))],
+                provenance={"card": name, "ability": index, "path": f"rules[{index}].condition"}))
+        cost = _unless_paid(rule)
+        if cost is not None:
+            self._paid_instead(t, side, name, cost)
         counted = self._trigger_condition(condition, side, name)
         if counted is not None:
             # "if <a player> controls no creatures" (an intervening if, CR 603.4): the trigger
@@ -919,6 +958,285 @@ class AbilitiesBuilder(CastsBuilder):
                 for aimed in self.player_variants(transition, side, name):
                     for countered in self.counter_variants(aimed, side, rule):
                         self.net.add(self._event_amount(countered, place, amount))
+
+    def _paid_instead(self, t: Transition, side: str, name: str, cost: Mapping[str, Any]) -> None:
+        """"Sacrifice this unless you pay ...": beside the trigger that sacrifices, the one whose controller pays."""
+        inputs, outputs, guards = list(t.inputs), [arc for arc in t.outputs if not arc[0].startswith("sacReq:")], list(t.guards)
+        generic = None
+        if cost.get("kind") == "payMana":
+            arcs, generic = self.mana_cost_arcs(side, cost.get("manaCost"))
+            inputs += arcs
+        elif cost.get("kind") == "payPlayerCounters":
+            inputs.append((f"counters:{side}", self.quantity(cost.get("count"), side)))
+        elif cost.get("kind") == "payLife":
+            amount = self.quantity(cost.get("amount"), side)
+            outputs.append((f"lifeLost:{side}", amount))
+            guards += life_payable(side, [amount])
+        else:
+            self.net.unclassified[f"unlessPaid:{cost.get('kind')}"] += 1
+            return
+        self.net.add(Transition(f"{t.id}:paid", "trigger", side, name, f"{name} trigger (its cost paid)", inputs=inputs,
+                                outputs=outputs, guards=guards, generic=generic, provenance={**t.provenance, "paid": True}))
+
+    def _state_trigger(self, side: str, name: str, index: int, rule: Mapping[str, Any], item: Mapping[str, Any],
+                       arcs: tuple[list[tuple[str, Expr]], list[tuple[str, Expr]], list[tuple[Mapping[str, Any], str, str]]],
+                       ) -> None:
+        """A state trigger ("when it has no ice counters on it", CR 603.8): it triggers as soon as its condition
+        holds, once until it has left the stack."""
+        read = self.condition_read(item.get("condition"), side, name, index)
+        if read is None:
+            self.net.unclassified[f"stateTrigger:{(item.get('condition') or {}).get('kind')}"] += 1
+            return
+        place = self.net.place(f"trig:{side}:{name}:{index}", "event", side, "its state")
+        request = self.net.place(f"sacReq:{side}:{name}", "rule", side)
+        creature = (side, name) in self.net.kinds
+        there = self._count_guard(side, name, ">=", 1.0) if creature else \
+            Guard(f"bf:{side}:{name}", ">=", Lin(1.0, ((-1.0, f"tapped:{side}:{name}", False),), floor=0.0))
+        self.net.add(Transition(
+            f"state:{side}:{name}:{index}", "trigger", side, name, f"{name} triggers (its state)", urgent=True,
+            outputs=[(place, const(1))],
+            guards=[there, *read[0], Guard(place, "<=", const(0)), Guard(request, "<=", const(0))],
+            provenance={"card": name, "ability": index, "path": f"rules[{index}].event"}))
+        self._trigger_moves(side, name, index, rule, item, place, "its state", arcs)
+
+    def sacrifices_asked(self) -> None:
+        """A permanent an effect of its own sacrifices ("sacrifice it unless it escaped", "at the beginning of
+        the end step, sacrifice this"), as soon as it is asked (`sacReq:`): the one just arrived first, wherever
+        it is; none left, nothing happens. An escaped one is not asked."""
+        for side, name, index in sorted(self.unless_escaped):
+            asked = {f"sacReq:{side}:{name}", f"trig:{side}:{name}:{index}"}
+            for t in self.net.transitions.values():
+                if t.card == name and t.side == side and t.kind == "cast" and "@escape" in t.id:
+                    t.outputs = [arc for arc in t.outputs if arc[0] not in asked]
+        for place in sorted(p for p in self.net.places if p.startswith("sacReq:")):
+            _, side, name = place.split(":", 2)
+            creature = (side, name) in self.net.kinds
+            zones = ("new", "bf", "tapped", *(z for z in IN_PLAY_ZONES if z not in {"new", "bf", "tapped"})) if creature \
+                else ("bf", "tapped")
+            token = name in self.pieces[side]
+            before: list[Guard] = []
+            for zone in zones:
+                here = f"{zone}:{side}:{name}"
+                self.net.add(Transition(
+                    f"sacrifice:{side}:{name}@{zone}", "trigger", side, name, f"{name} is sacrificed", urgent=True,
+                    inputs=[(place, const(1)), (here, const(1)), (f"perms:{side}", const(1)),
+                            *([(f"creatures:{side}", const(1))] if creature else [])],
+                    outputs=[] if token else [(f"gy:{side}:{name}", const(1)), (f"gy:{side}", const(1))],
+                    guards=list(before), provenance={"card": name, "request": place, "from": zone}))
+                before.append(Guard(here, "<=", const(0)))
+            self.net.add(Transition(
+                f"sacrifice:{side}:{name}@none", "trigger", side, name, f"{name} is no longer there", urgent=True,
+                inputs=[(place, const(1))], guards=before, provenance={"card": name, "request": place}))
+
+    def land_copies(self) -> None:
+        """"This becomes a copy of target land" (Thespian's Stage): it is that land from then on, tapped, without
+        the counters that land came with. A legendary one of mine already there: I keep the copy, the other goes to
+        the graveyard (CR 704.5j) with its counters."""
+        for side in self.net.players:
+            for name, definition in sorted(self.definitions[side].items()):
+                rules = definition.get("rules") or []
+                index = next((i for i, r in enumerate(rules) if isinstance(r, Mapping) and
+                              r.get("kind") == "activatedAbility" and
+                              any(isinstance(e, Mapping) and e.get("kind") == "becomeCopyOfPermanent" and
+                                  (e.get("object") or {}).get("kind") == "self" for e in r.get("effects") or [])), None)
+                base = self.net.transitions.get(f"act:{side}:{name}:{index}") if index is not None else None
+                if base is None or not any(p == f"tapped:{side}:{name}" for p, _ in base.outputs):
+                    continue
+                del self.net.transitions[base.id]
+                for land, face in sorted(self.definitions[side].items()):
+                    if land == name or not _is_type(face, "Land") or _is_type(face, "Creature"):
+                        continue
+                    legendary = "Legendary" in str(face.get("typeLine") or "").split("—")[0].split()
+                    outputs = [(f"tapped:{side}:{land}" if p == f"tapped:{side}:{name}" else p, w) for p, w in base.outputs]
+                    for q in self.net.players:
+                        if q != side and land not in self.definitions[q]:
+                            continue
+                        there = Guard(f"bf:{q}:{land}", ">=", Lin(1.0, ((-1.0, f"tapped:{q}:{land}", False),), floor=0.0))
+                        if q == side and legendary:
+                            for zone in ("bf", "tapped"):
+                                self.net.add(replace(
+                                    base, id=f"{base.id}@{land}:{zone}", label=f"{name} becomes {land}, the other one leaves",
+                                    inputs=[*base.inputs, (f"{zone}:{side}:{land}", const(1)), (f"perms:{side}", const(1))],
+                                    outputs=[*outputs, (f"gy:{side}:{land}", const(1)), (f"gy:{side}", const(1))],
+                                    reads=list(base.reads), guards=list(base.guards),
+                                    resets=[*base.resets, *(p for p in self.net.places if p.startswith(f"pctr:{side}:{land}:"))],
+                                    transfers=list(base.transfers), provenance={**base.provenance, "target": land}))
+                        else:
+                            self.net.add(replace(
+                                base, id=f"{base.id}@{land}{'' if q == side else ':theirs'}", label=f"{name} becomes {land}",
+                                inputs=list(base.inputs), outputs=list(outputs), reads=list(base.reads),
+                                guards=[*base.guards, there], resets=list(base.resets), transfers=list(base.transfers),
+                                provenance={**base.provenance, "target": land}))
+
+    def amasses(self) -> None:
+        """Amass (CR 701.47): the Army a player controls gets the +1/+1 counters, one created first if there is
+        none; one counter at a time, at once (`amassReq:side:Army`)."""
+        for place in sorted(p for p in self.net.places if p.startswith("amassReq:")):
+            _, side, army = place.split(":", 2)
+            zones = in_play_places(self.net, side, army)
+            grown = [(f"boost:{side}:{army}", carried_const(1)), (f"tough:{side}:{army}", carried_const(1)),
+                     (self.net.place(f"ctr:{side}:{army}", "rule", side), const(1))]
+            prov = {"card": army, "request": place}
+            self.net.add(Transition(
+                f"amass:{side}:{army}:new", "trigger", side, army, f"{side} creates {army}", urgent=True, inputs=[(place, const(1))],
+                outputs=[(f"creatures:{side}", const(1)), (f"perms:{side}", const(1)), (f"new:{side}:{army}", const(1)), *grown,
+                         *self._tokens_enter(side, army, const(1), {"Creature"})],
+                guards=[Guard(z, "<=", const(0)) for z in zones], provenance=dict(prov)))
+            self._count_guards.append((there := Guard(zones[0], ">=", const(1)), side, army, 1.0))
+            self.net.add(Transition(
+                f"amass:{side}:{army}:grows", "trigger", side, army, f"{army} gets a counter", urgent=True,
+                inputs=[(place, const(1))], outputs=list(grown), guards=[there], provenance=dict(prov)))
+
+    def earthbends(self) -> None:
+        """Earthbend N (`earthReq:side`, `earthSize:side`): a land of its player's, tapped or not, becomes a 0/0
+        creature with haste that is still a land (its kind `land+earth`, which keeps its mana and other abilities),
+        with N +1/+1 counters; one already bent gets N more."""
+        for side in self.net.players:
+            request, size = f"earthReq:{side}", f"earthSize:{side}"
+            if request not in self.net.places:
+                continue
+            lands = [str(info["card"]) for (q, kind), info in sorted(self.net.kinds.items()) if q == side and kind.endswith(EARTH)]
+            held: list[str] = []
+            for land in lands:
+                kind = land + EARTH
+                grown = [(f"boost:{side}:{kind}", tokens(size)), (f"tough:{side}:{kind}", tokens(size)),
+                         (self.net.place(f"ctr:{side}:{kind}", "rule", side), tokens(size))]
+                for zone in ("bf", "tapped"):
+                    here = f"{zone}:{side}:{land}"
+                    held.append(here)
+                    self.net.add(Transition(
+                        f"earthbend:{side}:{land}{'' if zone == 'bf' else '@' + zone}", "trigger", side, None, f"{land} is earthbent",
+                        inputs=[(request, const(1)), (here, const(1))], resets=[size],
+                        outputs=[(f"{zone}:{side}:{kind}", const(1)), (f"creatures:{side}", const(1)), *grown],
+                        provenance={"target": land, "request": request}))
+                self._count_guards.append((there := Guard(f"bf:{side}:{kind}", ">=", const(1)), side, kind, 1.0))
+                held.append(f"bf:{side}:{kind}")
+                self.net.add(Transition(
+                    f"earthbend:{side}:{kind}", "trigger", side, None, f"{land} is earthbent again", inputs=[(request, const(1))],
+                    outputs=list(grown), guards=[there], resets=[size], provenance={"target": land, "request": request}))
+                self._earth_moves(side, land)
+            self.net.add(Transition(
+                f"earthbend:{side}:none", "trigger", side, None, f"{side} has no land to earthbend", urgent=True,
+                inputs=[(request, const(1))], resets=[size], guards=[Guard(p, "<=", const(0)) for p in held],
+                provenance={"request": request}))
+            for t in self.net.transitions.values():
+                if t.kind == "pass" or t.kind in PRIORITY_MOVES and t.side is not None:
+                    t.guards.append(Guard(request, "<=", const(0), ORDER))
+
+    def _earth_moves(self, side: str, land: str) -> None:
+        """The mana and activated abilities of a land, by the creature it is once earthbent."""
+        kind = land + EARTH
+        to = {f"{zone}:{side}:{land}": f"{zone}:{side}:{kind}" for zone in ("bf", "tapped")}
+        for t in list(self.net.transitions.values()):
+            if t.kind not in {"mana", "activate"} or t.side != side or t.card != land or \
+                    not any(p in to for p, _ in (*t.inputs, *t.reads)):
+                continue
+            moved = replace(t, id=f"{t.id}^{kind}", label=f"{t.label} (earthbent)", inputs=_renamed_arcs(t.inputs, to),
+                            outputs=_renamed_arcs(t.outputs, to), reads=_renamed_arcs(t.reads, to), guards=list(t.guards),
+                            resets=list(t.resets), transfers=list(t.transfers), provenance={**t.provenance, "sourceKind": kind})
+            if any(p in to.values() for p, _ in moved.inputs) and not any(p in to.values() for p, _ in moved.outputs):
+                moved.inputs.append((f"creatures:{side}", const(1)))  # it leaves the battlefield
+            self.net.add(moved)
+
+    def earth_returns(self) -> None:
+        """An earthbent land that dies or is exiled comes back tapped, a land only."""
+        for t in list(self.net.transitions.values()):
+            for side, kind, zone in self._leaving(t):
+                land = str((self.net.kinds.get((side, kind)) or {}).get("card"))
+                if not kind.endswith(EARTH) or zone not in {"gy", "exile"}:
+                    continue
+                back = self.net.place(f"earthBack:{side}:{land}:{zone}", "rule", side)
+                t.outputs.append((back, const(1)))
+                if f"{back}:return" in self.net.transitions:
+                    continue
+                entered = self.enter_arcs(side, land, self.definitions[side][land])
+                from_zone = [(f"gy:{side}:{land}", const(1)), (f"gy:{side}", const(1))] if zone == "gy" else \
+                    [(f"exile:{side}", Least(const(1), tokens(f"exile:{side}")))]
+                self._picked_enter(self.net.add(Transition(
+                    f"{back}:return", "return", side, land, f"{land} returns tapped", urgent=True,
+                    inputs=[(back, const(1)), *from_zone],
+                    outputs=[(f"tapped:{side}:{land}" if p == f"bf:{side}:{land}" else p, w) for p, w in entered],
+                    provenance={"card": land, "returns": land, "picks": land})))
+
+    def tapped_creature_mana(self) -> None:
+        """"Whenever you tap a creature for mana, add an additional {G}" (a triggered mana ability, CR 605.1b: it
+        does not use the stack): each mana move that taps a creature adds it, once per copy of the card in play."""
+        for side in self.net.players:
+            for name, definition in sorted(self.definitions[side].items()):
+                for rule in definition.get("rules") or []:
+                    event = rule.get("event") or {} if isinstance(rule, Mapping) else {}
+                    if event.get("kind") != "controlledPermanentManaAbilityActivated":
+                        continue
+                    where, added = event.get("where") or {}, _mana_added(rule)
+                    if where != {"kind": "cardTypeContains", "value": "Creature"} or len(added) != 1:
+                        self.net.unclassified["trigger:controlledPermanentManaAbilityActivated"] += 1
+                        continue
+                    copies = self.on_battlefield(side, name).terms
+                    for t in self.net.transitions.values():
+                        if t.kind == "mana" and t.side == side and any(
+                                p.startswith(f"tapped:{side}:") and (side, p.split(":", 2)[2]) in self.net.kinds for p, _ in t.outputs):
+                            units = added[0][1]
+                            t.outputs += [*((f"mana:{side}:{c}", Lin(0.0, tuple((n, p, False) for _, p, _ in copies))) for c, n in units.items()),
+                                          (f"mana:{side}", Lin(0.0, tuple((sum(units.values()), p, False) for _, p, _ in copies)))]
+
+    def counter_locks(self) -> None:
+        """"Whenever a player casts a spell with mana value equal to the number of charge counters on this, counter it"
+        (`_counter_lock`): one place per mana value a spell here has (`lock:side:card:n`: its copies with n counters);
+        no spell of that mana value is cast by anyone while one is there. It would only be lost: the casts made for
+        what they trigger are left out."""
+        locks = [(side, name) for side in self.net.players for name, definition in sorted(self.definitions[side].items())
+                 if any(isinstance(r, Mapping) and _counter_lock(r) is not None for r in definition.get("rules") or [])]
+        if not locks:
+            return
+        most = int(max(_mana_value(d) for side in self.net.players for d in self.definitions[side].values()))
+        places = {(lock, n): self.net.place(f"lock:{lock[0]}:{lock[1]}:{n}", "rule", lock[0])
+                  for lock in locks for n in range(most + 1)}
+        for t in self.net.transitions.values():
+            if t.kind == "cast" and (t.side, t.card) in locks and (n := t.provenance.get("x")) is not None and int(n) <= most:
+                t.outputs.append((places[((str(t.side), str(t.card)), int(n))], const(1)))
+            for side, kind, _ in self._leaving(t):
+                if (side, kind) in locks:
+                    t.resets += [places[((side, kind), n)] for n in range(most + 1)]
+            if t.kind != "cast" or t.side is None or (definition := self.definitions[t.side].get(str(t.card))) is None or \
+                    "cantBeCountered" in repr(definition.get("rules")):
+                continue
+            value = int(_mana_value(definition) + str(definition.get("manaCost") or "").count("{X}") * float(t.provenance.get("x") or 0))
+            t.guards += [Guard(places[(lock, value)], "<=", const(0), "prohibition") for lock in locks if value <= most]
+
+    def countered_triggers(self) -> None:
+        """A spell that counters a triggered ability (Stifle): one cast per trigger that can wait, which it takes
+        away. A trigger with nothing to choose resolves at once (`forced_triggers`) unless its opponent or its
+        controller holds such a spell: it then waits, no step ending before it is resolved or countered."""
+        if not self.ability_counters:
+            return
+        waiting: dict[str, list[Transition]] = defaultdict(list)
+        for t in self.net.transitions.values():
+            for p, _ in t.inputs:
+                if p.startswith("trig:") and t.kind == "trigger":
+                    waiting[p].append(t)
+        answers = [t for t in self.net.transitions.values() if t.kind == "cast" and t.side is not None and
+                   (t.side, str(t.card)) in self.ability_counters]
+        for t in answers:
+            for place in sorted(waiting):
+                self.net.add(replace(
+                    t, id=f"{t.id}@{place}", label=f"{t.label}, countering {place.split(':', 2)[2]}'s trigger",
+                    inputs=[*t.inputs, (place, const(1))], outputs=list(t.outputs), reads=list(t.reads), guards=list(t.guards),
+                    resets=list(t.resets), transfers=list(t.transfers), provenance={**t.provenance, "countersTrigger": place}))
+        held = [f"hand:{side}:{name}" for side, name in sorted(self.ability_counters)]
+        none = Guard(held[0], "<=", Lin(0.0, tuple((-1.0, p, False) for p in held[1:]), floor=-BIG_GUARD))
+        some = Guard(held[0], ">=", Lin(1.0, tuple((-1.0, p, False) for p in held[1:]), floor=-BIG_GUARD))
+        waits = []
+        for place, moves in sorted(waiting.items()):
+            waits.append(Guard(place, "<=", const(0), ORDER))
+            for t in moves:
+                if t.urgent:
+                    t.guards.append(none)
+                    self.net.add(replace(t, id=f"{t.id}~answerable", urgent=False, guards=[*t.guards[:-1], some],
+                                         inputs=list(t.inputs), outputs=list(t.outputs), reads=list(t.reads),
+                                         resets=list(t.resets), transfers=list(t.transfers), provenance=dict(t.provenance)))
+        for t in self.net.transitions.values():
+            if t.kind == "pass":
+                t.guards.extend(waits)
 
     def _enter_places(self, side: str, name: str, index: int, item: Mapping[str, Any],
                       rule: Mapping[str, Any]) -> dict[str, str]:
@@ -1282,6 +1600,8 @@ class AbilitiesBuilder(CastsBuilder):
             inputs += list(ins)
             outputs += list(outs)
         for k, ((ins, outs, more), (place, least)) in enumerate(self.etb_if.get(f"{side}:{card}") or []):
+            if place == WAS_CAST:
+                continue  # (it was not cast)
             outputs.append((self._pending_enter(side, card, f"if{k}", ins, outs, more, condition=(place, least)),
                             const(1)))
         return inputs, outputs

@@ -11,10 +11,12 @@ from dataclasses import replace
 from itertools import combinations
 from typing import Any
 
+from .game_pieces import in_order
 from .graph import other
 from .petri_build_attachments import AttachmentsBuilder
 from .petri_ir import (
     GRAVEYARD_CASTS,
+    WAS_CAST,
     X_DECISION,
     _controller_of_self,
     _event_cost,
@@ -32,11 +34,12 @@ from .petri_ir import (
     _split_faces,
     _toughness,
     _walk_effects,
+    _x_counters,
     _x_entering,
     _x_in_costs,
 )
 from .petri_kinds import UNKNOWN_KINDS, _present
-from .petri_net import Expr, Guard, Lin, Transition, _bind_arcs, _bind_expr, const
+from .petri_net import Expr, Guard, Lin, Transition, _bind_arcs, _bind_expr, const, tokens
 from .petri_turn import life_payable
 from .petri_zones import IDLE_ZONES, instant_window, sorcery_window
 
@@ -382,7 +385,7 @@ class CastsBuilder(AttachmentsBuilder):
         if escalate is not None:
             useful = [mode for mode in options if self._mode_reads(side, name, definition, decision, mode)]
             sets += [chosen for k in range(max(2, least), min(most, len(useful)) + 1)
-                     for chosen in combinations(useful, k)][:MAX_MODE_SETS]
+                     for chosen in combinations(useful, k) if in_order(chosen)][:MAX_MODE_SETS]
         for chosen in sets:
             more = float(len(chosen) - 1)
             mana, paid, discarded = escalate if escalate is not None and more else ("", [], [])
@@ -499,7 +502,7 @@ class CastsBuilder(AttachmentsBuilder):
             outputs=[(f"storm:{side}", const(1)), *[(f"lifeLost:{side}", w) for _, w in life], *paid_out],
             provenance={"card": name, "path": "manaCost",
                         **({"mode": "+".join(sorted(self._only_mode[1]))} if self._only_mode else {}),
-                        **({"modes": sorted(self._only_mode[1])} if self._only_mode and len(self._only_mode[1]) > 1
+                        **({"modes": sorted(mode.split("*")[0] for mode in self._only_mode[1])} if self._only_mode and len(self._only_mode[1]) > 1
                            else {}),
                         **({"faceOf": card} if card and card != name else {}),  # a face of the card `card`
                         **({"modePlayers": players} if players else {}),
@@ -532,6 +535,8 @@ class CastsBuilder(AttachmentsBuilder):
                 picks += more
         if permanent:
             t.outputs += self.enter_arcs(side, name, definition, cast=True)
+            if (charged := _x_counters(definition)) is not None:
+                t.outputs.append((self.net.place(f"pctr:{side}:{name}:{charged}", "counter", side), tokens(f"bound:chosen:{X_DECISION}")))
             for place in [] if self._quiet or always else self.etb.get(f"{side}:{name}", []):
                 ins, outs, more = place
                 t.inputs += ins
@@ -553,10 +558,11 @@ class CastsBuilder(AttachmentsBuilder):
         x_in_cost = str(definition.get("manaCost") or "").count("{X}") \
             if _spell_x(definition) and not any(_mentions_x(edge.get("quantity")) for edge, _, _ in picks) else 0
         # the mana it adds: one cast per choice of its colours
-        made_mana = [(tag, [(p, _with_copies(w, side)) for p, w in arcs] if storm else arcs)
-                     for tag, arcs in self.spell_mana_arcs(side, card or name, spell_rules)]
-        bases = [replace(t, id=t.id + tag, outputs=[*t.outputs, *arcs]) for tag, arcs in made_mana]
-        aimless = aimless and not any(arcs for _, arcs in made_mana)
+        made_mana = [(tag, [(p, _with_copies(w, side)) for p, w in arcs] if storm else arcs, guards)
+                     for tag, arcs, guards in self.spell_mana_arcs(side, card or name, spell_rules)]
+        bases = [replace(t, id=t.id + tag, outputs=[*t.outputs, *arcs], guards=[*t.guards, *guards])
+                 for tag, arcs, guards in made_mana]
+        aimless = aimless and not any(arcs for _, arcs, _ in made_mana)
         for chosen, numbers in [case for base in bases
                                 for case in self.chosen_variants(base, side, spell_rules, x_in_cost=x_in_cost)]:
             self._chosen = numbers  # the targets' damage reads the chosen number too
@@ -791,6 +797,14 @@ class CastsBuilder(AttachmentsBuilder):
             return [(t, picks)]
         cases = [(t, list(picks))]
         for (ins, outs, more), (place, least) in self.etb_if.get(f"{side}:{name}", []):
+            if place == WAS_CAST:
+                # "if you cast it": what the card's own cast does, and no other way in
+                if t.kind == "cast" and t.card == name:
+                    for case, case_picks in cases:
+                        case.inputs += ins
+                        case.outputs += outs
+                        case_picks += more
+                continue
             split = []
             for case, case_picks in cases:
                 met = Transition(

@@ -21,8 +21,10 @@ from typing import Any
 from .petri_ir import (
     COLOR_LETTERS,
     EVENT_AMOUNTS,
+    OWN_COUNTERS_ELSEWHERE,
     RETURNED_AS,
     X_DECISION,
+    _counters_abilities,
     _event_cost,
     _is_type,
     _keywords,
@@ -280,6 +282,23 @@ def _token_extra(weight: Expr) -> bool:
     """The part of an arc that is there only with a token multiplier (`BuilderCore.times_tokens`)."""
     return isinstance(weight, Least) and isinstance(weight.b, Lin) and \
         any(place.startswith(TOKEN_TIMES) for _, place, _ in weight.b.terms)
+
+
+def _counters_entered_with(definition: Mapping[str, Any]) -> list[tuple[str, float]]:
+    """The counters a permanent enters with whatever happens (two depletion counters, three mining counters):
+    (kind, number), but the kinds the net keeps elsewhere."""
+    out = []
+    for rule in definition.get("rules") or []:
+        event = (rule.get("event") or {}) if isinstance(rule, Mapping) and rule.get("kind") == "replacementEffect" else {}
+        if event.get("kind") != "wouldEnterBattlefield" or (event.get("object") or {}).get("kind") != "self" or \
+                rule.get("condition"):
+            continue
+        for effect in rule.get("replacement") or []:
+            if isinstance(effect, Mapping) and effect.get("kind") == "putEnteringCounters" and \
+                    effect.get("counter") not in OWN_COUNTERS_ELSEWHERE and \
+                    (effect.get("count") or {}).get("kind") == "integer":
+                out.append((str(effect.get("counter")), _number(effect["count"].get("value"))))
+    return out
 
 
 class BuilderCore:
@@ -651,6 +670,9 @@ class BuilderCore:
         self.convoke_colors: dict[str, set[str]] = defaultdict(set)
         """Per side with a convoke spell: the colours of its convoke spells' pips (`convoke_taps`)."""
         self.spent_counters: set[str] = set()
+        self.unless_escaped: set[tuple[str, str, int]] = set()
+        self.ability_counters = {(side, name) for side in ("me", "opponent") for name, d in self.definitions[side].items()
+                                 if _counters_abilities(d)}
         """The `pctr:` places (`_own_counter`) a cost of their permanent's controller removes
         counters from: the counters a proliferate adds to (`proliferates`)."""
         """The number each `chooseNumber` binding takes in the variant being built (`chosen_variants`)."""
@@ -1040,6 +1062,11 @@ class BuilderCore:
             if _is_type(definition, card_type):
                 arcs.append((f"{place}:{side}", const(1)))
         arcs += self.net.cards.get(f"{side}:{name}", {}).get("presence", [])
+        arcs += [(self.net.place(f"pctr:{side}:{name}:{counter}", "counter", side), const(n))
+                 for counter, n in _counters_entered_with(definition)]
+        if any(isinstance(r, Mapping) and (r.get("condition") or {}).get("kind") == "sourceNeedsEcho"
+               for r in definition.get("rules") or []):
+            arcs.append((self.net.place(f"echo:{side}:{name}", "rule", side, conserved=False), const(1)))
         printed = _starting_loyalty(definition)
         if _is_type(definition, "Planeswalker") and printed is not None:
             arcs += [(self.net.place(f"loyalty:{side}:{name}", "counter", side), const(float(printed))),

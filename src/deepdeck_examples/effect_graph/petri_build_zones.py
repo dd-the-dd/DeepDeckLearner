@@ -8,7 +8,7 @@ known order of a library's top cards.
 from __future__ import annotations
 
 import re
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import replace
 from typing import Any
@@ -19,6 +19,7 @@ from .petri_build_core import (
 )
 from .petri_build_targets import TargetsBuilder
 from .petri_ir import (
+    WAS_CAST,
     _is_type,
     _kicker_branch,
     _mana_value,
@@ -430,6 +431,8 @@ class ZonesBuilder(TargetsBuilder):
                 entering.append((card, entries, stolen is not None))
             for k, ((ins, outs, more), (place, least)) in enumerate(
                     (self.etb_if.get(f"{owner}:{card}") or []) if owner else []):
+                if place == WAS_CAST:
+                    continue  # (it was not cast)
                 # an enter trigger with a condition ("if ..., "): it waits on the stack and
                 # does its effect if the condition holds as it resolves, else nothing (CR 603.4)
                 conditioned.append(self._pending_enter(str(t.side), card, f"if{k}", ins, outs, more,
@@ -824,6 +827,45 @@ class ZonesBuilder(TargetsBuilder):
             if t.kind == "pass" or t.kind in PRIORITY_MOVES and t.side is not None:
                 t.guards.extend(waits)  # (part of the resolution: nobody has priority until the last one)
 
+    def look_requests(self) -> None:
+        """Surveil and scry (CR 701.25, 701.18), one card looked at after another: put in the graveyard (or on the
+        bottom), or kept on top with the ones under it. Which card it is, the net does not say (a known top card,
+        `known_library_order`, is itself): the choice is made there without seeing it, so a proof never counts on
+        it; `turn_tree` sees each card of the order it plays. Before the draws of the ability, unless they come
+        first ("draw a card, then surveil 1"); nobody has priority until it is done."""
+        requests = sorted(p for p in self.net.places if p.startswith("lookReq:"))
+        waits = [Guard(place, "<=", const(0), ORDER) for place in requests]
+        first: dict[str, list[Guard]] = defaultdict(list)
+        for place in requests:
+            _, q, which, when = place.split(":")
+            library, base = f"lib:{q}", f"look:{q}:{which}:{when}"
+            if when == "first":
+                first[f"drawReq:{q}"].append(Guard(place, "<=", const(0), ORDER))
+            after = [Guard(f"drawReq:{q}", "<=", const(0), ORDER)] if when == "then" and f"drawReq:{q}" in self.net.places else []
+            self.net.add(Transition(
+                f"{base}:none", "look", q, None, f"{q} has no card left to look at", inputs=[(place, tokens(place))],
+                guards=[Guard(library, "<=", const(0)), Guard(place, ">=", const(1)), *after], urgent=True,
+                provenance={"request": place}))
+            self.net.add(Transition(
+                f"{base}:keep", "look", q, None, f"{q} keeps the cards on top", inputs=[(place, tokens(place))],
+                guards=[Guard(place, ">=", const(1)), Guard(library, ">=", const(1)), *after],
+                provenance={"request": place, "looks": which, "keeps": True}))
+            one: Expr = const(1)
+            self.net.add(Transition(
+                f"{base}:away", "look", q, None,
+                f"{q} puts the top card {'into the graveyard' if which == 'surveil' else 'on the bottom'}",
+                inputs=[(place, const(1)), *([(library, one)] if which == "surveil" else [])],
+                outputs=[(f"libOut:{q}", one), (f"gy:{q}", one)] if which == "surveil" else [],
+                guards=[*after, *([Guard(library, ">=", const(1))] if which == "scry" else [])],
+                provenance={"request": place, "looks": which, **({"toBottom": q} if which == "scry" else {})}))
+        if not requests:
+            return
+        for t in self.net.transitions.values():
+            if t.kind == "pass" or t.kind in PRIORITY_MOVES and t.side is not None:
+                t.guards.extend(waits)
+            for request in {p for p, _ in t.inputs if p in first}:
+                t.guards.extend(first[request])
+
     def later_triggers(self) -> None:
         """A delayed trigger that stands on its own ("draw a card at the beginning of the next turn's upkeep", CR
         603.7): it waits (`later:side:card:path`), the pass into its step fires it, and its effects are then those
@@ -1003,6 +1045,14 @@ class ZonesBuilder(TargetsBuilder):
             forget = [place for level in stack for place in level] + [known]
             for t in list(self.net.transitions.values()):
                 top = t.provenance.get("toTop")
+                if t.provenance.get("toBottom") == side:
+                    # the top card goes to the bottom: the known ones rise
+                    transfers, resets = shift(1)
+                    seen = f"libSeen:{side}"
+                    t.inputs += [(known, Least(const(1), tokens(known))), (seen, Least(const(1), tokens(seen)))]
+                    t.transfers += transfers
+                    t.resets += resets
+                    continue
                 if t.provenance.get("topHidden") == side:
                     t.resets += forget  # a card nobody named here is on top: what lies under it is not drawn next
                     continue
@@ -1178,18 +1228,21 @@ class ZonesBuilder(TargetsBuilder):
             self._picked_enter(t)
 
     def artifacts_leave(self) -> None:
-        """An artifact creature that leaves the battlefield (it dies in combat, it is destroyed,
-        sacrificed, exiled or bounced) leaves its controller's artifact count too, as it entered
-        it (`enter_arcs`); a land that is a creature (`_animation`) its land count. Run once every
-        move that takes a creature away is built."""
+        """An artifact or a land that leaves the battlefield (a creature or not: destroyed, sacrificed,
+        exiled or bounced) leaves its controller's artifact or land count too, as it entered it
+        (`enter_arcs`). Run once every move that takes a permanent away is built."""
         for t in self.net.transitions.values():
+            gone: Counter[str] = Counter()
             for side, kind, _ in self._leaving(t):
                 info = self.net.kinds.get((side, kind))
                 definition = self.definitions.get(side, {}).get(str((info or {}).get("card") or kind)) or {}
-                for card_type, count in (("Artifact", f"artifacts:{side}"), ("Land", f"lands:{side}")):
-                    if info is None or not _is_type(definition, card_type) or any(p == count for p, _ in t.inputs):
-                        continue
-                    t.inputs.append((count, Least(const(1), tokens(count))))
+                gone.update(count for card_type, count in (("Artifact", f"artifacts:{side}"), ("Land", f"lands:{side}"))
+                            if _is_type(definition, card_type) and count in self.net.places)
+            for count, leaving in gone.items():
+                taken = [w.constant() for p, w in t.inputs if p == count]
+                missing = 0.0 if None in taken else leaving - sum(w for w in taken if w is not None)
+                if missing > 0:
+                    t.inputs.append((count, Least(const(missing), tokens(count))))
 
     def left_this_turn(self) -> None:
         """Every move that takes a permanent of a player's off the battlefield counts it in that

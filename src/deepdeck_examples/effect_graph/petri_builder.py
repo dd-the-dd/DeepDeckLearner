@@ -14,7 +14,9 @@ from .graph import other
 from .petri_build_lines import LinesBuilder
 from .petri_ir import (
     _animation,
+    _counter_lock,
     _damage_lifegain,
+    _earthbent,
     _effect_paths,
     _is_type,
     _keywords,
@@ -27,6 +29,7 @@ from .petri_ir import (
 from .petri_kinds import (
     ANIMATED,
     COMBAT_KEYWORDS,
+    EARTH,
     LIFE_ON_DAMAGE,
     UNKNOWN_KINDS,
     in_play_places,
@@ -81,6 +84,8 @@ class NetBuilder(LinesBuilder):
                     # that puts them)
                     if (own := _own_counter(node)) is not None:
                         self.net.place(f"pctr:{side}:{name}:{own}", "counter", side)
+                    if node.get("kind") == "grantPlayerProtection" and node.get("from") == ["everything"]:
+                        self.protections(side)  # (there before any damage is read)
                 self.net.cards[f"{side}:{name}"] = {"presence": [], "power": _power(definition),
                                                     "creature": _is_type(definition, "Creature"),
                                                     "land": _is_type(definition, "Land"),
@@ -108,6 +113,11 @@ class NetBuilder(LinesBuilder):
                     self.net.kinds[(side, creature)].update(base=name, animated=True)
             for unknown in UNKNOWN_KINDS:
                 register_kind(self.net, side, unknown, power=0.0, toughness=1.0)
+            if any(_earthbent(rule) is not None for definition in self.definitions[side].values()
+                   for rule in definition.get("rules") or [] if isinstance(rule, Mapping)):
+                for name, definition in self.definitions[side].items():
+                    if _is_type(definition, "Land") and not _is_type(definition, "Creature") and name not in self.borrowed[side]:
+                        register_kind(self.net, side, name + EARTH, power=0.0, toughness=0.0, keywords=("haste",), card=name)
         self.copy_token_kinds()
         self.base_kinds = frozenset(self.net.kinds)
         for (side, kind), info in self.seed_kinds.items():
@@ -146,7 +156,7 @@ class NetBuilder(LinesBuilder):
             for name, definition in self.definitions[side].items():
                 rules = [r for r in definition.get("rules") or [] if isinstance(r, Mapping)]
                 for index, rule in enumerate(rules):
-                    if rule.get("kind") == "triggeredAbility" and not _damage_lifegain(rule):
+                    if rule.get("kind") == "triggeredAbility" and not _damage_lifegain(rule) and _counter_lock(rule) is None:
                         self.trigger(side, name, index, rule)
         for side in ("me", "opponent"):
             for name, definition in self.definitions[side].items():
@@ -196,6 +206,7 @@ class NetBuilder(LinesBuilder):
         add_control_net(self.net)
         self.later_triggers()
         self.target_mana_values()
+        self.converge_targets()
         self.blocked_targets()
         self.sweep_fates()
         self.convoke_taps()
@@ -203,6 +214,11 @@ class NetBuilder(LinesBuilder):
         self.blocked_grants()
         self.proliferates()
         self.sagas()
+        self.land_copies()
+        self.amasses()
+        self.earthbends()
+        self.tapped_creature_mana()
+        self.sacrifices_asked()
         self.edicts()
         self.attack_restrictions()
         self.power_block_restrictions()
@@ -224,6 +240,8 @@ class NetBuilder(LinesBuilder):
         self.left_this_turn()
         self.activation_gates()
         self.mana_while()
+        self.mana_counted()
+        self.emptied_sources()
         self.stay_tapped()
         keepable = self.keepable_spells()
         self.held_targets()
@@ -236,6 +254,8 @@ class NetBuilder(LinesBuilder):
         self.draws_at_once()
         self.discard_requests()
         self.put_back_requests()
+        self.look_requests()
+        self.player_protection()
         self.dredges()
         self.delayed_exile_moves()
         self.undying_returns()
@@ -243,6 +263,7 @@ class NetBuilder(LinesBuilder):
         self.damage_signals()
         self.delayed_return_moves()
         self.delayed_flicker_moves()
+        self.earth_returns()
         self.leaving_kinds()
         self.zone_change_signals()
         self.attached_death_signals()
@@ -256,6 +277,7 @@ class NetBuilder(LinesBuilder):
         self.known_library_order()
         self.unseen_draws()
         self.forced_triggers()
+        self.countered_triggers()
         self.attach_at_once()
         self.untaps_at_once()
         self.symbol_ways()
@@ -267,6 +289,7 @@ class NetBuilder(LinesBuilder):
         self.self_pumps_shared()
         self.lost_players_triggers()
         self.delves()
+        self.graveyard_leave_counters()
         self.attacks_declared_first()
         self.conditions_read_after_costs()
         self.marks_follow()
@@ -288,6 +311,7 @@ class NetBuilder(LinesBuilder):
         self.restricted_mana()
         self.mana_kept()
         self.searches_forgotten()
+        self.counter_locks()
         self.stack_waits()
         self.draws_atomic()
         for side in self.net.players:

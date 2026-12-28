@@ -45,7 +45,7 @@ from .phase_clock import PhaseClock
 
 PLANNED = frozenset({"priority", "attackers", "blockers"})
 NOT_ACTIONS = frozenset({"mana", "trigger", "draw", "discard", "delve", "hit", "strike", "die", "lose", "claim",
-                         "attach", "putBack"})
+                         "attach", "putBack", "look"})
 """Plan steps the Engine does by itself (mana is paid inside a cast's action; an Equipment
 attaches as its equip ability resolves, to the creature the activation targeted)."""
 PASSES = frozenset({"pass", "resolve"})
