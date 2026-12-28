@@ -20,6 +20,7 @@ from typing import Any
 
 from deepdeck_agent import Card, Game
 
+from .own_subtypes import own_subtypes
 from .strategic_graph import mana_value
 
 ZONES = ("hand", "library", "graveyard", "battlefield", "exile")
@@ -258,7 +259,8 @@ def matches_card(card: Card | Mapping[str, Any], expression: Mapping[str, Any]) 
         return str(expression["value"]).casefold() in _type_line(card).casefold()
     if kind == "subtypeContains":
         subtypes = _type_line(card).partition("—")[2].casefold().split()
-        return str(expression["value"]).casefold() in subtypes
+        wanted = str(expression["value"]).casefold()
+        return wanted in subtypes or wanted in [s.casefold() for s in own_subtypes(_field(card, "rules"))]
     if kind == "nameEquals":
         return _name(card).casefold() == str(expression["value"]).casefold()
     if kind == "isLegendary":

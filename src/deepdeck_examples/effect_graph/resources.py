@@ -51,6 +51,11 @@ class Source:
     made: float
     lasts: bool
     """It is there again next turn; off: used up, or it does not untap."""
+    counted: tuple[tuple[float, Expr], ...] = ()
+    """What it makes besides, counted on the position ("{C} for each Locus on the battlefield")."""
+
+    def at(self, marking: Mapping[str, float]) -> float:
+        return self.made + sum(sign * w.value(marking) for sign, w in self.counted) if self.counted else self.made
 
 
 @dataclass
@@ -111,6 +116,13 @@ class Resources:
                                          for _, p, _ in getattr(g, "terms", ())),
                                        *(p for p, _ in way.asks), *(g.place for g in way.guards))})
         """The places a cost reads: taxes, reductions, what a way to cast a card asks for."""
+        found = [(q, s) for q, kinds in self.sources.items() for sources in kinds.values() for s in sources]
+        self._read = sorted({*self._read, *(p for _, s in found for _, w in s.counted for _, p, _ in getattr(w, "terms", ()))})
+        self._raises = {q: {p.split(":", 2)[2] for side, s in found if side == q
+                            for place in (*(p for _, w in s.counted for _, p, _ in getattr(w, "terms", ())),
+                                          *(p for g in s.move.guards for p in (g.place, *(x for _, x, _ in getattr(g.rhs, "terms", ())))))
+                            for p in (place,) if p.startswith((f"bf:{q}:", f"tapped:{q}:"))} for q in net.players}
+        """Per side, the permanents a source counts or asks for: one more may raise what the others make."""
 
     def _way(self, q: str, card: str, t: Transition) -> None:
         """One more way to cast `card`; those that differ only by the card they take are one."""
@@ -134,14 +146,16 @@ class Resources:
         made = sum(w.constant() or 0.0 for p, w in t.outputs if p == f"mana:{q}") \
             - sum(w.constant() or 0.0 for p, w in t.inputs if p == f"mana:{q}") \
             - ((t.generic[1].constant() or 0.0) if t.generic is not None else 0.0)
+        counted = tuple((sign, w) for sign, arcs in ((1.0, t.outputs), (-1.0, t.inputs)) for p, w in arcs
+                        if p == f"mana:{q}" and w.constant() is None)
         prefix = f"bf:{q}:"
         kind = next((p[len(prefix):] for p, w in t.inputs if p.startswith(prefix) and w.constant() == 1), None)
-        if kind is None or made <= 0:
+        if kind is None or made <= 0 and not counted:
             return
         tapped = f"tapped:{q}:{kind}"
-        source = Source(t, made, tapped in untapped and any(p == tapped for p, _ in t.outputs))
+        source = Source(t, made, tapped in untapped and any(p == tapped for p, _ in t.outputs), counted)
         known = self.sources[q][kind]
-        if not any(s.made == made and s.lasts == source.lasts and s.move.guards == t.guards for s in known):
+        if not any(s.made == made and s.counted == counted and s.lasts == source.lasts and s.move.guards == t.guards for s in known):
             known.append(source)
 
     def _mean(self, q: str) -> tuple[float, float]:
@@ -167,7 +181,7 @@ class Resources:
 
     def _made(self, q: str, kind: str, marking: Mapping[str, float], lasting: bool) -> float:
         """The most mana one permanent of `kind` makes at once, its conditions read at `marking`."""
-        return max((s.made for s in self.sources[q].get(kind, ()) if s.lasts == lasting
+        return max((s.at(marking) for s in self.sources[q].get(kind, ()) if s.lasts == lasting
                     and all(g.holds(marking) for g in s.move.guards if g.family != "order")
                     and all(marking.get(p, 0.0) >= w.value(marking) for p, w in s.move.reads
                             if not p.startswith(("phase:", "window:")))), default=0.0)
@@ -279,7 +293,11 @@ class Resources:
         for card, n in sorted(hand.items()):
             if card in self.lands[q]:
                 with_it = {**board, f"bf:{q}:{card}": board.get(f"bf:{q}:{card}", 0.0) + 1}
-                lands += [self._made(q, card, with_it, True)] * int(n)
+                made = self._made(q, card, with_it, True)
+                if card in self._raises[q]:  # (a Locus more, the last Urza land: the others make more too)
+                    made += sum(k * (self._made(q, kind, with_it, True) - self._made(q, kind, board, True))
+                                for kind, k in play.items())
+                lands += [made] * int(n)
             elif card in self.costs[q]:
                 each, once = self._made(q, card, board, True), self._made(q, card, board, False)
                 mana, taken = self.cost(q, card, landed, hand)
