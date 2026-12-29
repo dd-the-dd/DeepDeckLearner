@@ -35,9 +35,9 @@ def _admits(constraint: Mapping[str, Any], ids: Sequence[str]) -> bool:
     if kind == "equalValues":
         return len(set(read)) <= 1
     if kind == "totalAtMost":
-        return sum(read) <= int(constraint["value"])
+        return bool(sum(read) <= int(constraint["value"]))
     if kind == "totalAtLeast":
-        return sum(read) >= int(constraint["value"])
+        return bool(sum(read) >= int(constraint["value"]))
     if kind == "sharedValue":
         return bool(read) and bool(set(read[0]).intersection(*read[1:]))
     if kind == "oneValueEach":
