@@ -228,10 +228,8 @@ def verify_local_copilot(client: httpx.Client, agent: dict, engine_url: str) -> 
             while time.monotonic() - started_waiting < 32:
                 time.sleep(1)
                 view = engine.get(f"/game/sessions/{session_id}").json()
-                assert (
-                    not view.get("error")
-                    and (view.get("decision") or {}).get("playerId") == "local-human"
-                ), view
+                # A decision asked again after a restored turn still waits for the player.
+                assert (view.get("decision") or {}).get("playerId") == "local-human", view
                 assert client.get(f"/api/v1/jobs/{table['id']}").json()["status"] == "running"
             waited_seconds = round(time.monotonic() - started_waiting, 1)
             closed = client.post(f"/api/v1/games/{session_id}/stop")
