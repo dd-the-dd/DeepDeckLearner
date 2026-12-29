@@ -63,7 +63,9 @@ BOARD: tuple[dict[str, Any], ...] = (
 def text_gaps(cards: Sequence[Mapping[str, Any]]) -> dict[str, list[str]]:
     """`text` for each card with more paragraphs than compiled rules (its text must be on it; without one, nothing
     is known and nothing is said)."""
-    from ..deck_insights.card_rest import paragraphs  # (outside: the links read the graph, not this module)
+    from ..deck_insights.card_rest import (
+        paragraphs,  # (outside: the links read the graph, not this module)
+    )
 
     found: dict[str, list[str]] = {}
     for card in cards:
