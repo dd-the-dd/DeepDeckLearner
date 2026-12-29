@@ -57,7 +57,17 @@ from .petri_ir import (
     _walk_effects,
 )
 from .petri_kinds import ANIMATED, GRANTED, _protection_choices, is_combat_keyword, register_kind
-from .petri_net import APPROX_PREFIX, BIG_GUARD, Expr, Least, Lin, Transition, const, tokens
+from .petri_net import (
+    APPROX_PREFIX,
+    BIG_GUARD,
+    Expr,
+    Least,
+    Lin,
+    Transition,
+    carried_const,
+    const,
+    tokens,
+)
 from .petri_zones import BATTLEFIELD_ZONES, ENGINE_STEPS
 
 TARGET_EFFECTS = frozenset({"destroyPermanent", "exilePermanent", "returnToOwnersHand", "dealDamage",
@@ -383,8 +393,9 @@ class EffectsBuilder(StaticsBuilder):
     def _team_pump(self, side: str, name: str, path: str) -> list[tuple[str, Expr]]:
         """+X/+Y until end of turn on each creature of a side (each permanent the filter accepts):
         each creature kind of that side gets it on its own `boostEot` and `toughEot`, weighted by
-        its presence, as the creatures there now are the ones affected (CR 611.2c). Constants
-        only; else nothing (the side-wide pump stays). A negative toughness (-1/-1 on each
+        its presence, as the creatures there now are the ones affected (CR 611.2c). A constant or a
+        count ("+X/+X, where X is the number of creatures you control"), the count of that moment;
+        else nothing (the side-wide pump stays). A negative toughness (-1/-1 on each
         nonwhite creature) may leave a kind with none: it dies then (`zero_toughness_dies`)."""
         from .graph import other
 
@@ -393,9 +404,11 @@ class EffectsBuilder(StaticsBuilder):
                 (effect.get("object") or {}).get("kind") != "eachPermanent":
             return []
         values = [effect.get(key) or {} for key in ("power", "toughness")]
-        if any(v.get("kind") != "integer" for v in values):
+        amounts = [carried_const(_number(v.get("value")) or 0.0) if v.get("kind") == "integer" else self.quantity(v, side) for v in values]
+        if any(v.get("kind") != "integer" and (not isinstance(w, Lin) or not w.terms or w.const < 0 or
+                                               any(coef < 0 for coef, _, _ in w.terms)) for v, w in zip(values, amounts, strict=True)):
             return []
-        power, toughness = (_number(v.get("value")) for v in values)
+        toughness = amounts[1].constant()
         target = effect["object"]
         player = (target.get("player") or {}).get("kind")
         sides = [side] if player in {"controllerOf", "you"} else [other(side)] if player in {"opponentsOf", "opponent"} \
@@ -410,14 +423,18 @@ class EffectsBuilder(StaticsBuilder):
                 # "each other creature": the source's kind keeps its toughness (another creature of
                 # the same card shares the kind's places, so it keeps it too)
                 continue
-            for place, amount in ((f"boostEot:{q}:{kind}", power), (f"toughEot:{q}:{kind}", toughness)):
-                if amount:
+            for place, weight in ((f"boostEot:{q}:{kind}", amounts[0]), (f"toughEot:{q}:{kind}", amounts[1])):
+                amount = weight.constant()
+                if amount is None:  # a count: the whole of it where a creature of the kind is
+                    arcs.append((place, Least(weight, Lin(0.0, tuple((BIG_GUARD, f"{zone}:{q}:{kind}", False)
+                                                                     for zone in BATTLEFIELD_ZONES)))))
+                elif amount:
                     # the amount once, if any creature of the kind is there (at most it, at least it
                     # when it is negative)
                     there = Lin(0.0, tuple((amount, f"{zone}:{q}:{kind}", False) for zone in BATTLEFIELD_ZONES),
                                 floor=min(amount, 0.0))
                     arcs.append((place, Least(const(amount), there) if amount > 0 else there))
-            if toughness < 0:
+            if toughness is not None and toughness < 0:
                 self.shrunk.add((q, kind))
         return arcs
 

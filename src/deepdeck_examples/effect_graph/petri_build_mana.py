@@ -528,8 +528,8 @@ class ManaBuilder(EffectsBuilder):
         if ready is None:
             return [t]
         if (side, name) in self.net.kinds and (side, name, t.provenance.get("ability")) not in self.holdable and \
-                not any(p.split(":", 2)[1:] == [side, name] and p.split(":", 1)[0] not in OUT_OF_PLAY
-                        for arcs in (t.inputs, t.outputs, t.reads) for p, _ in arcs if p != ready[0]):
+                not any(p.split(":", 2)[1:] == [side, name] and p.split(":", 1)[0] not in (*OUT_OF_PLAY, "once")
+                        for arcs in (t.inputs, t.outputs, t.reads) for p, _ in arcs if p != ready[0]):  # (`once`: a use of it)
             # the move does nothing to its source, which only has to be in play: one move that looks for it
             # anywhere (a variant per place made most of a net: places x targets x cards discarded)
             t.reads = [arc for arc in t.reads if arc is not ready]

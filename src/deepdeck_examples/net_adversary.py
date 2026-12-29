@@ -104,6 +104,7 @@ from .net_planner import (
     NetPlannerAgent,
     _acting_card,
     _fold,
+    _given_as_cost,
     _names,
     _permanent_state,
     _same_card,
@@ -1394,9 +1395,16 @@ class AdversarialPlannerAgent(NetPlannerAgent):
 
     @staticmethod
     def _action_step(net: PetriNet, steps: Sequence[Step]) -> Step | None:
+        """The first step the player asks the Engine for. The mana a cost takes is paid with it; the mana of a
+        permanent the move takes tapped (it untaps it, returns it, sacrifices it) is made first, on its own."""
+        taps: list[tuple[Step, set[str]]] = []
         for step in steps:
-            if net.transitions[step.transition].kind not in NOT_ACTIONS:
-                return step
+            t = net.transitions[step.transition]
+            if t.kind == "mana":
+                taps.append((step, {p for p, _ in t.outputs if p.startswith("tapped:")}))
+            if t.kind not in NOT_ACTIONS:
+                taken = {p for p, _ in (*t.inputs, *t.reads)}
+                return next((tap for tap, places in taps if places & taken), step)
         return None
 
     def _same(self, net: PetriNet, steps: Sequence[Step], decision: Decision, action: Action) -> bool:
@@ -1418,8 +1426,8 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         """Does the action pay with the permanent the move sacrifices? An action that names none
         fits any move; one that names some fits no move that sacrifices nothing."""
         keys = _sacrifice_keys(decision.card_for(action))
-        paid = t.provenance.get("sacrifices")
-        if not isinstance(paid, str):
+        paid = _given_as_cost(t)
+        if paid is None:
             return not _given_up(action, keys)
         info = net.kinds.get((t.side or "me", paid)) or {}
         return _sacrifices(decision, action, keys, str(info.get("card") or paid))
@@ -1453,7 +1461,7 @@ class AdversarialPlannerAgent(NetPlannerAgent):
             copied = (net.kinds.get((t.side or "me", copies)) or {}).get("card") or copies
             self._copy = (frozenset(_names(str(_acting_card(net, t)))), str(copied))
         costs = {a.id: _sacrifice_keys(self._option(decision, a)[0]) for a in actions}
-        if actions and isinstance(t.provenance.get("sacrifices"), str) and self._sacrifice:
+        if actions and _given_as_cost(t) is not None and self._sacrifice:
             # the permanent the plan sacrifices: an option that pays with another one is not the plan
             actions = [a for a in actions if _sacrifices(decision, a, costs[a.id], self._sacrifice)]
             if not actions:
@@ -2356,8 +2364,8 @@ def _given_up(action: Action, keys: set[str]) -> set[str]:
 
 
 def _sacrifice_keys(card: Any) -> set[str]:
-    """The decision ids under which a card's cast or activation names the permanents it sacrifices
-    as a cost: the chosen object of each `sacrificePermanent` cost in its IR."""
+    """The decision ids under which a card's cast or activation names the permanents it gives
+    up as a cost: the chosen object of each `sacrificePermanent` or `returnPermanentToOwnersHand` cost in its IR."""
     definition = getattr(card, "definition", None)
     keys: set[str] = {FLASHBACK_COST}
     for rule in (definition.get("rules") or []) if isinstance(definition, Mapping) else []:
@@ -2365,7 +2373,8 @@ def _sacrifice_keys(card: Any) -> set[str]:
         costs = list(rule.get("costs") or []) if isinstance(rule, Mapping) else []
         costs += (declaration.get("additionalCosts") or []) if isinstance(declaration, Mapping) else []
         for cost in costs:
-            if not isinstance(cost, Mapping) or cost.get("kind") != "sacrificePermanent":
+            if not isinstance(cost, Mapping) or \
+                    cost.get("kind") not in {"sacrificePermanent", "returnPermanentToOwnersHand"}:
                 continue
             chosen = cost.get("permanent")
             if isinstance(chosen, Mapping) and chosen.get("kind") == "chosenObject" and chosen.get("id"):
