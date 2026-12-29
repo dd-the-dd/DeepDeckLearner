@@ -406,7 +406,7 @@ class _Base:
                     if zone!="battlefield": n[p]=n.get(p,0)+w.value(n)
             m=s.net.settle({p:v for p,v in n.items() if v})
         return m
-    def pioche(s,m,ordre):
+    def pioche(s,m: Any,ordre: Any) -> Any:
         """Les pioches et les capacites declenchees en attente. Chacun choisit la facon qui monte le plus sa note."""
         fois=demandes=0
         while fois<40+6*demandes:                                   # plus il en est demande a la fois (les copies d'un storm), plus il y en a a faire
@@ -521,7 +521,7 @@ def contresort(c):
         for p in noeuds(r,("tryPayCost",)):
             q=str((p.get("cost") or {}).get("manaCost") or ""); taxe=int(q.strip("{}")) if q.strip("{}").isdigit() else 1
         alt=[a["ability"] for a in c["rules"] if (a.get("ability") or {}).get("kind")=="alternativeCost"]
-        return dict(ou=w[0].get("where") if w else None,taxe=taxe,alt=alt)
+        return dict(ou=w[0].get("where") if w else None,pile=bool(w) and w[0].get("kind")=="stackItems",taxe=taxe,alt=alt)
 def filtre(card,w):
     """`matches` du projet, plus les trois tests de pile dont ces cartes ont besoin."""
     k=(w or {}).get("kind")
@@ -532,6 +532,16 @@ def filtre(card,w):
     if k=="and": return all(filtre(card,x) for x in w["operands"])
     if k=="not": return not filtre(card,w["operand"])
     return matches(card,w)
+def capacite(genre: str,w: Any) -> bool:
+    """Ce filtre d'objets de pile laisse-t-il viser une capacite de ce genre ("trigger", "activate")? Un test qu'on ne lit pas: non."""
+    k=(w or {}).get("kind")
+    if not w: return True
+    if k=="isTriggeredAbility": return genre=="trigger"
+    if k=="isActivatedAbility": return genre=="activate"
+    if k=="or": return any(capacite(genre,x) for x in w["operands"])
+    if k=="and": return all(capacite(genre,x) for x in w["operands"])
+    if k=="not": return (w["operand"] or {}).get("kind") in("isSpell","isTriggeredAbility","isActivatedAbility") and not capacite(genre,w["operand"])
+    return False
 class TurnTree(_Base):
     actif=True
     tient=False
@@ -552,7 +562,7 @@ class TurnTree(_Base):
                 s.lance[q,c]=t
     autre=staticmethod(lambda q:"opponent" if q=="me" else "me")
     combats=3
-    def loin(s,root,m,q):
+    def loin(s,root: Any,m: Any,q: str) -> float:
         """La note apres les prochains combats, chacun bloquant au mieux: ce qu'une menace va faire, pas seulement qu'elle est la."""
         if not s.combats: return s.note(root,m,q)
         k=("L",marking_key(m)); v=s.notes.get(k)
@@ -575,7 +585,7 @@ class TurnTree(_Base):
             tete=[x for x in t.outputs if x in vie or x in storm or x in main]; reste=[x for x in t.outputs if x not in tete]
             s.coupes[t.id]=(replace(t,id=t.id+"~cout",inputs=ci,outputs=tete,resets=[],transfers=[],urgent=False),replace(t,id=t.id+"~effet",inputs=ei,outputs=reste,reads=[],guards=[],generic=None,max_fires=None))
         return s.coupes[t.id]
-    def paye(s,m,mv):
+    def paye(s,m: Any,mv: Any) -> Any:
         """(position une fois le sort annonce et paye, ce qui reste a faire a la resolution)."""
         for x in mv[:-1]: m=s.net.fire(m,x.transition)
         t=s.net.transitions[mv[-1].transition]; plein=s.net.fire(m,t)
@@ -588,6 +598,7 @@ class TurnTree(_Base):
         if any(p in avant for _,w in(*b.inputs,*b.outputs) for p in w.places()): b=replace(b,inputs=_bind_arcs(b.inputs,avant),outputs=_bind_arcs(b.outputs,avant))
         return n,("effet",t,b)
     def resout(s,m: Any,obj: Any) -> dict[str, float]:
+        if s.e.result(m,"me") is not None: return m                # la partie est finie: ce qui reste sur la pile ne se resout pas
         if obj[0]=="attend": return s.net.resolve_held(m)
         t,b=obj[1],obj[2]
         if all(m.get(p,0)>=w.value(m)>0 or w.value(m)<=0 for p,w in b.inputs): return s.net.settle(s.net.fire(m,b))
@@ -653,8 +664,10 @@ class TurnTree(_Base):
             d=min(reste,n[c]); n[c]-=d; reste-=d
         n[f"mana:{q}"]-=k; return {a:b for a,b in n.items() if b}
     def vise(s,q: str,nom: str,t: Any) -> bool:
-        """Le contresort `nom` de q peut-il viser ce sort?"""
-        return t.kind=="cast" and filtre(s.cartes[t.side].get(t.card,{}),s.contres[q][nom]["ou"])
+        """Le contresort `nom` de q peut-il viser ce sort, ou cette capacite?"""
+        x=s.contres[q][nom]
+        if t.kind in("trigger","activate"): return x["pile"] and capacite(t.kind,x["ou"])
+        return t.kind=="cast" and filtre(s.cartes[t.side].get(t.card,{}),x["ou"])
     # -- ce que chacun croit de la main de l'autre
     def risque(s,q,m,t):
         """Vu par q, qui ne voit pas la main de l'autre: la probabilite que l'autre puisse contrer t."""
@@ -678,7 +691,7 @@ class TurnTree(_Base):
         t=s.net.transitions[mv[-1].transition]; n,obj=s.paye(m,mv); s.jouees.add(t.card)
         if n is None: s.c["non coupes"]+=1; x=s.net.settle(s.net.fire(m,t)); return s.net.resolve_held(x) if s.net.waiting(x) else x
         s.c["annonces"]+=1; return s.parole(s.autre(q),n,obj,root,prof)
-    def parole(s,r,m,obj,root,prof):
+    def parole(s,r: str,m: Any,obj: Any,root: Any,prof: int) -> Any:
         """r peut repondre a l'objet du dessus, qui est a l'autre."""
         t=obj[1]; q=t.side; laisse=s.resout(m,obj) 
         if prof>=6 or not s.actif: return laisse
@@ -732,6 +745,14 @@ class TurnTree(_Base):
             if s.journal is not None: s.journal.append(f"{r} contre {b[1]} avec {a[1]}")
             s.c["reponses"]+=1; s.jouees.add(a[1]); return s.parole_contre(q,a[2],s.lance[r,a[1]],obj,root,prof+2)
         return g
+    def pile(s,m: Any,objets: Any,root: Any,ordre: Any) -> Any:
+        """La position quand ces objets se sont resolus un par un, le premier d'abord: avant chacun, l'autre joueur peut
+        repondre. S'arrete des que quelqu'un a perdu: ce qui reste sur la pile n'y change rien."""
+        for obj in objets:
+            s.e.check()
+            if s.e.result(m,"me") is not None: break
+            m=s.pioche(s.parole(s.autre(obj[1].side),m,obj,root,0),ordre)
+        return m
     def coups_rapides(s,r: str,m: Any) -> list[Any]:
         k=("r",r,marking_key(m)); L=s.coups.get(k)
         if L is None:

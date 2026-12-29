@@ -85,8 +85,10 @@ from .net_naming import (
 )
 from .net_planner import PASSES, _acting_card, _fold, _names
 from .net_playouts import PRIOR, Score, scores
+from .net_stack import LEAST_GAIN, Act, nothing_new, play_out, read_stack, seen_on, weigh
 from .net_store import NetStore, store_here
 from .net_value import NetValueAgent, _NoNet, _Ready, _Seat
+from .pending_stack import until_resolved
 
 V5 = "turn-tree-v5"
 CANDIDATES = 8
@@ -124,6 +126,8 @@ ZONES = {"hand": "hand", "gy": "graveyard", "exile": "exile"}
 READ_BY_TABLES = ("DEEPDECK_BLOCK_ORDER", "DEEPDECK_PROOF_MEMORY_MB", "DEEPDECK_LOOP_ACCELERATION")
 """The settings a net's tables are made with (`search_state`)."""
 OPEN_STEPS = {"upkeep", "draw", "precombatMain", "postcombatMain", "end", "endStep"}
+STACK_DEALS = 6
+"""On how many deals of the cards not seen passing and acting are compared before their playouts."""
 
 
 @dataclass
@@ -1391,6 +1395,8 @@ class TurnTreeAgent(NetValueAgent):
                 return answer
         passing = decision.first("passPriority")
         mine = all(str(o.get("controller")) == decision.player_id for o in stack or [])
+        if stack and passing is not None and (answer := await self._resolving(decision, passing)) is not None:
+            return answer
         if stack and passing is not None and not (self._plan is not None and mine):
             if self._plan is not None:
                 self._lost("stack")
@@ -1489,6 +1495,87 @@ class TurnTreeAgent(NetValueAgent):
             return -math.inf
         added = {**marking, (place := f"new:me:{kind}"): marking.get(place, 0.0) + 1}
         return float(potential.share(added, marking, potential.player) - potential.share(marking, marking, potential.player))
+
+    async def _resolving(self, decision: Decision, passing: Action) -> DecisionResponse | None:
+        """What to do while the stack waits: pass, and be where its objects leave the game one by one, or act before
+        that (`net_stack.weigh`). None when nothing is worth more than passing, and nothing is to be said of it."""
+        others = [a for a in decision.actions if a.kind != "passPriority" and not (a.raw.get("decisions") or {}).get("manaAbility")]
+        if not others and not decision.deferred:
+            return None
+        raw = decision.game.raw
+        bare = Decision(decision.request_id, decision.player_id, decision.raw,
+                        type(decision.game)({**raw, "stack": []}, decision.player_id))
+        try:
+            seat = self._seat(bare)
+            tree = self._tree(seat, decision)
+        except (_NoNet, NetTooLarge):
+            return None
+        root = dict(seat.marking)
+        stack = raw["stack"]
+        turn = tree.e.where(root)[0]
+        tree.compte(root)
+        tree.c = Counter()
+        tree.e.deadline = time.perf_counter() + max(0.0, self._left()) / 2
+        try:
+            objects = read_stack(tree, root, raw, decision.player_id)
+            if objects is None:
+                self.value_counters["stack.unread"] += 1
+                return None
+            acts = [Act(steps[-1].transition, f"{seat.net.transitions[steps[-1].transition].label}", tuple(steps))
+                    for steps, _ in tree.coups_rapides("me", root)]
+            if not decision.deferred:
+                acts = [a for a in acts if await self._offered(decision, seat.net, a.steps)]
+            if objects[0].side != "me" and not stack[-1].get("cantBeCountered"):
+                acts += [Act(f"counter:{c}", f"Counter it with {c}", counter=c) for c in tree.contres["me"]
+                         if tree.vise("me", c, objects[0].obj[1]) and tree.facon(root, "me", c, turn) is not None]
+            if not acts:
+                return None
+            deals = self._deals(decision, seat.marking)
+            found = weigh(tree, root, objects, acts, [deals(n) for n in range(STACK_DEALS)])
+        except (OutOfTime, KeyError, ValueError) as error:
+            self.value_counters["stack.late" if isinstance(error, OutOfTime) else "stack.failed"] += 1
+            return None
+        finally:
+            tree.e.deadline = None
+        self.value_counters["stack.read"] += 1
+        what = seen_on(objects)
+        if found.wins or not found.acts:
+            why = f"the stack wins as it resolves ({what})" if found.wins else \
+                f"nothing is worth more than what resolves ({what}, {found.passing:+.0%})"
+            if self._plan is not None and not found.wins:
+                return None  # (the plan's own words)
+            self.value_counters["stack.wins" if found.wins else "stack.resolves"] += 1
+            self._explanation = {"kind": decision.kind, "choice": passing.label, "reason": f"{passing.label}: {why}.",
+                                 "netPlan": {"model": V5, "resolving": True}}
+            whole = until_resolved(decision) if found.wins or found.after is None and nothing_new(objects) else None
+            return decision.choose(whole or passing)
+        choices = {a.key: a for _, a in found.acts[:3]}
+
+        def play(key: str, deal: Any) -> Partie:
+            act, later = (choices[key], 0) if key != "pass" else found.after or (None, 0)
+            return Partie(tree, root, lambda: play_out(tree, root, deal, objects, act, later)
+                          or play_out(tree, root, deal, objects, None), self.turns)
+
+        prior = {"pass": found.passing, **{a.key: v for v, a in found.acts[:3]}}
+        names = {"pass": f"Let {what} resolve", **{k: a.name for k, a in choices.items()}}
+        means = self._explore(tree, prior, play, bare, root, names) or prior
+        for key in sorted(choices, key=lambda k: -means.get(k, -2.0)):
+            act = choices[key]
+            if means.get(key, -2.0) <= means["pass"] + LEAST_GAIN:
+                break
+            actions = await self._counters(decision, tree, root, turn, act.counter, stack[-1]) if act.counter is not None \
+                else await self._offered(decision, seat.net, act.steps)
+            if not actions:
+                self.value_counters["stack.unmapped"] += 1
+                continue
+            self._plan = None
+            self.value_counters["stack.acted"] += 1
+            often = f", {act.times} times in a row," if act.times > 1 else ""
+            self._explanation = {"kind": decision.kind, "choice": names[key], "netPlan": {"model": V5}, "reason":
+                                 f"{names[key]}{often} before {what} resolves: {means[key]:+.2f} against {means['pass']:+.2f}."}
+            return decision.choose(actions[0]) if len(actions) == 1 else \
+                await self.planner._ask_fallback(self._narrowed(decision, actions))
+        return None
 
     async def _counters(self, decision: Decision, tree: TurnTree, root: Mapping[str, float], turn: int, card: str,
                         top: Mapping[str, Any]) -> list[Action]:
