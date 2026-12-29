@@ -1,0 +1,357 @@
+{
+ "cards": {
+  "Golgari Grave-Troll": {
+   "name": "Golgari Grave-Troll",
+   "typeLine": "Creature — Troll Skeleton",
+   "manaCost": "{4}{G}",
+   "power": "0",
+   "toughness": "0",
+   "rules": [
+    {
+     "event": {
+      "kind": "wouldEnterBattlefield",
+      "object": {
+       "kind": "self"
+      }
+     },
+     "kind": "replacementEffect",
+     "replacement": [
+      {
+       "count": {
+        "kind": "countCards",
+        "where": {
+         "kind": "cardTypeContains",
+         "value": "Creature"
+        },
+        "zone": {
+         "kind": "graveyard",
+         "player": {
+          "kind": "controllerOf",
+          "object": {
+           "kind": "self"
+          }
+         }
+        }
+       },
+       "counter": "+1/+1",
+       "kind": "putEnteringCounters"
+      }
+     ],
+     "source": {
+      "kind": "self"
+     }
+    },
+    {
+     "costs": [
+      {
+       "kind": "payMana",
+       "manaCost": "{1}"
+      },
+      {
+       "count": {
+        "kind": "integer",
+        "value": 1
+       },
+       "counter": "+1/+1",
+       "kind": "removeCounters",
+       "permanent": {
+        "kind": "self"
+       }
+      }
+     ],
+     "declaration": {
+      "decisions": [],
+      "kind": "castingDeclaration"
+     },
+     "effects": [
+      {
+       "duration": {
+        "kind": "untilEndOfCurrentTurn"
+       },
+       "kind": "installRegenerationShield",
+       "object": {
+        "kind": "self"
+       }
+      }
+     ],
+     "kind": "activatedAbility",
+     "source": {
+      "kind": "self"
+     }
+    },
+    {
+     "ability": {
+      "count": {
+       "kind": "integer",
+       "value": 6
+      },
+      "kind": "dredge"
+     },
+     "kind": "keywordAbility",
+     "source": {
+      "kind": "self"
+     }
+    }
+   ]
+  },
+  "Reanimate": {
+   "name": "Reanimate",
+   "typeLine": "Sorcery",
+   "manaCost": "{B}",
+   "rules": [
+    {
+     "declaration": {
+      "decisions": [
+       {
+        "candidates": {
+         "kind": "cards",
+         "where": {
+          "kind": "cardTypeContains",
+          "value": "Creature"
+         },
+         "zone": {
+          "kind": "anyGraveyard"
+         }
+        },
+        "id": "targetGraveyardCard",
+        "kind": "chooseTargets",
+        "maximum": 1,
+        "minimum": 1
+       }
+      ],
+      "kind": "castingDeclaration"
+     },
+     "effects": [
+      {
+       "id": "targetManaValue",
+       "kind": "bind",
+       "value": {
+        "kind": "manaValueOf",
+        "object": {
+         "id": "targetGraveyardCard",
+         "kind": "chosenTarget"
+        }
+       }
+      },
+      {
+       "cards": {
+        "id": "targetGraveyardCard",
+        "kind": "chosenTargets"
+       },
+       "kind": "moveCards",
+       "to": {
+        "kind": "battlefield",
+        "player": {
+         "kind": "controllerOf",
+         "object": {
+          "kind": "self"
+         }
+        },
+        "tapped": false
+       }
+      },
+      {
+       "amount": {
+        "id": "targetManaValue",
+        "kind": "boundValue"
+       },
+       "kind": "loseLife",
+       "player": {
+        "kind": "controllerOf",
+        "object": {
+         "kind": "self"
+        }
+       }
+      }
+     ],
+     "kind": "spellAbility",
+     "source": {
+      "kind": "self"
+     }
+    }
+   ]
+  },
+  "Phantasmal Image": {
+   "name": "Phantasmal Image",
+   "typeLine": "Creature — Illusion",
+   "manaCost": "{1}{U}",
+   "power": "0",
+   "toughness": "0",
+   "rules": [
+    {
+     "decisions": [
+      {
+       "id": "entryCopy",
+       "kind": "chooseBattlefieldPermanent",
+       "optional": true,
+       "where": {
+        "kind": "cardTypeContains",
+        "value": "Creature"
+       }
+      }
+     ],
+     "event": {
+      "kind": "wouldEnterBattlefield",
+      "object": {
+       "kind": "self"
+      }
+     },
+     "kind": "replacementEffect",
+     "replacement": [
+      {
+       "decisionId": "entryCopy",
+       "except": [
+        {
+         "kind": "addSubtypes",
+         "subtypes": [
+          "Illusion"
+         ]
+        },
+        {
+         "ability": {
+          "effects": [
+           {
+            "kind": "sacrificePermanent",
+            "permanent": {
+             "kind": "self"
+            }
+           }
+          ],
+          "event": {
+           "kind": "becameTarget",
+           "object": {
+            "kind": "self"
+           },
+           "targetingStackObject": {
+            "kind": "stackItems",
+            "where": {
+             "kind": "or",
+             "operands": [
+              {
+               "kind": "isSpell"
+              },
+              {
+               "kind": "isActivatedAbility"
+              },
+              {
+               "kind": "isTriggeredAbility"
+              }
+             ]
+            }
+           }
+          },
+          "kind": "triggeredAbility",
+          "source": {
+           "kind": "self"
+          }
+         },
+         "kind": "grantAbility"
+        }
+       ],
+       "kind": "copyEnteringPermanent",
+       "tapped": false
+      }
+     ],
+     "source": {
+      "kind": "self"
+     }
+    }
+   ]
+  },
+  "Dread Return": {
+   "name": "Dread Return",
+   "typeLine": "Sorcery",
+   "manaCost": "{2}{B}{B}",
+   "rules": [
+    {
+     "declaration": {
+      "decisions": [
+       {
+        "candidates": {
+         "kind": "cards",
+         "where": {
+          "kind": "cardTypeContains",
+          "value": "Creature"
+         },
+         "zone": {
+          "kind": "graveyard",
+          "player": {
+           "kind": "controllerOf",
+           "object": {
+            "kind": "self"
+           }
+          }
+         }
+        },
+        "id": "targetCardOperand",
+        "kind": "chooseTargets",
+        "maximum": 1,
+        "minimum": 1
+       }
+      ],
+      "kind": "castingDeclaration"
+     },
+     "effects": [
+      {
+       "bind": "movedOntoBattlefield",
+       "cards": {
+        "id": "targetCardOperand",
+        "kind": "chosenTargets"
+       },
+       "kind": "moveCards",
+       "to": {
+        "kind": "battlefield",
+        "player": {
+         "kind": "controllerOf",
+         "object": {
+          "kind": "self"
+         }
+        },
+        "tapped": false
+       }
+      }
+     ],
+     "kind": "spellAbility",
+     "source": {
+      "kind": "self"
+     }
+    },
+    {
+     "ability": {
+      "cost": {
+       "costs": [
+        {
+         "kind": "sacrificePermanent",
+         "where": {
+          "kind": "cardTypeContains",
+          "value": "Creature"
+         }
+        },
+        {
+         "kind": "sacrificePermanent",
+         "where": {
+          "kind": "cardTypeContains",
+          "value": "Creature"
+         }
+        },
+        {
+         "kind": "sacrificePermanent",
+         "where": {
+          "kind": "cardTypeContains",
+          "value": "Creature"
+         }
+        }
+       ],
+       "kind": "compositeCost"
+      },
+      "kind": "flashback"
+     },
+     "kind": "keywordAbility",
+     "source": {
+      "kind": "self"
+     }
+    }
+   ]
+  }
+ }
+}

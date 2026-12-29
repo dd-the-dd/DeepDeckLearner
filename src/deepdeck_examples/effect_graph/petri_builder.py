@@ -279,6 +279,7 @@ class NetBuilder(GraveyardCastsBuilder, LegendsBuilder):
         self.exiled_first()
         self.damage_dealt()
         self.own_entries()
+        self.counted_entries()
         self.owed_picks_first()
         self.player_protection()
         self.dredges()
