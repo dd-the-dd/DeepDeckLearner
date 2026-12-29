@@ -300,3 +300,11 @@ def test_a_card_whose_static_ability_is_not_played_is_in_no_loop() -> None:
     odd = {"kind": "staticAbility", "activeWhile": {"zone": {"kind": "battlefield"}}, "modifiers": [{"kind": "somethingNew"}]}
     twin = {**CARDS["Splinter Twin"], "rules": [*CARDS["Splinter Twin"]["rules"], odd]}
     assert Machine({**CARDS, "Splinter Twin": twin}).loop(("Splinter Twin", "Pestermite")) is None
+
+
+def test_a_card_the_loop_does_not_need_is_taken_away() -> None:
+    # The copies double at each turn: one kind of creature is enough to take both spells back, with more mana.
+    needed = {"Archaeomancer", "Battle Hymn", "Face Yourself", "Goblin Electromancer"}
+    items = combos(deck((*sorted(needed), "Scrivener"), 1))["items"]
+    assert [set(i["cards"]) for i in items] == [needed]
+    assert items[0]["evidence"]["mana_to_start"] == 12

@@ -10,7 +10,8 @@ infinite one, and only when the whole text that empties it leaves me alive and t
 
 The search goes on until its budget of positions (or `seconds`) is spent, the likeliest sets first, and says
 what it left: `search.complete` is true when no set of the net is undecided. A combo that needs cards of the
-sideboard names them in `sideboard`. Not found: loops that need a land, a particular size of board or an
+sideboard names them in `sideboard`. "Refuted" means that no line loops from the cards in play with
+`combo_machine.STASH` mana: a loop that starts with more is not found. Not found either: loops that need a land, a particular size of board or an
 opponent's action, and cards the Engine compiles only in part (`unread`).
 """
 
@@ -35,6 +36,8 @@ PASSES = ((250, False), (150, True), (600, False), (600, True))
 """(positions, with a second copy of one card) for the cards that are not in the deck."""
 MINIMAL, LARGER = (0, 1, 2, 3, 5), (4, 6, 7, 8, 9)
 """The order of the depths: a minimal set of the net is tried far before the sets a card larger are begun."""
+ROOM = (16, 40)
+"""(mana at the start, objects in play) when the smaller sets of a proved loop are played."""
 PROGRAM = 50
 """What a linear program costs, in positions."""
 POOL_CARDS = 3
@@ -202,8 +205,7 @@ class _Search:
             enough = frozenset(WEIGHT.keys() - KILLS) if known else frozenset[str]()
             loop, cut = self._try(cards, DEPTHS[depth], enough)
             if loop is not None:
-                if cards not in sets.found:
-                    loop = self._least(loop, enough)
+                loop = self._least(loop, enough)
                 verdict[cards] = "proved"
                 if frozenset(loop.cards) not in self.found:
                     self.found[frozenset(loop.cards)] = frozenset(dict(loop.gain))
@@ -242,13 +244,19 @@ class _Search:
         return None, cut
 
     def _least(self, loop: Loop, enough: frozenset[str]) -> Loop:
-        """The loop of fewer cards that gains as much, when a card can be taken away."""
-        for card in loop.cards:
-            fewer = frozenset(loop.cards) - {card}
-            if fewer and self.sets is not None and self.sets.vector(fewer) is not None:
-                smaller, _ = self._try(fewer, DEPTHS[2], enough)
-                if smaller is not None:
-                    return self._least(smaller, enough)
+        """The loop of fewer cards that gains as much, when a card can be taken away. Each smaller set is played, with
+        more mana and more objects: the linear net does not see what doubles at each turn of a loop."""
+        best = max(dict(loop.gain), key=lambda g: WEIGHT.get(g, 0.5))
+        machine = self.prover
+        usual = machine.stash, machine.most_objects
+        for card in loop.cards if len(loop.cards) > 2 else ():
+            machine.stash, machine.most_objects = ROOM
+            try:
+                smaller, _ = self._try(frozenset(loop.cards) - {card}, DEPTHS[1], enough)
+            finally:
+                machine.stash, machine.most_objects = usual
+            if smaller is not None and best in dict(smaller.gain):
+                return self._least(smaller, enough)
         return loop
 
     def pool(self, deck: Sequence[str], pool: Sequence[str]) -> list[Loop]:

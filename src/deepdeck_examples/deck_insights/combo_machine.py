@@ -338,6 +338,8 @@ class Machine:
         self.beyond: frozenset[str] = frozenset()
         self.cut = False
         """The last search met one of the `MAX_` limits: that it found no loop decides nothing."""
+        self.stash, self.most_objects = STASH, MAX_OBJECTS
+        """The mana at the start and the objects in play a line may have: raised when a proved loop is made smaller."""
         self.says: dict[str, set[tuple[str, str]]] = {}
         """A step's words -> (card, kind) of the ability it activates."""
         self.reads = False
@@ -987,7 +989,7 @@ class Machine:
         else:
             cards = [self.token_card(token)]
         cards *= int(self.number(world, effect.get("quantity", 1), context))
-        if len(world.objects) + len(cards) > MAX_OBJECTS:
+        if len(world.objects) + len(cards) > self.most_objects:
             self.cut = True
             raise Unknown("too many tokens")
         worlds, made = [world], []
@@ -1889,7 +1891,7 @@ class Machine:
         if self.responds:
             plans += [(i, HAND, more) for i, info in enumerate(infos) if "flash" in info.keywords
                       for more in ((), (BYSTANDER,))]
-        mana = tuple(STASH if i == ANY else 0 for i in range(len(SYMBOLS)))
+        mana = tuple(self.stash if i == ANY else 0 for i in range(len(SYMBOLS)))
         for moved, zone, more in plans:
             objects = []
             for i, (name, info) in enumerate(zip(names, infos, strict=True)):
@@ -2010,7 +2012,7 @@ class Machine:
         return (gives, hasty) if gives else None
 
     def _after_storm(self, name: str, spells: int) -> tuple[dict[str, float], bool] | None:
-        start = World((Obj(0, name, HAND),), mana=tuple(STASH if i == ANY else 0 for i in range(len(SYMBOLS))))
+        start = World((Obj(0, name, HAND),), mana=tuple(self.stash if i == ANY else 0 for i in range(len(SYMBOLS))))
         best: tuple[dict[str, float], bool] | None = None
         for cast, _ in self.moves(start):
             if not cast.stack:
@@ -2093,5 +2095,5 @@ class Machine:
         return Loop(tuple(dict.fromkeys(names)), tuple((n, list(names).count(n)) for n in dict.fromkeys(names)),
                     tuple(placed), tuple(t for i in before for t in nodes[i].log),
                     steps, tuple((k, gain[k]) for k in order if k in gain),
-                    STASH - lowest, bool(bodies) and all("haste" in self.keywords(end, o) for o in bodies),
+                    self.stash - lowest, bool(bodies) and all("haste" in self.keywords(end, o) for o in bodies),
                     tuple((card, tuple(sorted(how))) for card, how in sorted(uses.items())))
