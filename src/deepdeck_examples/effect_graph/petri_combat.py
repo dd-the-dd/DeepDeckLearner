@@ -437,7 +437,7 @@ def _add_helper(net: PetriNet, p: str, a: str, info: Mapping[str, Any], q: str, 
                                               floor=-1.0))],
             outputs=[(assigned, const(1)), *((take, const(1)) for take in takes.values()),
                      (split, const(len(steps)))],
-            provenance={"split": split},
+            provenance={"split": split, "attacker": a, "blocker": b, "lethal": mode == "lethal"},
         ))
         for step, take in takes.items():
             net.add(Transition(

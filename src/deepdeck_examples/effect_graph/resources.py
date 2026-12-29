@@ -8,6 +8,7 @@ is written here about any card. `Resources.cards` plays the next turns of one si
 - **mana perishes**: a turn has what its sources make and what already floats, and what it does not spend is
   lost. Only a source that is used up (a Lotus Petal) keeps its mana for a later turn, unless a permanent
   says that unspent mana stays (Omnath): the net says so (`keep:side:symbol`), and it then adds up;
+- **a land is played each turn**, more when a permanent allows it, from the graveyard too when one says so;
 - **development pays**: a land played, or an artifact that makes mana, adds to every turn after;
 - **a free spell is not free**: a way to cast a card asks for all its tokens, not its mana alone: another card
   exiled from the hand (Force of Will: that card is gone too), a land returned (Daze), something that has
@@ -221,14 +222,18 @@ class Resources:
         pool = marking.get(f"mana:{q}", 0.0) if mine or keeps else 0.0
         drops = marking.get(f"landDrops:{q}", 0.0) if mine else 0.0
         to_come = self._to_come(q, library)
-        key = (q, mine, keeps, pool, drops, total, to_come, tuple(sorted(play.items())), tuple(sorted(ready.items())) if mine else (),
+        # a permanent may let more lands be played each turn, and lands be played from the graveyard
+        more = marking.get(f"extraLand:{q}", 0.0)
+        buried = tuple((card, n) for card in sorted(self.lands[q]) if (n := marking.get(f"gy:{q}:{card}", 0.0)) >= 1) \
+            if marking.get(f"perm:{q}:landsFromGraveyard", 0.0) >= 1 else ()
+        key = (q, mine, more, buried, keeps, pool, drops, total, to_come, tuple(sorted(play.items())), tuple(sorted(ready.items())) if mine else (),
                tuple(sorted(hand.items())), marking.get(f"lands:{q}", 0.0), self._taxes(marking))
         found = self._memo.get(key)
         if found is None:
             if len(self._memo) >= 50_000:
                 self._memo.clear()
             found = self._memo[key] = self._flow(marking, q, play, ready, hand, total, mine, pool, drops, keeps,
-                                                 to_come)
+                                                 to_come, more, buried)
         return found
 
     def _to_come(self, q: str, library: Mapping[str, float]) -> tuple[float, float]:
@@ -268,7 +273,8 @@ class Resources:
 
     def _flow(self, marking: Mapping[str, float], q: str, play: Mapping[str, float], ready: Mapping[str, float],
               hand: Mapping[str, float], total: float, mine: bool, pool: float, drops: float,
-              keeps: bool, to_come: tuple[float, float]) -> float:
+              keeps: bool, to_come: tuple[float, float], more: float = 0.0,
+              buried: tuple[tuple[str, float], ...] = ()) -> float:
         share, mean = to_come
         # the board once untapped: a source's condition ("if you control ...") is read there
         board = {p: n for p, n in marking.items() if not p.startswith((f"tapped:{q}:", f"new:{q}:"))}
@@ -302,6 +308,8 @@ class Resources:
                 each, once = self._made(q, card, board, True), self._made(q, card, board, False)
                 mana, taken = self.cost(q, card, landed, hand)
                 held += [[1.0, mana, each, once, float(taken)] for _ in range(int(n))]
+        for card, n in buried:
+            lands += [self._made(q, card, {**board, f"bf:{q}:{card}": board.get(f"bf:{q}:{card}", 0.0) + 1}, True)] * int(n)
         lands.sort()
         hidden = max(0.0, total - sum(hand.values()))
         maybe = hidden * share
@@ -315,7 +323,7 @@ class Resources:
                 maybe += share
             if turn > 0:
                 now = lasting + (now if keeps else 0.0)  # (what floated is gone, unless the net keeps it)
-            if turn > 0 or drops >= 1:
+            for _ in range(int(1 + more if turn > 0 else drops)):
                 made = lands.pop() if lands else 0.0
                 if not made and maybe > 0:
                     made, maybe = min(1.0, maybe), maybe - min(1.0, maybe)
