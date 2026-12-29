@@ -98,3 +98,15 @@ def test_what_happens_if_you_decline_and_who_pays() -> None:
     assert ("me:hand", "me:battlefield") in _moves(_card(declined))
     theirs = {"kind": "tryPayCost", "cost": {"kind": "payMana", "manaCost": "{3}"}, "player": {"kind": "opponentsOf", "player": ME}}
     assert not [r for r in card_links(_card(_spell(theirs))) if r["hub"] == "me:mana"]
+
+
+def test_lifelink_gains_life_and_an_answer_says_where_the_card_goes() -> None:
+    keywords = {"kind": "keywordAbilityGroup", "abilities": [{"kind": "lifelink"}, {"kind": "somethingNew"}]}
+    card = _card(keywords, line="Creature — Cat")
+    assert [r["how"] for r in card_links(card) if r["hub"] == "me:life" and r["arc"] == "put"] == ["lifelink"]
+    assert unread_parts(card) == ["keyword:somethingNew"]
+    asks = {"kind": "conditional", "condition": {"kind": "hasKeyword", "value": "lifelink"}, "then": []}
+    assert not [r for r in card_links(_card(_spell(asks))) if r["how"] == "lifelink"]
+    target = {"kind": "chooseTargets", "id": "t", "candidates": {"kind": "permanents", "where": CREATURE}}
+    bounce = _spell({"kind": "returnToOwnersHand", "permanent": {"kind": "chosenTarget", "id": "t"}}, declaration={"decisions": [target]})
+    assert [r["other"] for r in card_links(_card(bounce)) if r["direction"] == "answers"] == ["opponent:hand"]

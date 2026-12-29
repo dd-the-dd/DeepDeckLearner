@@ -52,6 +52,10 @@ Row = dict[str, Any]
 
 FIELDS = ("card", "n", "hub", "direction", "how", "arc", "transition", "filter", "object", "other", "amount", "least",
           "limit", "zone", "condition", "ability", "rule", "path", "mana")
+SENT = {"destroyPermanent": "graveyard", "sacrificePermanent": "graveyard", "sacrificePermanents": "graveyard", "discardCards": "graveyard",
+        "discardCard": "graveyard", "discardHand": "graveyard", "exilePermanent": "exile", "returnToOwnersHand": "hand",
+        "returnPermanentToOwnersHand": "hand", "putPermanentOnOwnerLibrary": "library"}
+"""Where the opponent's card goes, by what is done to it."""
 ARCS = {"produces": "put", "consumes": "take", "reads": "test", "triggers on": "event", "answers": "take"}
 BOARD = {"creatures": "Creature", "lands": "Land", "artifacts": "Artifact", "permanents": None}
 """The walker's battlefield resources: one hub here, the type is the filter."""
@@ -227,6 +231,8 @@ class _Links:
         row["ability"] = body.get("kind") or "card"
         if row["condition"] is None:
             row["condition"] = body.get("activationCondition") or body.get("condition")
+        if direction == "answers" and row["other"] is None and how in SENT:
+            row["other"] = f"opponent:{SENT[how]}"
         option = re.search(r"options\[(\d+)\]", path)
         row["transition"] = (f"r{rule}" + (f".o{option[1]}" if option else "") + (".given" if self.given(path) else "")) if rule >= 0 else how
         if hub == "me:mana" and direction == "produces":
@@ -709,7 +715,7 @@ def supplies(need: Mapping[str, Any], rows: Sequence[Mapping[str, Any]], objects
 
 
 def _unread(links: _Links) -> list[str]:
-    known = {row["rule"] for row in links.rows}
+    known = {row["rule"] for row in links.rows if row["how"] != "lifelink"}  # (its other keywords are still to say)
     unread = list(links.unread)
     for gap in links.unmapped:
         at = int(gap["ability"]) if isinstance(gap.get("ability"), int) else -1

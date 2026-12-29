@@ -38,6 +38,8 @@ NEUTRAL = frozenset({
     "grantFlashCasting", "castAsThoughFlash", "castOnlyAtSorceryTiming", "unpreventableDamage", "noMaximumHandSize",
     "legendRuleDoesNotApply", "exert"})
 """Nothing passes between hubs: no row, and nothing left unread."""
+WITH_HUB = frozenset({"persist", "undying", "infect", "wither", "myriad", "prowess", "exalted", "riot", "changeling", "umbraArmor"})
+"""Keywords that do move cards, counters or tokens, and are in no row yet when a card gives them."""
 BOARD = frozenset({"permanents", "eachPermanent", "attachedPermanent", "triggeringPermanent", "observedEventObject",
                    "triggeringObject", "combatCounterpart", "attachedObject", "anyTarget"})
 EVENTS = {
@@ -218,6 +220,8 @@ def rest(links: Any) -> list[str]:
     """Adds the rows the first reading left out; returns the kinds of what is still in no row."""
     unread: list[str] = []
     for i, rule in enumerate(links.rules):
+        for path in _lifelink(rule, f"rules[{i}]"):
+            links.add("me:life", "produces", "lifelink", i, path)
         keyword = rule.get("kind") == "keywordAbility" and (rule.get("ability") or {}).get("kind") == "alternativeCost"
         if rule.get("kind") in {"keywordAbility", "keywordAbilityGroup", "rulesMarker", "adventureSpell"} and not keyword:
             continue
@@ -234,11 +238,26 @@ def rest(links: Any) -> list[str]:
                 unread += _events(links, where, i, event, path.rsplit(".effects", 1)[0] + ".event")
             where.event = where.walker.event = event or {}
             kind = str(node["kind"])
+            if kind == "grantKeyword" and isinstance(node.get("keyword"), str) and node["keyword"] in WITH_HUB:
+                unread.append(f"keyword:{node['keyword']}")
             if kind in CONTAINERS or kind in NEUTRAL or links.has(path, i, node):
                 continue
             if not _effect(links, where, i, path, kind, node):
                 unread.append(kind)
     return unread
+
+
+def _lifelink(node: Any, path: str) -> Iterator[str]:
+    """Where a rule has, gives or puts lifelink; not where it only asks for it."""
+    if isinstance(node, Mapping):
+        if node.get("kind") == "lifelink":
+            yield path
+        elif node.get("kind") != "hasKeyword":
+            for key, value in node.items():
+                yield from [path] if value == "lifelink" else _lifelink(value, f"{path}.{key}")
+    elif isinstance(node, list):
+        for i, value in enumerate(node):
+            yield from [f"{path}[{i}]"] if value == "lifelink" else _lifelink(value, f"{path}[{i}]")
 
 
 def _events(links: Any, find: _Where, i: int, event: Mapping[str, Any], path: str = "") -> list[str]:
