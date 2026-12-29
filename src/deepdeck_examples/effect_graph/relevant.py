@@ -40,14 +40,8 @@ def bills(mover: Mover, marking: Mapping[str, float], taxes: Iterable[int] = ())
     mana cost of a permanent in play, each tax. Only their mana is kept."""
     p = mover.player
     cheapest: dict[Hashable, tuple[float, Transition]] = {}
-    for t in mover.choices:
-        cost = [(place, w) for place, w in t.inputs if place.startswith("mana:")]
-        if t.kind not in {"cast", "activate"} or not cost and t.generic is None:
-            continue
-        if t.kind == "cast" and marking.get(f"hand:{p}:{t.card}", 0.0) <= 0:
-            continue
-        if t.kind == "activate" and not any(marking.get(f"{zone}:{p}:{t.card}", 0.0) > 0 for zone in ("bf", "tapped")):
-            continue
+    here = {i: (t, cost) for place, n in marking.items() if n > 0 for i, t, cost in mover.costly.get(place, ())}
+    for _, (t, cost) in sorted(here.items(), key=lambda item: item[0]):
         amount = sum(w.value(marking) for place, w in cost if place == f"mana:{p}") + \
             (t.generic[1].value(marking) if t.generic is not None else 0.0)
         key = (t.kind, t.card, None if t.kind == "cast" else t.id.split("@", 1)[0])
