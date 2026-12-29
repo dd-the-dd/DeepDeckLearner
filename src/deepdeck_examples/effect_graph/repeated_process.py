@@ -70,7 +70,7 @@ def read_process(process: Mapping[str, Any]) -> Process | None:
 def passes_again(milled: Sequence[str], again: Mapping[str, Any], painted: bool = False) -> bool:
     """Whether the cards just milled ask for another pass."""
     shared = Counter(trait for name in milled for trait in (*again["traits"].get(name, ()), *((CHOSEN,) if painted else ())))
-    return max(shared.values(), default=0) >= again["common"]
+    return max(shared.values(), default=0) >= int(again["common"])
 
 
 def again_odds(marking: Mapping[str, float], t: Transition) -> float:
