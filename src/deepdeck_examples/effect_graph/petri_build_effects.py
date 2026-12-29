@@ -25,6 +25,7 @@ from .petri_ir import (
     _army_counters,
     _bends_earth,
     _copied_keywords,
+    _counter_unless,
     _dig,
     _earthbent,
     _effect_paths,
@@ -72,6 +73,7 @@ from .petri_net import (
     tokens,
 )
 from .petri_zones import BATTLEFIELD_ZONES, ENGINE_STEPS
+from .repeated_process import processes, read_process
 
 TARGET_EFFECTS = frozenset({"destroyPermanent", "exilePermanent", "returnToOwnersHand", "dealDamage",
                             "tapPermanent", "gainControlPermanent", "damageByPower", "installLoseAllAbilities"})
@@ -724,7 +726,7 @@ class EffectsBuilder(StaticsBuilder):
                 elif resource == "counters":
                     outputs.append((f"poison:{owner}" if str(edge.get("counter")) == "poison"
                                     else f"counters:{owner}", amount))
-                else:
+                elif _counter_unless(own_rule) is None:  # (else: paid by the move that targets it, `targeting_paid`)
                     self.net.unclassified[f"edge:targets:{resource}"] += 1
             elif kind == "consumes" and edge["to"] == ability:
                 _, owner, resource = str(edge["from"]).split(":", 2)
@@ -909,7 +911,7 @@ class EffectsBuilder(StaticsBuilder):
             return inputs, outputs, picks
         picks += self.grants(side, name, index)
         outputs += self._library_seen(side, name, index)
-        if 0 <= index < len(own_rules) and "'repeatProcess'" in repr(own_rules[index]):
+        if any(i == index and read_process(whole) is None for i, whole in processes(ability_card)):
             self.net.unclassified["repeatProcess"] += 1  # its effects are done once: a first pass, never more than the game does
         if amassed is not None:
             army = self.token_kinds.get((side, _token_key(amassed[1])))

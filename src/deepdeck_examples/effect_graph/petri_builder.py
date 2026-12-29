@@ -13,8 +13,8 @@ from typing import Any
 from . import numbers
 from .graph import other
 from .petri_build_core import _counters_entered_with
-from .petri_build_graveyard_casts import GraveyardCastsBuilder
 from .petri_build_legends import LegendsBuilder
+from .petri_build_wards import WardsBuilder
 from .petri_ir import (
     _animation,
     _counter_lock,
@@ -44,7 +44,7 @@ from .petri_turn import add_control_net
 from .petri_zones import COMBAT_ZONES
 
 
-class NetBuilder(GraveyardCastsBuilder, LegendsBuilder):
+class NetBuilder(WardsBuilder, LegendsBuilder):
     """Compiles two decklists (with their Engine `rules`) into a `PetriNet`, through the v1 graph."""
 
     def graveyards_exiled(self) -> None:
@@ -151,11 +151,12 @@ class NetBuilder(GraveyardCastsBuilder, LegendsBuilder):
         for key, attached in sorted(self.attached.items()):
             side, name = key.split(":", 1)
             if _is_type(self.definitions[side].get(name) or {}, "Equipment") and \
-                    (attached["power"] or attached["toughness"]):
+                    (attached["power"] or attached["toughness"] or attached["keywords"]):
                 self.net.equipment[(side, name)] = {
                     "power": attached["power"], "toughness": attached["toughness"],
                     # the combat keywords it gives move with it (haste only lifts summoning sickness)
-                    "keywords": tuple(sorted(k for k in attached["keywords"] if k in COMBAT_KEYWORDS and k != "haste"))}
+                    "keywords": tuple(sorted(k for k in attached["keywords"] if k in COMBAT_KEYWORDS and k != "haste")),
+                    "hasty": "haste" in attached["keywords"]}
         self.watch_enters()
         self.watch_created_triggers()
         for side in ("me", "opponent"):
@@ -270,6 +271,7 @@ class NetBuilder(GraveyardCastsBuilder, LegendsBuilder):
         self.graveyard_enter_returns()
         self.until_returns()
         self.draws_at_once()
+        self.targeting_paid()
         self.discard_requests()
         self.put_back_requests()
         self.look_requests()
@@ -280,6 +282,7 @@ class NetBuilder(GraveyardCastsBuilder, LegendsBuilder):
         self.damage_dealt()
         self.own_entries()
         self.counted_entries()
+        self.enters_attached()
         self.owed_picks_first()
         self.player_protection()
         self.dredges()
@@ -299,16 +302,19 @@ class NetBuilder(GraveyardCastsBuilder, LegendsBuilder):
         self.combat_signals()
         self.life_gain_bonuses()
         self.player_signals()
+        self.repeated_processes()
         self.library_seen_leaves()
         self.milled_names()
         self.known_library_order()
         self.from_elsewhere()
         self.graveyard_arrivals()
         self.unseen_draws()
+        self.triggered_untaps()
         self.forced_triggers()
         self.countered_triggers()
         self.attach_at_once()
         self.untaps_at_once()
+        self.annihilators()
         self.symbol_ways()
         self.colors_spent_counters()
         self.sunbursts()
