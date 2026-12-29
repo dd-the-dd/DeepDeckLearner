@@ -118,6 +118,9 @@ def marking_from_decision(net: PetriNet, decision: Mapping[str, Any], *,
                     if isinstance(p, Mapping) and p.get("kind") == "adventureCastPermission"}
     castable_from_exile = {str(p.get("cardInstanceId")) for p in observation.get("permissions") or []
                            if isinstance(p, Mapping) and p.get("action") == "cast" and p.get("whileInZone") == "exile"}
+    # the cards an effect gave flashback to (`granted_flashbacks`): a cast of their own cost, exiled as it leaves the stack
+    flashing = {str(p.get("cardInstanceId")) for p in observation.get("permissions") or [] if isinstance(p, Mapping)
+                and p.get("action") == "cast" and p.get("alternativeManaCost") and p.get("exileOnLeaveStack")}
     # the cards a spell exiled for its controller to play (`play_exiled`), and the last turn they may be played
     playable = {str(p.get("cardInstanceId")): int(_number(p.get("expiresAfterTurn")))
                 for p in observation.get("permissions") or [] if isinstance(p, Mapping) and p.get("action") in {"play", "cast"}
@@ -333,6 +336,8 @@ def marking_from_decision(net: PetriNet, decision: Mapping[str, Any], *,
                 seen[name] += 1
                 if short == "gy" and f"gy:{side}:{name}" in net.places:
                     marking[f"gy:{side}:{name}"] += 1
+                if short == "gy" and str(card.get("instanceId")) in flashing and f"flash:{side}:{name}" in net.places:
+                    marking[f"flash:{side}:{name}"] += 1
                 last = playable.get(str(card.get("instanceId")), 0) if short == "exile" and f"playable:{side}:{name}" in net.places else 0
                 if last >= _number(observation.get("turnNumber")) > 0:
                     marking[f"playable:{side}:{name}"] += 1

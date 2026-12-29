@@ -575,14 +575,21 @@ class CastsBuilder(AttachmentsBuilder):
         """Flashback and kin: cast from the graveyard for the keyword's cost; the spell is exiled
         after (back to the graveyard with retrace). Escape's "exile N other cards" and a discard
         are extra inputs on the graveyard or hand counts; a creature it sacrifices has a variant per
-        creature (`_cost_sacrifice`). A cost of several sacrifices is not read: no cast then,
-        rather than one that pays nothing."""
+        creature (`_cost_sacrifice`). A cost of several sacrifices alike, and nothing else, is given up
+        one by one before the cast (`offered_sacrifices`); another cost of several is not read: no
+        cast then, rather than one that pays nothing."""
         single = ability.get("cost")
         costs: list[Mapping[str, Any]] = [single] if isinstance(single, Mapping) else []
         costs += [c for c in ability.get("costs") or [] if isinstance(c, Mapping)]
         costs = [part for c in costs for part in (c.get("costs") or [] if c.get("kind") == "compositeCost" else [c])]
         given = [c for c in costs if c.get("kind") == "sacrificePermanent"]
         if len(given) > 1:
+            if len(given) == len(costs) and all(c.get("where") == given[0].get("where") for c in given):
+                offered = self.net.place(f"offered:{side}:{name}", "rule", side)
+                self.offered[offered] = (side, name, given[0].get("where"), len(given))
+                self.cast(side, name, definition, f"@{kind}", [(window, const(1))], [(offered, const(len(given)))], "{0}",
+                          zone="gy", after=GRAVEYARD_CASTS[kind])
+                return
             self.net.unclassified[f"{kind}:sacrifices"] += 1
             return
         mana_cost: Any = definition.get("manaCost")
