@@ -265,18 +265,18 @@ class LegendsBuilder(BuilderCore):
                             brought.setdefault(mark, set()).add(p)
                             t.outputs.append((fresh, Least(n, while_there)))
         for t in list(self.net.transitions.values()):
-            mark = next((p for p, _ in t.inputs if p.startswith("legendIn:")), None)
-            if mark is None:
+            marked = next((p for p, _ in t.inputs if p.startswith("legendIn:")), None)
+            if marked is None:
                 continue
-            if mark not in seen:
+            if marked not in seen:
                 del self.net.transitions[t.id]
                 continue
-            fresh = brought.get(mark, set())
-            t.resets = [*t.resets, *(f"legendWith:{p}" for p in sorted(fresh))]
+            counted = brought.get(marked, set())
+            t.resets = [*t.resets, *(f"legendWith:{p}" for p in sorted(counted))]
             if t.id in self.legend_swaps:
-                t.outputs = [*t.outputs, *self._newcomers_own(t.id, fresh)]
+                t.outputs = [*t.outputs, *self._newcomers_own(t.id, counted)]
             elif ":new@" in t.id:
-                t.outputs = [*t.outputs, *((p, Lin(0.0, ((-1.0, f"legendWith:{p}", False),), floor=-BIG_GUARD)) for p in sorted(fresh))]
+                t.outputs = [*t.outputs, *((p, Lin(0.0, ((-1.0, f"legendWith:{p}", False),), floor=-BIG_GUARD)) for p in sorted(counted))]
         self._legends_first()
 
     def _newcomers_own(self, swap: str, fresh: set[str]) -> list[tuple[str, Expr]]:

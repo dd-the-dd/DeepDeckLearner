@@ -348,7 +348,7 @@ class WinShare:
         player has priority in it): no attacker and no blocker is added there."""
         self.readings += 1
         current = self.net.settle(marking)
-        current = self.legend_kept(current if root is None else root, current)
+        current = dict(self.legend_kept(current if root is None else root, current))
         start = current if root is None else root
         over = self.result(current, self.player)
         if over is not None:
