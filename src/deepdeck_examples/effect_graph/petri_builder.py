@@ -186,6 +186,7 @@ class NetBuilder(WardsBuilder, LegendsBuilder):
                                       *(ability.get("costs") or [])]})
                 if _is_type(definition, "Land"):
                     self.basic_mana(side, name, definition, rules)
+        self.given_land_types()
         self.casts()
         self.granted_flashbacks()
         self.given_casts()
@@ -420,7 +421,13 @@ def build_petri_net(deck_a: Sequence[Mapping[str, Any]], deck_b: Sequence[Mappin
                            known_depth=known_depth, graph=builder.graph)
         again.net.most = most
         net = again.build()
+    from .petri_unread import answers, text_gaps, unmapped
+
     net.most = None
+    net.unread = text_gaps([*deck_a, *deck_b])
+    for told in (unmapped(builder.graph), answers([*deck_a, *deck_b])[0]):
+        for name, parts in told.items():
+            net.unread[name] = [*net.unread.get(name, []), *(part for part in parts if part not in net.unread.get(name, []))]
     return net
 
 
