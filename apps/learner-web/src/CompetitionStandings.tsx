@@ -8,6 +8,8 @@ import { EntrantBadge } from './PlayerPortrait';
 
 /** Rows on screen before "Show all". */
 export const TOP_ROWS = 8;
+/** While the playoffs are played, the bracket comes sooner. */
+const BRACKET_ROWS = 4;
 const FOUND_ROWS = 20;
 type Table = { id: string; title?: string; rows: CompetitionStanding[]; cut?: number };
 
@@ -58,7 +60,7 @@ export default function CompetitionStandings({ overview, part, people, expanded,
     return [r.name, p?.name, p?.persona?.englishName, p?.deckName, p?.pilotName, p?.agentName].some(text => text?.toLocaleLowerCase().includes(words));
   } : undefined;
   const found = matches && view ? view.tables.reduce((n, t) => n + t.rows.filter(matches).length, 0) : 0;
-  const top = (table: Table) => table.title ? Math.max(4, (table.cut ?? 0) + 1) : TOP_ROWS;
+  const top = (table: Table) => table.title ? Math.max(4, (table.cut ?? 0) + 1) : overview.playoffs?.started && overview.status !== 'completed' && overview.type.endsWith('_cut') ? BRACKET_ROWS : TOP_ROWS;
   const hidden = !!view?.tables.some(t => t.rows.length > top(t));
   const eliminationOnly = overview.type === 'single' || overview.type === 'double';
   return <section className={`setup-card competition-panel standings-panel ${expanded ? 'is-expanded' : ''}`} aria-label="Standings">

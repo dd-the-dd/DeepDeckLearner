@@ -208,6 +208,7 @@ export default function CompetitionPage({ id, preview, english, onEnglish, onBac
   const where = (m: CompetitionMatch) => roundName(overview, m.stage, m.round);
   const togglePanel = (name: 'settings' | 'details') => setPanel(current => current === name ? '' : name);
   const running = overview.status === 'running' || overview.status === 'pausing';
+  const bracket = overview.playoffs && <Playoffs overview={overview} tables={tables.value} actions={actions} open={isOpen('bracket', overview.playoffs.started)} onToggle={open => toggle('bracket', open)} />;
   return <div className="competition-page">
     <header className="competition-header">
       {back}
@@ -244,6 +245,7 @@ export default function CompetitionPage({ id, preview, english, onEnglish, onBac
     {problems}
     {overview.error && <Notice tone="error">Competition paused: {overview.error} Completed matches are preserved. Resume retries only an unfinished match.</Notice>}
     <PartError what="players" error={entrants.error} stale={!!entrants.value} retry={entrants.retry} />
+    {over && bracket}
     <div className={`competition-now ${expanded || over ? 'is-stacked' : ''}`}>
       {(!over || !!errors.length) && <div className="competition-now-main">
         {!over && <section className="setup-card competition-panel" aria-label="Now playing"><div className="panel-heading"><h3>Now playing</h3>{live.length > 0 && <span className="panel-count">{live.length}</span>}</div>
@@ -261,7 +263,7 @@ export default function CompetitionPage({ id, preview, english, onEnglish, onBac
           <p>This cannot be undone. Their running match stops, and every match they have left goes to the opponent. Results already played stay. They rank last and cannot reach the playoffs.</p>
         </ConfirmPanel> } : undefined} />
     </div>
-    {overview.playoffs && <Playoffs overview={overview} tables={tables.value} actions={actions} open={isOpen('bracket', overview.playoffs.started)} onToggle={open => toggle('bracket', open)} />}
+    {!over && bracket}
     {!!qualifying.length && <CompetitionRounds overview={overview} rounds={qualifying} actions={actions} isOpen={isOpen} onToggle={toggle} />}
     {overview.type.includes('round_robin') && <HeadToHead overview={overview} people={people} onReplays={onReplays} open={isOpen('matrix', overview.entrantCount <= MATRIX_OPEN_UP_TO)} onToggle={open => toggle('matrix', open)} />}
   </div>;
@@ -333,7 +335,7 @@ function Bracket({ overview, part, live, actions }: { overview: CompetitionOverv
   return <>{stages.map(stage => {
     const title = (round: number, last = false) => stage === 'final' && round === 2 ? 'Final reset · if needed' : last && stage === 'winners' && overview.type !== 'double' ? 'Final' : `Round ${round}`;
     return <div key={stage}>{(overview.type === 'double' || stages.length > 1) && <h4 className="bracket-stage-title">{STAGE_LABEL[stage] ?? stage}</h4>}
-      {stage === 'winners' && !commander && overview.parameters.reseed && <p className="bracket-reseed-note">Reseeded after every round: the best surviving seed plays the worst, so no line shows where a winner goes.</p>}
+      {stage === 'winners' && !commander && overview.parameters.reseed && <p className="bracket-reseed-note">Reseeded after every round: the best surviving seed plays the worst, the 2nd best plays the 2nd worst, and so on. No line shows where a winner goes.</p>}
       <div className="competition-rounds is-bracket" role="region" aria-label={STAGE_LABEL[stage] ?? stage} tabIndex={0}><BracketStage matches={all.filter(m => m.stage === stage)} tableSize={commander ? 4 : 2} extend={stage === 'winners' && overview.status !== 'completed'} reseeded={stage === 'winners' && (commander || !!overview.parameters.reseed)} seedOf={seedOf} title={title} renderMatch={card} /></div></div>;
   })}</>;
 }

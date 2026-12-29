@@ -988,7 +988,7 @@ test('a match being played shows the games won so far', async () => {
   const {container} = render(<CompetitionHistory initialId="c1" onCreate={vi.fn()} onWatch={vi.fn()} onReplays={vi.fn()}/>);
   const now = within(await screen.findByRole('region', {name: 'Now playing'}));
   expect(now.getByText(/playing · game 2/)).toBeInTheDocument();
-  expect(now.getByText('1–0')).toBeInTheDocument();
+  expect(now.getByRole('listitem')).toHaveTextContent(/Tempo pilot1.*Combo pilot0/);
   await waitFor(() => expect(container.querySelector('[data-slot]')).not.toBeNull());
   expect([...container.querySelectorAll('[data-slot] strong')].map(node => node.textContent)).toEqual(['1', '0']);
 });

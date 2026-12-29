@@ -37,7 +37,7 @@ export function InterruptedAttempts({ match, onReplays }: { match: CompetitionMa
 }
 
 /** One match on one line: who, the score, what can be done. */
-export function MatchRow({ match: m, place, actions, context, lead = false }: { match: CompetitionMatch; place: string; actions: MatchActions; context?: string; lead?: boolean }) {
+export function MatchRow({ match: m, place, actions, context, lead = false }: { match: CompetitionMatch; place: string; actions: MatchActions; /** The round, where rows of several rounds meet: the two players are then one above the other. */ context?: string; lead?: boolean }) {
   const { people } = actions;
   const names = m.players.map(p => p ? people.get(p)?.name ?? '…' : 'Bye');
   const title = names.join(' vs ');
@@ -46,9 +46,10 @@ export function MatchRow({ match: m, place, actions, context, lead = false }: { 
   const seat = (p: string | null, i: number) => <span key={i} className={`match-seat ${p && p === m.winner ? 'match-winner' : ''}`} title={p ? people.get(p)?.deckName : undefined}>
     {p ? <EntrantBadge name={names[i]} persona={people.get(p)?.persona} size={22}>{people.get(p)?.deckName && !names[i].includes(people.get(p)!.deckName!) && <small className="match-deck-name">{people.get(p)!.deckName}</small>}</EntrantBadge> : m.status === 'bye' ? 'Bye' : 'To be determined'}</span>;
   const human = isHumanMatch(m, people);
-  return <li className={`match-row ${m.status} ${lead ? 'competition-live-row' : ''} ${seats.length === 2 ? 'is-duel' : ''}`}>
+  const duel = seats.length === 2 && !context;
+  return <li className={`match-row ${m.status} ${lead ? 'competition-live-row' : ''} ${duel ? 'is-duel' : context ? 'is-stacked' : ''}`}>
     <div className="match-line">
-      {seats.length === 2 ? <>{seat(seats[0], 0)}<strong className="match-score">{m.status === 'bye' || (!isLive(m) && m.status !== 'done') ? 'vs' : <>{seatScore(m, 0)}–{seatScore(m, 1)}</>}</strong>{seat(seats[1], 1)}</>
+      {duel ? <>{seat(seats[0], 0)}<strong className="match-score">{m.status === 'bye' || (!isLive(m) && m.status !== 'done') ? 'vs' : <>{seatScore(m, 0)}–{seatScore(m, 1)}</>}</strong>{seat(seats[1], 1)}</>
         : <span className="match-table">{seats.map((p, i) => <span key={i}>{seat(p, i)}<strong>{seatScore(m, i)}</strong></span>)}</span>}
       <span className="match-state">{context && <small>{context}</small>}{matchState(m)}{m.rematch && <small title="They already played each other: no other pairing was left">rematch</small>}</span>
       <span className="match-actions">

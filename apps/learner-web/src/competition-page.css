@@ -10,9 +10,9 @@
 .competition-page { display:grid; gap:14px; grid-template-columns:minmax(0,1fr); }
 .competition-page > * { min-width:0; margin:0; }
 .competition-history .competition-page .competition-panel { margin:0; padding:14px 18px; }
-.competition-page button { min-height:32px; }
+.competition-page button:not(.match-icon) { min-height:32px; }
 
-.competition-header { display:flex; flex-wrap:wrap; align-items:center; gap:8px 14px; }
+.competition-header { display:flex; flex-flow:row wrap; align-items:center; gap:8px 14px; }
 .competition-history .competition-header .competition-back { padding:4px 0; border:0; background:none; color:var(--dd-muted); }
 .competition-header .competition-back:hover { color:var(--dd-burgundy); }
 .competition-title { display:flex; flex:1 1 220px; align-items:center; gap:10px; min-width:0; }
@@ -63,7 +63,8 @@
 .match-row:first-child { border-top:0; }
 .match-line { display:grid; grid-template-columns:minmax(0,1fr) 110px auto; gap:10px; align-items:center; }
 .match-row.is-duel .match-line { grid-template-columns:minmax(0,1fr) 40px minmax(0,1fr) 92px minmax(92px,auto); }
-.match-seat { min-width:0; }
+.match-seat { min-width:0; overflow:hidden; }
+.match-seat .entrant-badge { display:flex; }
 .match-seat .entrant-badge,.match-seat .entrant-badge-text { min-width:0; }
 .match-seat .entrant-badge-name,.match-seat .match-deck-name { display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .match-deck-name { color:var(--dd-muted); font-size:11px; font-weight:400; }
@@ -71,6 +72,14 @@
 .match-score { text-align:center; font-variant-numeric:tabular-nums; white-space:nowrap; }
 .match-table { display:flex; flex-wrap:wrap; gap:4px 18px; min-width:0; }
 .match-table > span { display:flex; gap:6px; align-items:center; min-width:0; }
+/* Two players one above the other, each with a score: it fits half a window and a phone. */
+.match-row.is-stacked .match-line { grid-template-columns:minmax(0,1fr) auto auto; }
+.is-stacked .match-table { display:grid; gap:3px; }
+.is-stacked .match-table > span { justify-content:space-between; }
+.is-stacked .match-table strong { min-width:18px; font-size:15px; text-align:right; font-variant-numeric:tabular-nums; }
+.match-row.is-stacked .match-seat .entrant-badge-text { display:flex; flex-direction:row; align-items:baseline; gap:8px; overflow:hidden; }
+.is-stacked .match-seat .entrant-badge-name { flex:0 0 auto; max-width:100%; }
+.is-stacked .match-seat .match-deck-name { flex:0 1 auto; margin:0; }
 .match-state { color:var(--dd-muted); font-size:12px; }
 .match-state small { display:block; }
 .match-row.playing .match-state,.match-row.dispatching .match-state { color:var(--dd-green); }
@@ -78,7 +87,6 @@
 .match-actions { display:flex; gap:4px; align-items:center; justify-content:flex-end; }
 .match-row .confirm-panel { margin:8px 0; }
 .match-failure { margin:4px 0 0; color:var(--dd-red); font-size:12px; }
-.competition-live-row .match-score { font-size:18px; }
 .competition-history .competition-page .watch-live { border-color:var(--dd-burgundy); background:var(--dd-burgundy); color:#fff; }
 .competition-history .match-row button.match-icon { display:inline-flex; align-items:center; gap:4px; min-height:28px; margin:0; padding:0 9px; border-radius:99px; background:transparent; font-size:11px; }
 .competition-history .match-row button.match-icon.live { color:var(--dd-red); border-color:var(--dd-red); }
@@ -93,8 +101,8 @@
 .standing-entrant { display:flex; align-items:center; gap:6px; min-width:0; }
 .competition-standings.is-compact { table-layout:fixed; }
 .competition-standings.is-compact th:nth-child(1) { width:26px; }
-.competition-standings.is-compact th:nth-child(3) { width:52px; }
-.competition-standings.is-compact th:nth-child(4) { width:44px; }
+.competition-standings.is-compact th:nth-child(3) { width:68px; }
+.competition-standings.is-compact th:nth-child(4) { width:60px; }
 .is-compact .standing-entrant .entrant-badge { flex:1 1 auto; }
 .is-compact .standing-entrant .entrant-badge,.is-compact .standing-entrant .entrant-badge-text { min-width:0; }
 .is-compact .standing-entrant .entrant-badge-name,.is-compact .standing-entrant .entrant-draw { display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
@@ -120,10 +128,11 @@ h3.fold-heading .fold-title { font-size:17px; }
 @keyframes part-loading { from { background-position:100% 0; } to { background-position:0 0; } }
 @media (prefers-reduced-motion: reduce) { .part-skeleton i { animation:none; } .competition-progress i,.fold-heading svg { transition:none; } }
 
-@media (max-width:1240px) { .competition-now .match-row.is-duel .match-line { grid-template-columns:minmax(0,1fr) 40px minmax(0,1fr); } .competition-now .match-state { grid-column:1 / 3; } .competition-now .match-state small { display:inline; margin-right:6px; } }
+@media (max-width:1240px) { .competition-now .is-stacked .match-state small { display:none; } }
 @media (max-width:980px) { .competition-now { grid-template-columns:minmax(0,1fr); } }
 @media (max-width:700px) {
-  .player-header.is-compact { align-items:center; padding:8px 16px; }
+  .player-header.is-compact { flex-direction:row; align-items:center; padding:6px 16px; }
+  .player-header.is-compact .header-actions { display:none; }
   .player-header.is-compact h1 { font-size:19px; }
   .player-header.is-compact + .player-content { padding-top:10px; }
   .competition-page { gap:10px; }
@@ -135,7 +144,13 @@ h3.fold-heading .fold-title { font-size:17px; }
   .competition-progress > div { order:3; flex-basis:100%; height:6px; }
   .competition-history .competition-page .competition-panel { padding:10px 12px; }
   .panel-heading { margin-bottom:2px; }
+  .competition-page .competition-standings.is-compact th,.competition-page .competition-standings.is-compact td { padding:5px 4px; }
+  .competition-standings.is-compact th:nth-child(3) { width:48px; }
+  .competition-standings.is-compact th:nth-child(4) { width:42px; }
   .match-row.is-duel .match-line { grid-template-columns:minmax(0,1fr) 34px minmax(0,1fr); gap:4px 8px; }
-  .match-row .match-state { grid-column:1 / 3; }
+  .match-row.is-stacked .match-line { grid-template-columns:minmax(0,1fr) auto; gap:2px 10px; }
+  .is-stacked .match-table { grid-row:span 2; }
+  .is-stacked .match-state { text-align:right; }
+  .match-row.is-duel .match-state { grid-column:1 / 3; }
   .match-row .match-state small { display:inline; margin-right:6px; }
 }

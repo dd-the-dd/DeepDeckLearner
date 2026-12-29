@@ -87,7 +87,7 @@
 @media(max-width:1000px) { .advanced-insights-layout { grid-template-columns:minmax(0,1fr); } .advanced-evidence { border-left:0; border-top:1px solid var(--dd-line); padding:24px 0 0; } }
 .competition-builder .setup-card,.competition-history .setup-card,.play-hub .competition-mode-bar { display:block; min-width:0; padding:24px; }
 .competition-builder > *,.competition-history > * { min-width:0; }
-.competition-builder button:not(.launch-button),.competition-history button:not(.primary-action):not(.competition-history-card),.competition-mode-bar button { border:1px solid var(--dd-line); border-radius:6px; background:var(--dd-paper); padding:9px 13px; cursor:pointer; font-size:12px; }
+.competition-builder button:not(.launch-button),.competition-history button:where(:not(.primary-action):not(.competition-history-card)),.competition-mode-bar button { border:1px solid var(--dd-line); border-radius:6px; background:var(--dd-paper); padding:9px 13px; cursor:pointer; font-size:12px; }
 .competition-builder button:disabled { opacity:.55; cursor:not-allowed; }
 .competition-history > button { justify-self:start; }
 .competition-builder h2,.competition-history h2 { margin:7px 0; font:400 27px 'Libre Caslon Display',Georgia,serif; }
