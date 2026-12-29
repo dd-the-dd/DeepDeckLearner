@@ -186,7 +186,7 @@ class Depense(Partie):
 
 
 class _Base:
-    def __init__(s,e,compte): s.e=e; s.vus={}; s.compte_de=None; s.tient=False; s.net=e.net; s.c=compte; s.notes={}; s.coups={}; s.trace=None; s.coince=None; s.base=None; s.dus=[t for t in s.net.transitions.values() if (t.kind in('delve','discard','putBack') or t.provenance.get('owes')) and not t.urgent]; s.tirs=[t for t in s.net.transitions.values() if t.kind=='draw' and not {'digs','gives','exiles'}&set(t.provenance)]; s.legendes=[t for t in s.dus if t.provenance.get("legend")]; s.exils=s.carte_exils(); s.encore={t.provenance["again"]["request"]:(t,s.net.transitions[t.id[:-3]+"no"]) for t in s.net.transitions.values() if t.provenance.get("passes")}; s.fouilles=s.carte_fouilles(); s.dons,s.offertes=s.carte_dons()
+    def __init__(s,e,compte): s.e=e; s.vus={}; s.compte_de=None; s.tient=False; s.net=e.net; s.c=compte; s.notes={}; s.coups={}; s.trace=None; s.coince=None; s.base=None; s.dus=[t for t in s.net.transitions.values() if (t.kind in('delve','discard','putBack') or t.provenance.get('owes') or t.provenance.get('edict') or t.kind=='trigger' and t.provenance.get('request')) and not t.urgent]; s.attentes={p for t in s.dus for p,_ in t.inputs if p in(t.provenance.get('owes'),t.provenance.get('request')) or p.startswith('edict:')}; s.tirs=[t for t in s.net.transitions.values() if t.kind=='draw' and not {'digs','gives','exiles'}&set(t.provenance)]; s.legendes=[t for t in s.dus if t.provenance.get("legend")]; s.exils=s.carte_exils(); s.encore={t.provenance["again"]["request"]:(t,s.net.transitions[t.id[:-3]+"no"]) for t in s.net.transitions.values() if t.provenance.get("passes")}; s.fouilles=s.carte_fouilles(); s.dons,s.offertes=s.carte_dons()
     fonce=False   # mon tour joue jusqu'au bout (`TurnTree.fougue`)
     jouees: set[Any]=set()   # les cartes jouees (sorts, capacites activees) dans le tour en cours (`Partie.jouees`)
     root: Any={}   # la position d'ou les parts se comptent (posee par `suite` et `Partie`)
@@ -467,7 +467,7 @@ class _Base:
                     L.append((s.note(s.root,c,q),mv[-1].transition,c))
                 if L: b=max(L,key=lambda x:x[:2]); m=b[2]; fait=True; s.c["capacites"]+=1; break
             if not fait:
-                L=[(s.note(s.root,c,t.side or q0),t.id,c) for q0 in("me",) for t in s.dus if s.net.enabled(m,t) for c in[s.net.settle(s.net.fire(m,t))]] if any(p.startswith(("delveReq","discardReq","putBackReq","owed:","untapOwed:")) and v>=1 for p,v in m.items()) else []
+                L=[(s.note(s.root,c,t.side or q0),t.id,c) for q0 in("me",) for t in s.dus if s.net.enabled(m,t) for c in[s.net.settle(s.net.fire(m,t))]] if any((p in s.attentes or p.startswith(("delveReq","discardReq","putBackReq","owed:","untapOwed:"))) and v>=1 for p,v in m.items()) else []
                 if not L: return m
                 m=max(L,key=lambda x:x[:2])[2]
         return m
@@ -631,7 +631,7 @@ class TurnTree(_Base):
             ci=[(p,w) for p,w in t.inputs if mien(p) or p in terre]; ei=[(p,w) for p,w in t.inputs if not mien(p) and p not in terre]
             if t.provenance.get("entryPaid"):                    # la carte defaussee pour entrer: a la resolution, pas au lancement
                 for x in [next(a for a in reversed(ci) if a[0]==f"hand:{q}"),*(a for a in ci if a[0]==f"hand:{q}:{t.provenance.get('discards')}")]: ci.remove(x); ei.append(x)
-            vie=[(p,w) for p,w in t.outputs if p in(f"lifeLost:{q}",f"lostAtTurn:{q}") and "@alt" in t.id]; storm=[(p,w) for p,w in t.outputs if p.startswith("storm:") or p.startswith("giveReq:") and p.endswith(":cascade")]
+            vie=[(p,w) for p,w in t.outputs if p in(f"lifeLost:{q}",f"lostAtTurn:{q}") and "@alt" in t.id]; storm=[(p,w) for p,w in t.outputs if p.startswith(("storm:","perCast:")) or p.startswith("giveReq:") and p.endswith(":cascade")]
             main=[(p,w) for p,w in t.outputs if rend and p in(f"hand:{q}",*(f"hand:{q}:{c}" for c in rend))]
             tete=[x for x in t.outputs if x in vie or x in storm or x in main]; reste=[x for x in t.outputs if x not in tete]
             s.coupes[t.id]=(replace(t,id=t.id+"~cout",inputs=ci,outputs=tete,resets=[],transfers=[],urgent=False),replace(t,id=t.id+"~effet",inputs=ei,outputs=reste,reads=[],guards=[],generic=None,max_fires=None))

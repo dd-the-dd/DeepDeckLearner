@@ -26,6 +26,7 @@ from .petri_ir import (
     _bends_earth,
     _copied_keywords,
     _counter_unless,
+    _counters_put_before,
     _dig,
     _earthbent,
     _effect_paths,
@@ -372,7 +373,7 @@ class EffectsBuilder(StaticsBuilder):
         try:
             return self._effect_arcs(side, name, index)
         finally:
-            self._scope = None
+            self._scope, self._put_before = None, {}
 
     def _unless_controls(self, amount: Expr, owner: str, where: Any) -> Expr:
         """A player's loss for "each opponent who controls no <permanent>" (a `filterPlayers`
@@ -465,6 +466,7 @@ class EffectsBuilder(StaticsBuilder):
                 at = str(edge.get("provenance", {}).get("path", ""))
                 gate = _x_gate(ability_card, at) or self._branch_taken(ability_card, at, side)
                 n_in, n_out = len(inputs), len(outputs)
+                self._put_before = _counters_put_before(ability_card.get("rules"), at)
                 yield edge
                 if gate is not None:
                     inputs[n_in:] = [(p, Least(w, gate)) for p, w in inputs[n_in:]]
@@ -1310,10 +1312,11 @@ class EffectsBuilder(StaticsBuilder):
         return condition.get("kind") == "selectionContains" and \
             selection.get("decisionId") == self._only_mode[0] and str(condition.get("value")) not in self._only_mode[1]
 
-    def _each_destroyed(self, side: str, name: str, path: str) -> tuple[tuple[str, ...], Any, str | None] | None:
+    def _each_destroyed(self, side: str, name: str, path: str) -> tuple[tuple[str, ...], Any, str | None, tuple[Any, bool, int] | None] | None:
         """A `destroyPermanent` of each permanent a filter accepts (`eachPermanent`): the sides it
         reaches (both, unless a player or controller is named), its filter, and the mode of a
-        one-mode spell it belongs to (its `selectionContains` condition), else None."""
+        one-mode spell it belongs to (its `selectionContains` condition), else None; and any other condition it is
+        behind, whether it must hold (`then`) or not (`else`), with its rule's index."""
         from .graph import other
 
         rules = (self.definitions.get(side, {}).get(name) or {}).get("rules")
@@ -1324,11 +1327,12 @@ class EffectsBuilder(StaticsBuilder):
         player = ((target.get("player") or target.get("controller")) or {}).get("kind")
         sides = (side,) if player in {"controllerOf", "you"} else (other(side),) if player in {"opponentsOf", "opponent"} \
             else (side, other(side))
-        head = re.match(r"(rules\[\d+\]\.effects\[\d+\])\.then\[\d+\]$", path)
+        head = re.match(r"(rules\[(\d+)\]\.effects\[\d+\])\.(then|else)\[\d+\]$", path)
         parent = _node_at(rules, head.group(1)) if head else None
         condition = (parent or {}).get("condition") or {} if isinstance(parent, Mapping) else {}
-        mode = str(condition.get("value")) if condition.get("kind") == "selectionContains" else None
-        return sides, target.get("where"), mode
+        if head and condition.get("kind") == "selectionContains" and head.group(3) == "then":
+            return sides, target.get("where"), str(condition.get("value")), None
+        return sides, target.get("where"), None, (condition, head.group(3) == "then", int(head.group(2))) if head and condition else None
 
     def watch_created_triggers(self) -> None:
         """Every created trigger the net reads is known (`installed`) before any cast is built: a
