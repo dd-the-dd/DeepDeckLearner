@@ -56,7 +56,7 @@ CODE_BOUNDARY = frozenset({"strategic_graph.py"})
 helper (`mana_value`); following its own imports would key every playbook on the pilot's decision
 nodes, targets and equity, which agent tuning edits every week and no compile runs."""
 CODE_MODULES = (
-    "rule_language.py",
+    "card_fields.py", "rule_language.py",
     "effect_graph/__init__.py", "effect_graph/analysis.py", "effect_graph/cast_profile.py",
     "effect_graph/cast_report.py", "effect_graph/castability.py", "effect_graph/cuts.py",
     "effect_graph/distributions.py", "effect_graph/factors.py", "effect_graph/game_pieces.py", "effect_graph/graph.py",
