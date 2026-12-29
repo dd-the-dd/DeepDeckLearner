@@ -57,6 +57,7 @@ from deepdeck_examples.line_agent import (
     line_card_weights,
     mulligan_baseline,
 )
+from deepdeck_examples.session_errors import engine_error, recovered_error
 
 FORMAT = "legacy"
 GRAPH_FIELDS = ("name", "typeLine", "manaCost", "power", "toughness", "rules", "isSideboard")
@@ -285,8 +286,8 @@ async def _play(spec: dict[str, Any]) -> dict[str, Any]:
                         game[f"mulligans{seat}"] = probe.mulligans[index] if index < len(probe.mulligans) else None
             finally:
                 await client.delete(f"/game/sessions/{session_id}")
-        if view.get("error"):
-            raise RuntimeError(str(view["error"])[:500])
+        if error := engine_error(view):
+            raise RuntimeError(error[:500])
     finally:
         for task in tasks:
             task.cancel()
@@ -295,6 +296,7 @@ async def _play(spec: dict[str, Any]) -> dict[str, Any]:
     return {
         **{k: v for k, v in spec.items() if k not in {"cache", "engineUrl"}},
         "winner": winner,
+        "recoveredError": recovered_error(view),
         **match_result(games),
         "rounds": games,
         "trace": trace[-12:],

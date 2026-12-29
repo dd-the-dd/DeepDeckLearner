@@ -6,6 +6,7 @@ import json
 import random
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import httpx
 import pytest
@@ -23,6 +24,7 @@ from deepdeck_examples.local_batch import (
     _terminal,
     compact_view,
 )
+from deepdeck_examples.session_errors import RefusedActions, session_failure
 from deepdeck_learner.agent_studio import create_agent
 from deepdeck_learner.jobs import Job, JobManager, JobValidationError
 from deepdeck_learner.models import deck_statistics
@@ -1008,6 +1010,37 @@ def test_an_error_the_engine_recovered_from_does_not_lose_the_match() -> None:
     assert _terminal(broken) is True
     assert _engine_error(broken) == gap
     assert _recovered_error(broken) is None
+
+
+def test_the_match_report_names_every_action_the_engine_refused() -> None:
+    def view(game: int, *events: dict[str, Any]) -> dict[str, Any]:
+        return {"state": {"events": list(events)}, "matchState": {"gameNumber": game}}
+
+    def refused(sequence: int, label: str) -> dict[str, Any]:
+        detail = {"actionId": "a", "label": label, "reason": "broken payment"}
+        return {"kind": "actionRefused", "sequence": sequence, "turnNumber": 3, "playerId": "p1", "detail": detail}
+
+    actions = RefusedActions()
+    assert actions.report() == {"refusedActionCount": 0, "refusedActions": []}
+    first = refused(5, "Cast Bear")
+    actions.observe(view(1, {"kind": "spellCast", "sequence": 4}, first))
+    actions.observe(view(1, first, refused(9, "Cast Wolf")))
+    actions.observe(view(2, refused(5, "Cast Ox")))  # The next game numbers its events again.
+    report = actions.report()
+    assert report["refusedActionCount"] == 3
+    assert [(item["gameNumber"], item["action"]) for item in report["refusedActions"]] == [
+        (1, "Cast Bear"),
+        (1, "Cast Wolf"),
+        (2, "Cast Ox"),
+    ]
+    assert report["refusedActions"][0]["reason"] == "broken payment"
+
+
+def test_a_restored_turn_does_not_stop_a_session_being_played() -> None:
+    restored = {"state": {}, "decision": {"id": "priority"}, "error": "gap"}
+    assert session_failure(restored) is None
+    assert session_failure({**restored, "decision": None}) == "gap"
+    assert session_failure({"state": {}, "decision": None}) is None
 
 
 def test_legacy_batch_waits_for_the_full_match_including_sideboarding() -> None:

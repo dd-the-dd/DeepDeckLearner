@@ -16,6 +16,7 @@ from deepdeck_agent import AgentRunner, Decision, DecisionResponse, PlaySpeed, S
 
 from deepdeck_examples.configuration import programmatic_config
 from deepdeck_examples.forge_reference import ForgeReferenceAgent
+from deepdeck_examples.session_errors import engine_error, recovered_error
 from deepdeck_examples.strategic_graph import STRATEGY_GRAPH_IMPLEMENTATION, STRATEGY_GRAPH_VERSION
 from deepdeck_learner.dependencies import current_revision, engine_binary, engine_build_current
 from deepdeck_learner.jobs import JobManager
@@ -217,7 +218,8 @@ async def _run(arguments: argparse.Namespace) -> dict[str, Any]:
                         "wins": wins,
                         "lastGameTurns": state.get("turnNumber"),
                         "lastGameOutcome": state.get("outcome"),
-                        "error": snapshot.get("error"),
+                        "error": engine_error(snapshot),
+                        "recoveredError": recovered_error(snapshot),
                         "decisions": _decision_summary(agent.records, player_id),
                     }
                     results.append(result)

@@ -8,7 +8,7 @@ import os
 import random
 import time
 from collections import Counter
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Sequence
 from copy import deepcopy
 from dataclasses import replace
 from datetime import datetime, timezone
@@ -50,6 +50,9 @@ from deepdeck_learner.statistics_store import (
 from .configuration import programmatic_config
 from .deadlines import pass_deadlines
 from .programmatic import attach_playbook, load_programmatic_agent
+from .session_errors import RefusedActions
+from .session_errors import engine_error as _engine_error
+from .session_errors import recovered_error as _recovered_error
 
 TERMINAL_STATUSES = frozenset(
     {"complete", "completed", "gameOver", "turnLimitReached", "error", "failed"}
@@ -783,20 +786,6 @@ def _observation_interval(view: dict[str, Any], human_ids: Sequence[str]) -> flo
     return HUMAN_TABLE_OBSERVATION_SECONDS
 
 
-def _engine_error(view: Mapping[str, Any]) -> str | None:
-    """The error of a match the Engine could not finish. One it recovered from, by playing the turn again, is not
-    the match's: an Engine without `recoveredError` still reports it as `error` beside the winner."""
-    match_state = view.get("matchState")
-    won = isinstance(match_state, Mapping) and match_state.get("winnerPlayerId")
-    return str(view["error"]) if view.get("error") and not won else None
-
-
-def _recovered_error(view: Mapping[str, Any]) -> str | None:
-    """The last instruction the Engine failed and recovered from: a gap to look at, not a lost match."""
-    error = view.get("recoveredError") or (None if _engine_error(view) else view.get("error"))
-    return str(error)[:2000] if error else None
-
-
 def _terminal(view: dict[str, Any]) -> bool:
     state = view.get("state", {})
     if not isinstance(state, dict):
@@ -985,6 +974,7 @@ def _save_replay(
     capture_status: str | None = None,
     capture_error: str | None = None,
     decision_audit: dict[str, Any] | None = None,
+    refused_actions: RefusedActions | None = None,
 ) -> str:
     replay_id = f"batch-{batch_id}-{game_index:04d}"
     state = final_view.get("state", {})
@@ -1006,6 +996,7 @@ def _save_replay(
             "decisionAudit": decision_audit or summarize_decisions(frames),
             "captureError": str(capture_error or _engine_error(final_view) or "")[:2000] or None,
             "recoveredError": _recovered_error(final_view),
+            **(refused_actions or RefusedActions()).report(),
             "matchupId": " vs ".join(str(seat["name"]) for seat in spec["seats"]),
             "decks": [str(deck["id"]) for deck in decks],
             "deckNames": [str(deck.get("name", deck["id"])) for deck in decks],
@@ -1136,6 +1127,7 @@ async def _one_game(
         card_images.prefetch_in_background(root, decks)
     metrics = ProfileCollector(tracking_targets(root, spec["seats"], decks))
     round_log = RoundLog()
+    refused_actions = RefusedActions()
     if recorder:
         recorder.metrics = metrics
     starting_player = _starting_player(spec, game_index, randomizer)
@@ -1354,6 +1346,7 @@ async def _one_game(
             await collect_spectator()
             metrics.observe(view)
             round_log.observe(view)
+            refused_actions.observe(view)
             score = _live_score(view)
             if score is not None and score != live_score:
                 # Merged into the job's details: a competition page shows the running set.
@@ -1387,6 +1380,7 @@ async def _one_game(
             time.monotonic() - started_at,
             capture_status="interrupted" if interrupted else None,
             decision_audit=recorder.summary() if recorder else None,
+            refused_actions=refused_actions,
         )
         available_replay_id = replay_id if spec.get("replaySaved", True) else None
         if interrupted:
@@ -1457,6 +1451,7 @@ async def _one_game(
             "seed": game_seed(spec, game_index),
             "winsByPlayerId": (view.get("matchState") or {}).get("winsByPlayerId"),
             "rounds": rounds,
+            "refusedActionCount": refused_actions.report()["refusedActionCount"],
         }
     except (TimeoutError, httpx.HTTPError, asyncio.CancelledError) as error:
         interrupted = True
@@ -1476,6 +1471,7 @@ async def _one_game(
             else "error",
             capture_error=str(error) or "The local table was interrupted.",
             decision_audit=recorder.summary() if recorder else None,
+            refused_actions=refused_actions,
         )
         raise
     finally:
