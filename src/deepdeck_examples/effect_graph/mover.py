@@ -351,6 +351,9 @@ class Mover:
         steps: list[Step] = []
         colours = [(p, w) for p, w in t.inputs if p.startswith(f"mana:{self.player}:")]
         sources = self.sources(t)
+        # what `t` takes or reads besides mana: a payment that takes it (a land with an ability tapped for its own
+        # cost) leaves `t` impossible
+        own = [(p, w.value(marking)) for p, w in (*t.inputs, *t.reads) if not p.startswith("mana:")]
         while len(steps) < 40:
             # first the abilities making a colour `t` still lacks (not the mana count every
             # ability adds to; a creature tapped for convoke pays a colour too), those paid by no
@@ -362,7 +365,8 @@ class Mover:
             makers = [m for m in sources if any(p in missing or p.replace("cvk:", "mana:", 1) in missing
                                                 for p, _ in m.outputs)]
             kept = {p for m in makers for p, _ in m.inputs if not p.startswith("mana:")}
-            ready = [m for m in sources if self.net.enabled(current, m)]
+            ready = [m for m in sources if self.net.enabled(current, m) and
+                     not any(p == q and current.get(p, 0.0) - taken.value(current) < n for q, taken in m.inputs for p, n in own)]
             if not ready:
                 return None
             m = min(ready, key=lambda m: (m not in makers, bool(m.provenance.get("convoke")),
