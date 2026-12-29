@@ -239,3 +239,85 @@ def test_a_cache_that_cannot_be_saved_does_not_stop_the_match(
     [bear] = card_models.enrich_card_characteristics(tmp_path, [_creature(BEAR_ID, "Bear")])
     assert (bear["power"], bear["toughness"]) == ("3", "3")
     assert not list((tmp_path / ".deepdeck").glob("*.pending"))
+
+
+WALKERS = {
+    "Karn, the Great Creator": "5",
+    "Tezzeret, Cruel Captain": "4",
+    "Ugin, Eye of the Storms": "7",
+    "Kaito, Bane of Nightmares": "4",
+    "Jace, the Mind Sculptor": "3",
+}
+
+
+def _walkers() -> list[dict[str, object]]:
+    return [
+        {
+            "cardId": name,
+            "scryfallId": f"{index:08d}-1111-4111-8111-111111111111",
+            "name": name,
+            "typeLine": "Legendary Planeswalker",
+        }
+        for index, name in enumerate(WALKERS, 1)
+    ]
+
+
+def test_a_planeswalker_saved_without_its_loyalty_gets_the_printed_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, calls: list
+) -> None:
+    """The saved decks list no loyalty: the Engine then had it enter with none, and it died at once."""
+    by_id = {str(card["scryfallId"]): WALKERS[str(card["name"])] for card in _walkers()}
+
+    def post(url: str, **kwargs: object) -> httpx.Response:
+        calls.append((url, kwargs["json"]))
+        data = [{"id": key, "loyalty": loyalty} for key, loyalty in by_id.items()]
+        return httpx.Response(200, json={"data": data}, request=httpx.Request("POST", url))
+
+    monkeypatch.setattr(card_models.httpx, "post", post)
+    folder = tmp_path / ".deepdeck"
+    folder.mkdir()
+    # an answer kept before the loyalty was read does not count as one
+    first = str(_walkers()[0]["scryfallId"])
+    (folder / "scryfall-card-characteristics.json").write_text(
+        json.dumps(
+            {
+                "schemaVersion": "scryfall-card-characteristics/v1",
+                "cards": {first: {"power": None, "toughness": None, "layout": "normal"}},
+            }
+        ),
+        encoding="utf-8",
+    )
+    for _ in range(2):
+        cards = card_models.enrich_card_characteristics(tmp_path, _walkers())
+        assert {card["name"]: card["loyalty"] for card in cards} == WALKERS
+        assert [card_models.oracle_request(card)["loyalty"] for card in cards] == list(
+            WALKERS.values()
+        )
+    assert [url for url, _ in calls] == [
+        scryfall.COLLECTION_URL
+    ]  # once, and not the site: it has none
+
+
+def test_a_planeswalker_whose_loyalty_nobody_knows_is_reported(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, calls: list
+) -> None:
+    def post(url: str, **kwargs: object) -> httpx.Response:
+        return httpx.Response(200, json={"data": []}, request=httpx.Request("POST", url))
+
+    monkeypatch.setattr(card_models.httpx, "post", post)
+    with pytest.raises(
+        card_models.CardModelError, match="printed loyalty for: Karn, the Great Creator"
+    ):
+        card_models.enrich_card_characteristics(tmp_path, _walkers()[:1])
+
+
+def test_a_loyalty_is_asked_only_for_a_card_that_enters_as_a_planeswalker() -> None:
+    [karn] = _walkers()[:1]
+    assert card_models.requires_loyalty(karn)
+    assert not card_models.requires_loyalty(_creature(BEAR_ID, "Bear"))
+    assert not card_models.requires_loyalty({**karn, "isToken": True})
+    assert not card_models.requires_loyalty({**karn, "typeLine": "Emblem — Karn"})
+    # the faces of Tamiyo say it
+    assert not card_models.requires_loyalty(
+        {**karn, "typeLine": "Creature // Planeswalker — Tamiyo"}
+    )
