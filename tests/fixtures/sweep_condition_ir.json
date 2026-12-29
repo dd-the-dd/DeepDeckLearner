@@ -1,0 +1,312 @@
+{
+ "cards": {
+  "Withering Curse": {
+   "name": "Withering Curse",
+   "typeLine": "Sorcery",
+   "manaCost": "{1}{B}{B}",
+   "rules": [
+    {
+     "effects": [
+      {
+       "condition": {
+        "kind": "compare",
+        "left": {
+         "kind": "lifeGainedThisTurn",
+         "player": {
+          "kind": "controllerOf",
+          "object": {
+           "kind": "self"
+          }
+         }
+        },
+        "operator": ">=",
+        "right": {
+         "kind": "integer",
+         "value": 1
+        }
+       },
+       "else": [
+        {
+         "duration": {
+          "kind": "untilEndOfCurrentTurn"
+         },
+         "kind": "modifyPowerToughness",
+         "object": {
+          "kind": "eachPermanent",
+          "where": {
+           "kind": "cardTypeContains",
+           "value": "Creature"
+          }
+         },
+         "power": {
+          "kind": "integer",
+          "value": -2
+         },
+         "toughness": {
+          "kind": "integer",
+          "value": -2
+         }
+        }
+       ],
+       "kind": "conditional",
+       "then": [
+        {
+         "kind": "destroyPermanent",
+         "permanent": {
+          "kind": "eachPermanent",
+          "where": {
+           "kind": "cardTypeContains",
+           "value": "Creature"
+          }
+         }
+        }
+       ]
+      }
+     ],
+     "kind": "spellAbility",
+     "source": {
+      "kind": "self"
+     }
+    }
+   ]
+  },
+  "Martial Coup": {
+   "name": "Martial Coup",
+   "typeLine": "Sorcery",
+   "manaCost": "{X}{W}{W}",
+   "rules": [
+    {
+     "effects": [
+      {
+       "controller": {
+        "kind": "controllerOf",
+        "object": {
+         "kind": "self"
+        }
+       },
+       "kind": "createTokens",
+       "quantity": {
+        "decisionId": "xValue",
+        "kind": "decisionResult"
+       },
+       "token": {
+        "abilities": [],
+        "colors": [
+         "White"
+        ],
+        "power": {
+         "kind": "integer",
+         "value": 1
+        },
+        "subtypes": [
+         "Soldier"
+        ],
+        "toughness": {
+         "kind": "integer",
+         "value": 1
+        },
+        "types": [
+         "Creature"
+        ]
+       }
+      },
+      {
+       "condition": {
+        "kind": "compare",
+        "left": {
+         "decisionId": "xValue",
+         "kind": "decisionResult"
+        },
+        "operator": ">=",
+        "right": {
+         "kind": "integer",
+         "value": 5
+        }
+       },
+       "else": [],
+       "kind": "conditional",
+       "then": [
+        {
+         "kind": "destroyPermanent",
+         "permanent": {
+          "excludeSource": true,
+          "kind": "eachPermanent",
+          "where": {
+           "kind": "cardTypeContains",
+           "value": "Creature"
+          }
+         }
+        }
+       ]
+      }
+     ],
+     "kind": "spellAbility",
+     "source": {
+      "kind": "self"
+     }
+    }
+   ]
+  },
+  "Calming Verse": {
+   "name": "Calming Verse",
+   "typeLine": "Sorcery",
+   "manaCost": "{3}{G}",
+   "rules": [
+    {
+     "effects": [
+      {
+       "kind": "destroyPermanent",
+       "permanent": {
+        "kind": "eachPermanent",
+        "player": {
+         "kind": "playersExcept",
+         "player": {
+          "kind": "controllerOf",
+          "object": {
+           "kind": "self"
+          }
+         }
+        },
+        "where": {
+         "kind": "cardTypeContains",
+         "value": "Enchantment"
+        }
+       }
+      },
+      {
+       "condition": {
+        "kind": "compare",
+        "left": {
+         "excludeSource": false,
+         "kind": "countPermanents",
+         "player": {
+          "kind": "controllerOf",
+          "object": {
+           "kind": "self"
+          }
+         },
+         "where": {
+          "kind": "and",
+          "operands": [
+           {
+            "kind": "not",
+            "operand": {
+             "kind": "isTapped"
+            }
+           },
+           {
+            "kind": "cardTypeContains",
+            "value": "Land"
+           }
+          ]
+         }
+        },
+        "operator": ">=",
+        "right": {
+         "kind": "integer",
+         "value": 1
+        }
+       },
+       "else": [],
+       "kind": "conditional",
+       "then": [
+        {
+         "kind": "destroyPermanent",
+         "permanent": {
+          "kind": "eachPermanent",
+          "player": {
+           "kind": "controllerOf",
+           "object": {
+            "kind": "self"
+           }
+          },
+          "where": {
+           "kind": "cardTypeContains",
+           "value": "Enchantment"
+          }
+         }
+        }
+       ]
+      }
+     ],
+     "kind": "spellAbility",
+     "source": {
+      "kind": "self"
+     }
+    }
+   ]
+  },
+  "Boompile": {
+   "name": "Boompile",
+   "typeLine": "Artifact",
+   "manaCost": "{4}",
+   "rules": [
+    {
+     "costs": [
+      {
+       "kind": "tap",
+       "object": {
+        "kind": "self"
+       }
+      }
+     ],
+     "declaration": {
+      "decisions": [],
+      "kind": "castingDeclaration"
+     },
+     "effects": [
+      {
+       "bind": "randomOutcome:coinFlip",
+       "count": {
+        "kind": "integer",
+        "value": 1
+       },
+       "kind": "flipCoins",
+       "player": {
+        "kind": "controllerOf",
+        "object": {
+         "kind": "self"
+        }
+       }
+      },
+      {
+       "condition": {
+        "kind": "compare",
+        "left": {
+         "binding": "randomOutcome:coinFlip",
+         "kind": "randomOutcomeValue"
+        },
+        "operator": ">",
+        "right": {
+         "kind": "integer",
+         "value": 0
+        }
+       },
+       "else": [],
+       "kind": "conditional",
+       "then": [
+        {
+         "kind": "destroyPermanent",
+         "permanent": {
+          "kind": "eachPermanent",
+          "where": {
+           "kind": "not",
+           "operand": {
+            "kind": "cardTypeContains",
+            "value": "Land"
+           }
+          }
+         }
+        }
+       ]
+      }
+     ],
+     "kind": "activatedAbility",
+     "source": {
+      "kind": "self"
+     }
+    }
+   ]
+  }
+ }
+}

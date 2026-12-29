@@ -243,6 +243,8 @@ class NetValueAgent(Agent):
         self._before: Counter[str] = Counter()
         self._recorded: dict[str, Any] | None = None
         self._plan: Plan | None = None
+        self._floated: str | None = None
+        """The move that is being played when it is only the mana for the line's first one (`TurnTreeAgent._offered`)."""
         self._lines: DeckLines | None = None
         self._started = 0.0
         self._answer_by: float | None = None
@@ -912,12 +914,12 @@ class NetValueAgent(Agent):
         finally:
             evaluator.deadline = None
         plan.refused |= refused or set()
-        plan.played()
+        plan.played(self._floated)
         self._plan = plan
 
     def _premoved(self, decision: Decision, plan: Plan, response: DecisionResponse,
                   base: Mapping[str, object] | None = None) -> DecisionResponse:
-        plan.played()
+        plan.played(self._floated)
         self.value_counters["premoved"] += 1
         label = next((a.label for a in decision.actions if a.id == response.action_id), str(response.action_id))
         self._explanation = {
@@ -956,6 +958,7 @@ class NetValueAgent(Agent):
             if point.kind == END:
                 self._lost("horizon")
             elif point.kind == PASS and passing is not None:
+                self._floated = None
                 response = await self._plan_passes(decision, others, plan)
                 if response is None:
                     return self._premoved(decision, plan, decision.choose(passing))

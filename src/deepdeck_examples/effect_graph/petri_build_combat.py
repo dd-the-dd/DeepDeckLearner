@@ -60,6 +60,15 @@ def _deathtouch_mark(dealt: Lin, info: Mapping[str, Any], toughness: Lin) -> Lin
     return Lin(dealt.const + toughness.const, (*dealt.terms, *toughness.terms), floor=dealt.floor)
 
 
+def _on_x(condition: Any, x: Any) -> bool | None:
+    """Whether "X is 5 or more" holds for the X a spell was cast with; None for another condition, or with no X known."""
+    left, right = (condition.get(k) or {} for k in ("left", "right"))
+    test = {">=": float.__ge__, ">": float.__gt__, "<=": float.__le__, "<": float.__lt__}.get(str(condition.get("operator")))
+    if x is None or test is None or left != {"decisionId": "xValue", "kind": "decisionResult"} or right.get("kind") != "integer":
+        return None
+    return bool(test(float(x), float(right.get("value") or 0)))
+
+
 class CombatBuilder(AbilitiesBuilder):
     """What cards add to combat and damage."""
 
@@ -309,9 +318,40 @@ class CombatBuilder(AbilitiesBuilder):
                 if counted is not None:
                     self._destroy_each_of_value(variant, self.each_destroys[chosen[0]][0], *counted)
                     continue
-                for place in chosen:
-                    self._destroy_each_arcs(variant, *self.each_destroys[place][:2])
-                self.net.add(variant)
+                for case, places in self._destroy_cases(variant, chosen):
+                    for place in places:
+                        self._destroy_each_arcs(case, *self.each_destroys[place][:2])
+                    self.net.add(case)
+
+    def _destroy_cases(self, t: Transition, places: list[str]) -> list[tuple[Transition, list[str]]]:
+        """The destructions of a move behind a condition of the board ("if you gained life this turn, destroy all creatures
+        instead"): one move where it holds and one where it does not (CR 608.2c), each with what it destroys. X is known
+        as the spell is cast. A condition the net does not read is reported, and what is behind it is not destroyed."""
+        cases = [(t, [p for p in places if self.each_destroys[p][3] is None])]
+        asked: dict[str, tuple[Any, int]] = {}
+        for p in places:
+            if (behind := self.each_destroys[p][3]) is not None:
+                asked.setdefault(repr(behind[0]), (behind[0], behind[2]))
+        for key, (condition, index) in asked.items():
+            def when(holds: bool, key: str = key) -> list[str]:
+                return [p for p in places if (b := self.each_destroys[p][3]) is not None and repr(b[0]) == key and b[1] is holds]
+
+            known = _on_x(condition, t.provenance.get("x"))
+            read = None if known is not None else self.condition_read(condition, str(t.side), str(t.card), index)
+            if known is not None:
+                cases = [(case, [*held, *when(known)]) for case, held in cases]
+                continue
+            if read is None:
+                self.net.unclassified[f"destroyEach:condition:{condition.get('kind')}"] += 1
+                continue
+            split = []
+            for case, held in cases:
+                for tag, holds, guards in (("", True, read[0]), ("@else", False, read[1])):
+                    split.append((replace(case, id=f"{case.id}{tag}", inputs=list(case.inputs), outputs=list(case.outputs), reads=list(case.reads),
+                                          transfers=list(case.transfers), resets=list(case.resets), guards=[*case.guards, *guards],
+                                          provenance=dict(case.provenance)), [*held, *when(holds)]))
+            cases = split
+        return cases
 
     def _destroy_each_of_value(self, t: Transition, sides: tuple[str, ...], counter: str, where: Any) -> None:
         """"Destroy each nonland permanent with mana value equal to the number of charge counters on this" (Ratchet
