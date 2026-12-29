@@ -1,6 +1,6 @@
 import { useMemo, useState, type ReactNode } from 'react';
 import type { DeckWorkspaceCard } from './api';
-import { copies, CURVE_BUCKETS, deckCurve, DECK_SECTIONS, isGamePiece, landOdds, organizeCards, type DeckGroup, type DeckSection, type DeckSort } from './deck-page';
+import { copies, CURVE_BUCKETS, CURVE_COLORS, curveColorName, deckCurve, DECK_SECTIONS, formatShare, isGamePiece, landOdds, organizeCards, type DeckGroup, type DeckSection, type DeckSort } from './deck-page';
 import { ManaCost } from './DeckVisuals';
 import { cachedScryfallImage } from './scryfall-image';
 
@@ -20,8 +20,25 @@ export function DeckCurve({ cards }: { cards: DeckWorkspaceCard[] }) {
   const stats = useMemo(() => deckCurve(cards), [cards]);
   if (!stats.cards) return null;
   const tallest = Math.max(1, ...stats.curve); const draws = Math.min(7, stats.cards);
+  const shown = CURVE_BUCKETS.map((_, i) => CURVE_COLORS.filter((color) => stats.curveColors[i][color] > 0));
+  const legend = CURVE_COLORS.filter((color) => shown.some((colors) => colors.includes(color)));
   return <section className="deck-page-curve" aria-label="Mana curve and lands">
-    <figure aria-label={`Mana curve: ${CURVE_BUCKETS.map((bucket, i) => `${stats.curve[i]} at ${bucket}`).join(', ')}`}>{CURVE_BUCKETS.map((bucket, i) => <div key={bucket}><b>{stats.curve[i] || ''}</b><span style={{ height: `${stats.curve[i] / tallest * 100}%` }} /><small>{bucket}</small></div>)}</figure>
+    <figure aria-label="Spells by mana value and color">
+      <div className="deck-page-curve-bars">{CURVE_BUCKETS.map((bucket, i) => {
+        const total = `${stats.curve[i]} ${stats.curve[i] === 1 ? 'card' : 'cards'}`;
+        const shares = shown[i].map((color) => ({ color, name: curveColorName(color), share: formatShare(stats.curveColors[i][color]) }));
+        return <div key={bucket} className="deck-page-curve-bar" role="img" tabIndex={shares.length ? 0 : undefined}
+          aria-label={`Mana value ${bucket}: ${[total, ...shares.map(({ name, share }) => `${share} ${name}`)].join(', ')}`}>
+          <b>{stats.curve[i] || ''}</b>
+          <span className="deck-page-curve-track">{shares.length > 0 && <span className="deck-page-curve-stack" style={{ height: `${stats.curve[i] / tallest * 100}%` }}>
+            {shares.map(({ color }) => <i key={color} data-color={color} style={{ flexGrow: stats.curveColors[i][color] }} />)}
+          </span>}</span>
+          <small>{bucket}</small>
+          {shares.length > 0 && <span className="deck-page-curve-tip"><b>{total}</b>{shares.map(({ color, name, share }) => <span key={color}><i data-color={color} />{name}<b>{share}</b></span>)}</span>}
+        </div>;
+      })}</div>
+      {legend.length > 0 && <figcaption title="A card of several colors is shared equally between them.">{legend.map((color) => <span key={color}><i data-color={color} aria-hidden="true" />{curveColorName(color)}</span>)}</figcaption>}
+    </figure>
     <dl>
       <div><dt>Lands</dt><dd>{stats.lands} <small>of {stats.cards}</small></dd></div>
       <div><dt>Avg. mana value</dt><dd>{stats.average === null ? '—' : stats.average.toFixed(2)}</dd></div>

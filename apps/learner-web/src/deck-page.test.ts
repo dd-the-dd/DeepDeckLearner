@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest';
 import type { DeckWorkspace, DeckWorkspaceCard } from './api';
-import { cardDifferences, combineCopies, deckCurve, deckListText, landOdds, organizeCards } from './deck-page';
+import { cardDifferences, combineCopies, deckCurve, deckListText, formatShare, landOdds, organizeCards, spellColors } from './deck-page';
 
 const card = (name: string, quantity: number, more: Partial<DeckWorkspaceCard> = {}): DeckWorkspaceCard => ({ name, quantity, section: 'main', tags: [], ...more });
 const cards = [
@@ -17,9 +17,33 @@ test('cards are grouped and sorted, and keep their place in the saved list', () 
 });
 
 test('the curve leaves out lands and the sideboard', () => {
-  expect(deckCurve(cards)).toEqual({ cards: 26, lands: 20, curve: [0, 4, 0, 0, 0, 0, 0, 2], average: 3 });
+  expect(deckCurve(cards)).toMatchObject({ cards: 26, lands: 20, curve: [0, 4, 0, 0, 0, 0, 0, 2], average: 3 });
   expect(landOdds(60, 24, 7, 0, 7)).toBeCloseTo(1);
   expect(landOdds(60, 24, 7, 0, 1)).toBeCloseTo(0.1428, 3);
+});
+
+test('each bar is shared between the colours of its spells, and the shares add up to its cards', () => {
+  const stats = deckCurve([
+    ...cards,
+    card('Crystalline Sliver', 3, { typeLine: 'Creature — Sliver', manaValue: 2, manaCost: '{W}{U}' }),
+    card('Kitchen Finks', 1, { typeLine: 'Creature — Ouphe', manaValue: 2, manaCost: '{1}{G/W}{G/W}' }),
+    card('Sliver Hivelord', 1, { typeLine: 'Creature — Sliver', manaValue: 5, manaCost: '{W}{U}{B}{R}{G}' }),
+    card('Grindstone', 4, { typeLine: 'Artifact', manaValue: 1, manaCost: '{1}' }),
+  ]);
+  expect(stats.curveColors[1]).toEqual({ W: 0, U: 4, B: 0, R: 0, G: 0, C: 4 });
+  expect(stats.curveColors[2]).toEqual({ W: 2, U: 1.5, B: 0, R: 0, G: 0.5, C: 0 });
+  expect(stats.curveColors[5]).toEqual({ W: 0.2, U: 0.2, B: 0.2, R: 0.2, G: 0.2, C: 0 });
+  stats.curve.forEach((count, bucket) => expect(Object.values(stats.curveColors[bucket]).reduce((sum, share) => sum + share, 0)).toBeCloseTo(count));
+});
+
+test('a spell takes the colours of its front cost, then its printed colours', () => {
+  expect(spellColors({ manaCost: '{1}{R}{W}' })).toEqual(['W', 'R']);
+  expect(spellColors({ manaCost: '{2/U}{B/P}' })).toEqual(['U', 'B']);
+  expect(spellColors({ manaCost: '{3}{C}', colors: [] })).toEqual(['C']);
+  expect(spellColors({ manaCost: '', colors: ['U'], typeLine: 'Sorcery' })).toEqual(['U']);
+  expect(spellColors({ manaCost: '{2}', colors: ['R'], typeLine: 'Artifact // Creature' })).toEqual(['C']);
+  expect(formatShare(4 / 3)).toBe('1.33');
+  expect(formatShare(4)).toBe('4');
 });
 
 test('the list is copied zone by zone, without game pieces', () => {
