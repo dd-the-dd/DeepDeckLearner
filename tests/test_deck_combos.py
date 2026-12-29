@@ -308,3 +308,39 @@ def test_a_card_the_loop_does_not_need_is_taken_away() -> None:
     items = combos(deck((*sorted(needed), "Scrivener"), 1))["items"]
     assert [set(i["cards"]) for i in items] == [needed]
     assert items[0]["evidence"]["mana_to_start"] == 12
+
+
+def test_a_copy_has_as_many_targets_as_the_spell_it_copies() -> None:
+    loop = Machine(CARDS).loop(("Dualcaster Mage", "Twinflame"))
+    # Cast with no target, the copy would have none: another creature has to be there to be targeted.
+    assert loop is not None and "another creature on the battlefield" in loop.start
+    assert next(step for step in (*loop.setup, *loop.steps) if step.startswith("Cast Twinflame")).endswith("targeting another creature")
+    machine = Machine(CARDS)
+    [program] = machine.info("Twinflame").spells
+    world = next(iter(machine._starts(("Llanowar Elves", "Pestermite"))))
+    fresh = {"self": 9, "live": False}
+    for old in ((), (0,), (0, 1)):
+        copies = machine._retarget(world, machine.programs[program], {"targetPermanent": old}, fresh, True)
+        assert copies and {len(c["targetPermanent"]) for c in copies} == {len(old)}
+
+
+def test_the_proof_can_be_played_again_and_names_its_payoff() -> None:
+    items = combos(deck(("Aluren", "Cavern Harpy", "Parasitic Strix")))["items"]
+    drain, casts = (i["evidence"] for i in items)
+    assert drain["payoffs"] == ["Parasitic Strix"] and casts["payoffs"] == []
+    for item in items:
+        how = item["evidence"]["replay"]
+        machine = Machine(CARDS)
+        machine.stash, machine.most_objects = how["stash"], how["objects"]
+        again = machine.loop(how["names"], 20_000, frozenset(how["beyond"]))
+        assert again is not None and dict(again.gain) == item["evidence"]["gain_per_loop"]
+        assert all(any(card in step for step in again.steps) for card in how["names"] if card != "Aluren")
+
+
+def test_the_trace_says_what_it_takes_for_granted() -> None:
+    raptor = Machine(CARDS).loop(("Marauding Raptor", "Polyraptor"))
+    assert raptor is not None and any("Marauding Raptor gets +2/+0" in step for step in raptor.steps)
+    drake = Machine(CARDS).loop(("Peregrine Drake", "Ghostly Flicker", "Archaeomancer"))
+    assert drake is not None and drake.lands == 5 and "5 lands on the battlefield, each taken to make one mana" in drake.start
+    [item, *_] = combos(deck(("Aluren", "Acererak the Archlich")))["items"]
+    assert [r["room"] for r in item["evidence"]["dungeon"]["rooms"]][2] == "Dark Pool"

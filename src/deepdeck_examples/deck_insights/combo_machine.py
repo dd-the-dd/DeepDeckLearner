@@ -257,6 +257,10 @@ class Loop:
     """The creature tokens it makes have haste."""
     uses: tuple[tuple[str, tuple[str, ...]], ...] = ()
     """(card, the kinds of its abilities the line activates: "ability", "mana")."""
+    lands: int = 0
+    """Lands the line takes to be in play, each making one mana."""
+    replay: Mapping[str, Any] = field(default_factory=dict)
+    """What to ask of `Machine.loop` to have this very proof again: `names`, `beyond`, `stash`, and `objects` for `most_objects`."""
 
 
 def _kind(node: Any) -> str:
@@ -338,6 +342,8 @@ class Machine:
         self.beyond: frozenset[str] = frozenset()
         self.cut = False
         """The last search met one of the `MAX_` limits: that it found no loop decides nothing."""
+        self.lands: dict[str, int] = {}
+        """A step's words -> how many of my lands it untaps, each for one mana."""
         self.stash, self.most_objects = STASH, MAX_OBJECTS
         """The mana at the start and the objects in play a line may have: raised when a proved loop is made smaller."""
         self.says: dict[str, set[tuple[str, str]]] = {}
@@ -950,6 +956,7 @@ class Machine:
                 amount = int(context.get("lands", 1))
                 world = self.add_mana(world, "*", amount)
                 log.append(f"untap {amount} lands, for {amount} mana")
+                self.lands[log[-1]] = amount
             elif (target := self.get(world, index)) is not None and target.zone == BATTLEFIELD and target.tapped:
                 world = self.tell(self.put(world, target._replace(tapped=False)), "untapped", index)
                 log.append(f"untap {self.name(world, index)}")
@@ -1058,6 +1065,7 @@ class Machine:
         if LANDS in named:
             world = self.add_mana(world, "*", 1)
             text = (*text, "your lands come back untapped (one mana per land)")
+            self.lands[text[-1]] = 1
         counters = [(str(c.get("counter")), int(self.number(world, c.get("count"), context)))
                     for c in to.get("enterWithCounters") or []]
         worlds = [world]
@@ -1278,7 +1286,13 @@ class Machine:
         """Until end of turn: only my gain is counted (the size itself stays, a smaller claim)."""
         if self.number(world, effect.get("toughness", 0), context) < 0:
             raise Unknown("shrinking")
-        yield self.gains(world, "power", self.number(world, effect.get("power", 0), context)), context, ()
+        power, toughness = (int(self.number(world, effect.get(k, 0), context)) for k in ("power", "toughness"))
+        log = []
+        for index in self.refs(world, effect.get("object") or effect.get("objects"), context):
+            if (target := self.get(world, index)) is not None and target.zone == BATTLEFIELD:
+                world = self.tell(world, "boosted", index, power, toughness)
+                log.append(f"{self.name(world, index)} gets {power:+d}/{toughness:+d}")
+        yield self.gains(world, "power", self.number(world, effect.get("power", 0), context)), context, tuple(log)
 
     def _do_grantExtraTurn(self, world: World, effect: Any, context: Context) -> Iterator[Outcome]:
         if self.side(effect.get("player"), context) != (ME,):
@@ -1330,26 +1344,28 @@ class Machine:
             raise Unknown("copy for others")
         for item in world.stack:
             if item.kind == "spell" and item.source in wanted:
-                yield from self._copy(world, item.program, context, False, None if effect.get("mayChooseNewTargets") else item)
+                yield from self._copy(world, item.program, context, dict(item.binds), bool(effect.get("mayChooseNewTargets")))
                 return
         yield world, context, ()
 
     def _do_copyResolvingStackObject(self, world: World, effect: Any, context: Context) -> Iterator[Outcome]:
         if effect.get("controller") is not None and self.side(effect["controller"], context) != (ME,):
             raise Unknown("copy for others")
-        yield from self._copy(world, context["program"], context, False)
+        yield from self._copy(world, context["program"], context, context, bool(effect.get("mayChooseNewTargets")))
 
-    def _copy(self, world: World, program: int, context: Context, cast: bool, same: Item | None = None) -> Iterator[Outcome]:
-        """Put a copy of a spell on the stack, copied or cast for free: with new targets, or those of `same`."""
+    def _copy(self, world: World, program: int, context: Context, chosen: Context | None = None, change: bool = False) -> Iterator[Outcome]:
+        """Put a copy of a spell on the stack. `chosen`: what was chosen for the spell copied, None when the copy is
+        cast (for free, every choice made anew); `change`: it may have other targets."""
+        cast = chosen is None
         if len(world.stack) >= MAX_STACK:
             self.cut = True
             raise Unknown("stack")
         card = self.programs[program].card
         if cast and self.programs[program].extra:
             raise Unknown("additional cost")
-        choices = self.declare(world, self.programs[program], {"self": context["self"], "live": False}) if same is None \
-            else [{**dict(same.binds), "self": context["self"], "live": False}]
-        for binds in choices:
+        fresh = {"self": context["self"], "live": False}
+        for binds in self.declare(world, self.programs[program], fresh) if chosen is None \
+                else self._retarget(world, self.programs[program], chosen, fresh, change):
             item = self._item("copy", program, context["self"], False, binds)
             after = self.tell(world._replace(stack=(*world.stack, item)), "cast" if cast else "copied", card)
             if cast:
@@ -1366,7 +1382,7 @@ class Machine:
         for index in self.refs(world, action.get("card"), context):
             target = self.get(world, index)
             for program in self.info(target.card).spells if target is not None else []:
-                yield from self._copy(world, program, context, True)
+                yield from self._copy(world, program, context)
         yield world, context, ()
 
     # -- choices, costs, stack ---------------------------------------------------------------------------------
@@ -1382,6 +1398,19 @@ class Machine:
                     continue
                 grown += [{**chosen, str(decision.get("id")): pick} for pick in self._picks(world, decision, chosen)]
             choices = grown[:MAX_CHOICES * 3]
+        return choices
+
+    def _retarget(self, world: World, program: Program, chosen: Context, fresh: Context, change: bool) -> list[Context]:
+        """The choices of a copy: those of the spell copied. Its targets may change, never how many there are, and
+        modes and numbers stay (CR 707.10, 707.10c)."""
+        ids = {str(d.get("id")) for d in program.decisions}
+        choices = [{**fresh, **{k: v for k, v in chosen.items() if k in ids}}]
+        for decision in program.decisions if change else ():
+            name = str(decision.get("id"))
+            if _kind(decision) != "chooseTargets" or not (old := chosen.get(name)):
+                continue
+            exact = {**decision, "minimum": len(old), "maximum": len(old), "quantity": None}
+            choices = [{**c, name: pick} for c in choices for pick in dict.fromkeys((old, *self._picks(world, exact, c)))][:MAX_CHOICES * 3]
         return choices
 
     def _picks(self, world: World, decision: Mapping[str, Any], context: Context) -> Iterator[Any]:
@@ -1993,7 +2022,7 @@ class Machine:
         self.granting = any(i.grants for i in infos)
         self.restriction = None
         self.cut = False
-        self.says = {}
+        self.says, self.lands = {}, {}
         return True
 
     def storm(self, name: str) -> tuple[dict[str, float], bool] | None:
@@ -2091,9 +2120,13 @@ class Machine:
         for text in (*(t for i in before for t in nodes[i].log), *steps):
             for card, how in self.says.get(text, ()):
                 uses.setdefault(card, set()).add(how)
+        lands = max((n for t in (*(t for i in before for t in nodes[i].log), *steps) for words, n in self.lands.items() if words in t), default=0)
+        if lands:
+            placed.append(f"{lands} lands on the battlefield, each taken to make one mana")
         order = ("mana", "damage", "turns", "mill", "tokens", "ventures", "life", "draws", "selfMill", "casts", "counters", "power")
         return Loop(tuple(dict.fromkeys(names)), tuple((n, list(names).count(n)) for n in dict.fromkeys(names)),
                     tuple(placed), tuple(t for i in before for t in nodes[i].log),
                     steps, tuple((k, gain[k]) for k in order if k in gain),
                     self.stash - lowest, bool(bodies) and all("haste" in self.keywords(end, o) for o in bodies),
-                    tuple((card, tuple(sorted(how))) for card, how in sorted(uses.items())))
+                    tuple((card, tuple(sorted(how))) for card, how in sorted(uses.items())), lands,
+                    {"names": list(names), "beyond": sorted(self.beyond), "stash": self.stash, "objects": self.most_objects})

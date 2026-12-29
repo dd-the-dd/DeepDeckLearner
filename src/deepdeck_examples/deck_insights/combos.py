@@ -61,6 +61,11 @@ NOW = frozenset(("damage", "turns", "mill"))
 """Gains that end it without waiting for my next attack."""
 LIFE = 20
 """The life I have to pay with, at the most cautious."""
+DUNGEON = {"name": "Lost Mine of Phandelver", "rooms": [
+    {"room": "Cave Entrance", "gives": {"scry": 1}}, {"room": "Mine Tunnels", "gives": {"treasure": 1}},
+    {"room": "Dark Pool", "gives": {"damage": 1, "life": 1}}, {"room": "Temple of Dumathoin", "gives": {"draws": 1}}]}
+"""A dungeon anyone may enter, by the way through it that takes life from the opponent: a rule of the game, no card of
+a deck. The machine counts the rooms and does not play them."""
 HARMLESS = frozenset(("chooseCardName", "bind", "revealFromTopUntilCount", "moveCards", "exilePermanent", "loseLife", "dealDamage", "shuffleZone"))
 """The effects `_empties_library` follows."""
 _REMINDER = re.compile(r"\([^()]*\)")
@@ -249,7 +254,7 @@ class _Search:
         best = max(dict(loop.gain), key=lambda g: WEIGHT.get(g, 0.5))
         machine = self.prover
         usual = machine.stash, machine.most_objects
-        for card in loop.cards if len(loop.cards) > 2 else ():
+        for card in loop.cards if len(loop.cards) > 1 else ():
             machine.stash, machine.most_objects = ROOM
             try:
                 smaller, _ = self._try(frozenset(loop.cards) - {card}, DEPTHS[1], enough)
@@ -322,6 +327,7 @@ def _item(loop: Loop, missing: tuple[str, ...], copies: Mapping[str, int]) -> di
             "evidence": {"type": "infinite", "gain_per_loop": gains, "copies": dict(loop.copies),
                          "mana_to_start": loop.mana_to_start, "steps_per_loop": len(loop.steps),
                          "tokens_have_haste": loop.hasty, "uses": {card: list(how) for card, how in loop.uses},
+                         "lands": loop.lands, "replay": dict(loop.replay), **({"dungeon": DUNGEON} if "ventures" in gains else {}),
                          "in_deck": {n: copies.get(n, 0) for n in loop.cards}}}
 
 
@@ -360,8 +366,9 @@ def _sheet(loop: Loop, loops: Sequence[Loop], definitions: Mapping[str, Mapping[
             instead.setdefault(next(iter(cards - theirs)), []).extend(theirs - cards)
     gains = dict(loop.gain)
     finishers = _finishers(loop, definitions, deck, machine)
+    core = min((frozenset(o.cards) for o in loops if frozenset(o.cards) < cards), key=lambda c: (len(c), sorted(c)), default=cards)
     wins = sorted(gains.keys() & NOW)
-    return {"instead": {n: sorted(set(v)) for n, v in sorted(instead.items())}, "finishers": finishers,
+    return {"payoffs": sorted(cards - core), "instead": {n: sorted(set(v)) for n, v in sorted(instead.items())}, "finishers": finishers,
             "wins_now": bool(wins) or ("tokens" in gains and loop.hasty),
             "wins_by": wins or (["tokens"] if "tokens" in gains else [])}
 
