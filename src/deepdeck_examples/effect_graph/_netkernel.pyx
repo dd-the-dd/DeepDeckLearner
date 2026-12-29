@@ -438,7 +438,7 @@ cdef class RelaxKernel:
 
     cdef NetKernel k
     cdef int NC, goal, period, budgets, P
-    cdef long long max_layers
+    cdef long long max_layers, fires_cap
     cdef public list tids
     cdef vector[int] rank, c_cond0, cond_ids, cond_kind, cond_place, cond_expr
     cdef vector[double] cond_val
@@ -460,13 +460,14 @@ cdef class RelaxKernel:
     cdef vector[vector[int]] blocked
     cdef vector[int] hi_l, moved_l, spent_l, delta_l, rate_l, supply_l, need_l, blocked_l, released_l
     cdef vector[signed char] verdict, held
-    cdef vector[long long] fires, peak, first, plan, mark, outnow_mark
+    cdef vector[double] fires, peak  # (doubles: `relaxed.FIRES_CAP`)
+    cdef vector[long long] first, plan, mark, outnow_mark
     cdef vector[int] c_l, v_l, cond_l, plan_l
     cdef long long stamp
     # history: one record per layer of the last period
     cdef vector[vector[int]] h_dp, h_fc, h_os
     cdef vector[vector[double]] h_da, h_oa
-    cdef vector[vector[long long]] h_fk
+    cdef vector[vector[double]] h_fk
     cdef int h_head, h_len
     # pumps (`Relaxation.set_pumps`): each one's transitions (CSR pu_c0/pu_c) and grown places
     # (pu_p0/pu_p); per evaluation, which ones ran (pu_on) and each place's first pump (grown: 1 + it)
@@ -480,6 +481,7 @@ cdef class RelaxKernel:
         self.NC = len(self.tids)
         self.goal = data["goal"]; self.period = data["period"]; self.budgets = data["budgets"]
         self.max_layers = data.get("max_layers", 20000)  # relaxed.MAX_LAYERS
+        self.fires_cap = data.get("fires_cap", 2 ** 53)  # relaxed.FIRES_CAP
         self.rank = data["rank"]; self.c_maxf = data["maxf"]; self.c_batch = data["batch"]
         self.c_cond0 = data["c_cond0"]; self.cond_ids = data["cond_ids"]
         self.cond_kind = data["cond_kind"]; self.cond_place = data["cond_place"]
@@ -581,7 +583,7 @@ cdef class RelaxKernel:
         self.v_l.push_back(c)
         return verdict
 
-    cdef long long _attempt(self, int c, int* b0, int* b1) noexcept:
+    cdef double _attempt(self, int c, int* b0, int* b1) noexcept:
         """`Relaxation._try`: how often c fires in this layer; when 0, the blockers [b0, b1)."""
         cdef double allowed = INFINITY, w, have
         cdef double* hi = &self.hi[0]
@@ -618,7 +620,13 @@ cdef class RelaxKernel:
                     return 0
         if allowed == INFINITY or not self.budgets:
             return 1
-        return <long long>allowed
+        return allowed
+
+    cdef inline long long _capped(self, double count) noexcept:
+        """`count` (whole, not negative) up to `fires_cap`, compared before the cast: a larger double fits no long long."""
+        if count >= <double>self.fires_cap:
+            return self.fires_cap
+        return <long long>count
 
     cdef void _release(self, int p, double amount, vector[int]& into) noexcept:
         cdef int start, i, end, c
@@ -881,8 +889,8 @@ cdef class RelaxKernel:
     cdef void _extract(self, int nfired) noexcept:
         """`Relaxation._extract`: fills plan / plan_l."""
         cdef int c, s, p, j, steps, a0, a1, i, place
-        cdef long long n, room, add
-        cdef double amount, want, base, deficit, per, nd
+        cdef long long room, add
+        cdef double fired, wanted, amount, want, base, deficit, per, nd
         cdef vector[int] qp
         cdef vector[double] qk
         # achievers: (place, first, -amount/n, tid) sorted (the tid by its string rank)
@@ -890,15 +898,15 @@ cdef class RelaxKernel:
         cdef pair[pair[int, long long], pair[double, long long]] item
         cdef long long NC = self.NC
         for c in self.c_l:
-            n = self.fires[c]
-            if n <= 0:
+            fired = self.fires[c]
+            if fired <= 0:
                 continue
             for s in range(self.sl0[c], self.sl0[c + 1]):
                 amount = self.produced[s]
                 if amount > 0:
                     item.first.first = self.slot_place[s]
                     item.first.second = self.first[c]
-                    item.second.first = -amount / n
+                    item.second.first = -amount / fired
                     item.second.second = self.rank[c] * NC + c
                     items.push_back(item)
         csort(items.begin(), items.end())
@@ -946,22 +954,24 @@ cdef class RelaxKernel:
                     break
                 per = -items[i].second.first
                 c = <int>(items[i].second.second % NC)
-                room = self.fires[c] - self.plan[c]
+                room = self._capped(self.fires[c]) - self.plan[c]
                 if self.budgets and room > 0:
                     room = self._room(c, room)
                 if room <= 0:
                     continue
-                add = <long long>ceil(deficit / per - 1e-9)
-                if add < 1:
-                    add = 1
-                if room < add:
+                wanted = deficit / per - 1e-9
+                if wanted >= <double>room:
                     add = room
+                else:
+                    add = <long long>ceil(wanted)
+                    if add < 1:
+                        add = 1
                 if self.plan[c] == 0:
                     self.plan_l.push_back(c)
                 self.plan[c] += add
                 if self.budgets:
                     self._spend(c, add)
-                n = self.fires[c]
+                fired = self.fires[c]
                 for s in range(self.sl0[c], self.sl0[c + 1]):
                     amount = self.produced[s]
                     if amount > 0:
@@ -970,7 +980,7 @@ cdef class RelaxKernel:
                             if not self.supply_t[p]:
                                 self.supply_t[p] = 1
                                 self.supply_l.push_back(p)
-                            self.supply[p] = self.supply[p] + amount / n * add
+                            self.supply[p] = self.supply[p] + amount / fired * add
                 self._queue_preconditions(c, self.plan[c], qp, qk)
                 self._queue_output_needs(c, place, pymin(per, deficit / add), qp, qk)
                 deficit -= per * add
@@ -1016,7 +1026,7 @@ cdef class RelaxKernel:
                 return True
         return False
 
-    cdef void _record(self, int slot, vector[int]& dl, vector[int]& batch_c, vector[long long]& batch_k,
+    cdef void _record(self, int slot, vector[int]& dl, vector[int]& batch_c, vector[double]& batch_k,
                       vector[int]& on_l):
         cdef int p, s
         self.h_dp[slot].clear(); self.h_da[slot].clear(); self.h_fc[slot].clear(); self.h_fk[slot].clear()
@@ -1035,19 +1045,21 @@ cdef class RelaxKernel:
         """(h, hmax, plan [(tid, n)], layers, jumps, capped_by); h is None when inf; capped_by
         (`HResult.capped_by`): "layers" when the layer limit (`max_layers`, `relaxed.MAX_LAYERS`)
         stopped it, "extrapolation" when the period's extrapolation found nothing to unblock while
-        a place still grew and the goal may still grow (`_goal_may_grow`): inf proves nothing.
+        a place still grew and the goal may still grow (`_goal_may_grow`): inf proves nothing; "fires"
+        when a count reached `fires_cap` (h is given, its plan is a guide).
         `omega`: with the pumps."""
         cdef NetKernel k = self.k
         cdef int i, p, c, j, s, b0, b1, slot, r, u
         cdef int npu = len(self.pu_ids) if omega else 0
         cdef int pending = npu
         cdef bint ready
-        cdef long long kk, layer = 0, computed = 0, jumps = 0, skip
+        cdef long long layer = 0, computed = 0, jumps = 0
+        cdef double kk, skip
         cdef int quiet = 0
         cdef bint new
         cdef double v, amount, w, periods
         cdef vector[int] agenda, nxt, batch_c, dl, on_l, alive, drained
-        cdef vector[long long] batch_k
+        cdef vector[double] batch_k
         cdef vector[int] late_c, late_j
         cdef vector[double] late_a
         cdef bint have_alive = False
@@ -1223,7 +1235,7 @@ cdef class RelaxKernel:
                         capped = 2
                     break
                 if periods > 1:
-                    skip = <long long>periods - 1
+                    skip = floor(periods) - 1
                     for r in range(self.h_len):
                         slot = (self.h_head + r) % self.period
                         for j in range(<int>self.h_dp[slot].size()):
@@ -1233,7 +1245,7 @@ cdef class RelaxKernel:
                         for j in range(<int>self.h_os[slot].size()):
                             s = self.h_os[slot][j]
                             self.produced[s] = self.produced[s] + self.h_oa[slot][j] * skip
-                    layer += skip * self.period
+                    layer = self._capped(<double>layer + skip * self.period)
                     jumps += 1
                     self.stamp += 1
                     agenda.clear()
@@ -1247,6 +1259,10 @@ cdef class RelaxKernel:
             self._extract(0)
             steps = []
             cost = 0
+            capped = 3 if layer >= self.fires_cap else 0
+            for c in self.c_l:
+                if self.fires[c] >= <double>self.fires_cap:
+                    capped = 3
             for c in self.plan_l:
                 if c >= self.NC:
                     steps.append((self.pu_ids[c - self.NC], 1))  # a pump: one action
@@ -1258,7 +1274,10 @@ cdef class RelaxKernel:
                     cost += <long long>ceil(<double>n / (self.peak[c] if self.peak[c] > 1 else 1))
                 else:
                     cost += n
-            result = (cost, float(layer), steps, computed, jumps, "")
+            if cost >= self.fires_cap:
+                cost = self.fires_cap
+                capped = 3
+            result = (cost, float(layer), steps, computed, jumps, "fires" if capped == 3 else "")
         else:
             result = (None, None, [], computed, jumps,
                       "layers" if capped == 1 else "extrapolation" if capped == 2 else "")

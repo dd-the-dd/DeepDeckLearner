@@ -254,7 +254,7 @@ class RelaxationKernel:
             # nothing, `HResult.capped`)
             return self.relaxation._result(float("inf"), float("inf"), {}, computed, jumps, started,
                                            capped_by=str(capped_by))
-        return self.relaxation._result(h, hmax, dict(plan), computed, jumps, started)
+        return self.relaxation._result(h, hmax, dict(plan), computed, jumps, started, capped_by=str(capped_by))
 
 
 def build_relaxation_kernel(relaxation: Any, net_kernel: Any) -> Any:
@@ -359,6 +359,7 @@ def build_relaxation_kernel(relaxation: Any, net_kernel: Any) -> Any:
     from . import relaxed
 
     d["max_layers"] = int(relaxed.MAX_LAYERS)
+    d["fires_cap"] = int(relaxed.FIRES_CAP)
     return _netkernel.RelaxKernel(net_kernel, d)
 
 
