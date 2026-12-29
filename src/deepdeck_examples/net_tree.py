@@ -130,9 +130,10 @@ KEPT_NETS, KEPT_TRANSITIONS = 3, 15_000
 LARGE = 14_000
 """The transitions a net has at most with cards that were not seen (an opponent's creature that only two can block
 has a transition per pair of mine: 70,000 were met, 600 MB, against 7,000 for a usual net)."""
-FULL = 60_000
-"""The transitions a net of the cards seen has at most while it is built: beyond, it takes gigabytes to make and
-minutes to read, and the nets of the cards at hand are played on instead (`NetValueAgent._at_hand`)."""
+FULL = 100_000
+"""The transitions a net of the cards seen has at most while it is built: a gigabyte. Beyond, the nets of the cards at
+hand are played on instead (`NetValueAgent._at_hand`). Of 63 Legacy decks alone, 61 need less (86,000 for the largest,
+25,000 for all but two of them) and two do not end by then."""
 HAND_LARGE = 6_000
 """The transitions of the net of an opening hand and what it reaches, made in the seconds of a mulligan."""
 GUESSES = 2
