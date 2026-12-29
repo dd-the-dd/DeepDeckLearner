@@ -12,6 +12,9 @@ from typing import Any, Protocol
 
 from deepdeck_agent import Action, Card, Decision, Game
 
+from .card_fields import card_mana_cost as card_mana_cost
+from .card_fields import definition as _definition
+from .card_fields import mana_value as mana_value
 from .decision_nodes import ACTION_KINDS, SIGNALS, evaluate_nodes, normalize_custom_nodes
 from .engine_targets import compatible_action, target_references
 from .parameter_targets import contributions as parameter_contributions
@@ -302,13 +305,6 @@ def burn_damage(card: Card | Mapping[str, Any], action: Action | None = None, de
     return default
 
 
-def _definition(value: Card | Mapping[str, Any]) -> Mapping[str, Any]:
-    if isinstance(value, Card):
-        return value.definition
-    candidate = value.get("definition", value)
-    return candidate if isinstance(candidate, Mapping) else value
-
-
 def card_name(value: Card | Mapping[str, Any]) -> str:
     if isinstance(value, Card):
         return value.name
@@ -321,32 +317,6 @@ def card_type_line(value: Card | Mapping[str, Any]) -> str:
         return value.type_line
     definition = _definition(value)
     return str(definition.get("typeLine") or value.get("typeLine") or "")
-
-
-def card_mana_cost(value: Card | Mapping[str, Any]) -> str:
-    if isinstance(value, Card):
-        return value.mana_cost
-    definition = _definition(value)
-    return str(definition.get("manaCost") or value.get("manaCost") or "")
-
-
-def mana_value(value: Card | Mapping[str, Any] | None) -> int:
-    if value is None:
-        return 0
-    definition = _definition(value)
-    explicit = definition.get("manaValue")
-    if explicit is None and isinstance(value, Mapping):
-        explicit = value.get("manaValue")
-    if isinstance(explicit, (int, float)):
-        return max(0, int(explicit))
-    result = 0
-    for symbol in re.findall(r"\{([^}]+)\}", card_mana_cost(value)):
-        if symbol.isdigit():
-            result += int(symbol)
-        elif symbol.upper() not in {"X", "Y", "Z"}:
-            hybrid_numbers = [int(part) for part in symbol.split("/") if part.isdigit()]
-            result += max(hybrid_numbers, default=1)
-    return result
 
 
 def required_colors(value: Card | Mapping[str, Any]) -> frozenset[str]:

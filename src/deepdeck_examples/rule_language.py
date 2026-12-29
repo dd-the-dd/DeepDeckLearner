@@ -16,12 +16,13 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from deepdeck_agent import Card, Game
-
+from .card_fields import mana_value
 from .own_subtypes import own_subtypes
-from .strategic_graph import mana_value
+
+if TYPE_CHECKING:
+    from deepdeck_agent import Card, Game
 
 ZONES = ("hand", "library", "graveyard", "battlefield", "exile")
 VALUE_ZONES = ("hand", "top", "graveyard", "battlefield", "cast")
@@ -218,26 +219,26 @@ def normalize_card_roles(raw: Any) -> list[dict[str, Any]]:
 
 
 def _field(card: Card | Mapping[str, Any], key: str) -> Any:
-    if isinstance(card, Card):
+    if not isinstance(card, Mapping):
         definition = card.raw.get("definition", card.raw)
     else:
         definition = card.get("definition", card)
     if isinstance(definition, Mapping) and key in definition:
         return definition[key]
-    raw = card.raw if isinstance(card, Card) else card
+    raw = card if isinstance(card, Mapping) else card.raw
     return raw.get(key)
 
 
 def _type_line(card: Card | Mapping[str, Any]) -> str:
-    return card.type_line if isinstance(card, Card) else str(_field(card, "typeLine") or "")
+    return str(_field(card, "typeLine") or "") if isinstance(card, Mapping) else card.type_line
 
 
 def _name(card: Card | Mapping[str, Any]) -> str:
-    return card.name if isinstance(card, Card) else str(_field(card, "name") or "")
+    return str(_field(card, "name") or "") if isinstance(card, Mapping) else card.name
 
 
 def _stat(card: Card | Mapping[str, Any], key: str) -> int:
-    if isinstance(card, Card):
+    if not isinstance(card, Mapping):
         return card.power if key == "power" else card.toughness
     try:
         return int(str(_field(card, key) or 0))
