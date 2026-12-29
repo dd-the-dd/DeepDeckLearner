@@ -368,6 +368,7 @@ class NetBuilder(LocksBuilder, LegendsBuilder):
         self.whole_zones_left()
         merge_duplicates(self.net)
         numbers.attach(self.net)
+        self.net.share_arcs()
         self.net.builder_base_kinds = self.base_kinds
         return self.net
 
@@ -426,10 +427,13 @@ def build_petri_net(deck_a: Sequence[Mapping[str, Any]], deck_b: Sequence[Mappin
         if set(net.kinds) <= known:
             break
         seed = {key: dict(info) for key, info in net.kinds.items()}
-        again = NetBuilder(deck_a, deck_b, zero_test_library=zero_test_library, seed_kinds=seed,
-                           known_depth=known_depth, graph=builder.graph)
-        again.net.most = most
-        net = again.build()
+        graph = builder.graph
+        net.transitions.clear()  # only its kinds are kept: its moves leave before the next ones are made
+        del net, builder
+        builder = NetBuilder(deck_a, deck_b, zero_test_library=zero_test_library, seed_kinds=seed,
+                             known_depth=known_depth, graph=graph)
+        builder.net.most = most
+        net = builder.build()
     from .petri_unread import answers, text_gaps, unmapped
 
     net.most = None
