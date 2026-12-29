@@ -82,6 +82,12 @@ CAPPED_LAYERS = "layers"
 CAPPED_EXTRAPOLATION = "extrapolation"
 """`HResult.capped_by`: the round's extrapolation found no transition to unblock, while a place
 still grew and something that can still fire leads to the goal (`Relaxation._goal_may_grow`)."""
+FIRES_CAP = 2 ** 53
+"""How far the layers, the plan's firings and its cost are counted: beyond, a count stays there. Up to it every whole
+number is exact in a double. The graph's own firings are doubles, here as in the compiled kernel: they never wrap, round
+the same way in both, and stay in proportion to the amounts they made."""
+CAPPED_FIRES = "fires"
+"""`HResult.capped_by`: a count reached `FIRES_CAP`. h is finite and its plan a guide, not an exact count."""
 
 
 @dataclass
@@ -101,10 +107,11 @@ class HResult:
     seconds: float = 0.0
     capped: bool = False
     """`h` is inf because the graph stopped before it knew (`capped_by`), not because the goal is
-    out of reach: it proves nothing (a search counts such a cut as no proof of the loss)."""
+    out of reach: it proves nothing (a search counts such a cut as no proof of the loss). Or `h` is
+    finite and its counts are not exact (`CAPPED_FIRES`)."""
     capped_by: str = ""
-    """Why `capped`: `CAPPED_LAYERS` (the layer limit) or `CAPPED_EXTRAPOLATION` (an unsure round's
-    extrapolation); "" when not capped."""
+    """Why `capped`: `CAPPED_LAYERS` (the layer limit), `CAPPED_EXTRAPOLATION` (an unsure round's
+    extrapolation) or `CAPPED_FIRES` (a count too large to be exact); "" when not capped."""
 
     def to_dict(self) -> dict[str, Any]:
         return {"h": self.h, "hmax": self.hmax, "actions": self.actions, "passes": self.passes,
@@ -310,11 +317,11 @@ class Relaxation:
     # -- the relaxed planning graph
 
     def _fires_allowed(self, c: _Compiled, hi: Mapping[str, float], lo: Mapping[str, float],
-                       fired: int) -> int:
+                       fired: float) -> float:
         return self._try(c, hi, lo, fired)[0]
 
     def _try(self, c: _Compiled, hi: Mapping[str, float], lo: Mapping[str, float],
-             fired: int) -> tuple[int, tuple[str, ...]]:
+             fired: float) -> tuple[float, tuple[str, ...]]:
         """How often `c` fires in this layer, and when it cannot, the places whose growth may let
         it (none: never again in this evaluation).
 
@@ -344,7 +351,7 @@ class Relaxation:
                     return 0, blockers
         if allowed == INF or not self.budgets:
             return 1, ()
-        return int(allowed), ()
+        return float(allowed), ()
 
     def evaluate(self, marking: Mapping[str, float], omega: bool = True) -> HResult:
         """h at `marking`; `omega`: with the pumps (`set_pumps`)."""
@@ -389,8 +396,8 @@ class Relaxation:
         anchored = self._anchored
         compiled = self.compiled
         attempt = self._try
-        fires: dict[str, int] = defaultdict(int)
-        peak: dict[str, int] = defaultdict(int)
+        fires: dict[str, float] = defaultdict(float)
+        peak: dict[str, float] = defaultdict(float)
         moved: dict[str, float] = defaultdict(float)
         first: dict[str, int] = {}
         produced: dict[str, dict[str, float]] = defaultdict(lambda: defaultdict(float))
@@ -425,7 +432,7 @@ class Relaxation:
                 return self._result(INF, INF, {}, computed, jumps, started, capped_by=CAPPED_LAYERS)
             layer += 1
             computed += 1
-            batch: list[tuple[_Compiled, int]] = []
+            batch: list[tuple[_Compiled, float]] = []
             late = self._late_growth(fires, hi, lo, produced)
             for tid in agenda:
                 verdict = verdicts.get(tid)
@@ -441,7 +448,7 @@ class Relaxation:
             if not batch and not late:
                 return self._result(INF, INF, {}, computed, jumps, started)
             delta: dict[str, float] = defaultdict(float)
-            fired_now: dict[str, int] = {}
+            fired_now: dict[str, float] = {}
             out_now: dict[str, dict[str, float]] = {}
             new = False
             drained: set[str] = set()
@@ -516,7 +523,7 @@ class Relaxation:
                     return self._result(INF, INF, {}, computed, jumps, started,
                                         capped_by=CAPPED_EXTRAPOLATION if unsure else "")
                 if periods > 1:
-                    skip = int(periods) - 1
+                    skip = float(math.floor(periods) - 1)
                     for d, f, out in history:
                         for place, amount in d.items():
                             hi[place] = hi.get(place, 0.0) + amount * skip
@@ -525,7 +532,7 @@ class Relaxation:
                         for tid, amounts in out.items():
                             for place, amount in amounts.items():
                                 produced[tid][place] += amount * skip
-                    layer += skip * self.period
+                    layer = int(min(layer + skip * self.period, FIRES_CAP))
                     jumps += 1
                     agenda = {c.t.id for c in alive()}
                     blocked.clear()
@@ -535,9 +542,11 @@ class Relaxation:
         transitions = self.net.transitions
         cost = sum(math.ceil(n / max(1, peak[tid])) if tid in transitions and transitions[tid].batch else n
                    for tid, n in plan.items())
-        return self._result(cost, float(layer), plan, computed, jumps, started)
+        inexact = layer >= FIRES_CAP or cost >= FIRES_CAP or any(n >= FIRES_CAP for n in fires.values())
+        return self._result(min(cost, FIRES_CAP), float(layer), plan, computed, jumps, started,
+                            capped_by=CAPPED_FIRES if inexact else "")
 
-    def _late_growth(self, fires: Mapping[str, int], hi: Mapping[str, float], lo: Mapping[str, float],
+    def _late_growth(self, fires: Mapping[str, float], hi: Mapping[str, float], lo: Mapping[str, float],
                      produced: Mapping[str, Mapping[str, float]]) -> list[tuple[str, str, float]]:
         """(transition, place, amount): what the firings so far of each cast or activation would give
         more had they waited for the marking of now (`_growing`), beyond what they gave."""
@@ -559,7 +568,7 @@ class Relaxation:
                     out.append((tid, place, more))
         return out
 
-    def _periods_to_next(self, alive: list[_Compiled], fires: Mapping[str, int], hi: Mapping[str, float],
+    def _periods_to_next(self, alive: list[_Compiled], fires: Mapping[str, float], hi: Mapping[str, float],
                          lo: Mapping[str, float], history: deque[Any]) -> float:
         """Whole periods until some transition that never fired becomes applicable, at the growth
         of the last period; `inf` if none can."""
@@ -586,7 +595,7 @@ class Relaxation:
             best = min(best, need)
         return best
 
-    def _goal_may_grow(self, alive: list[_Compiled], fires: Mapping[str, int], hi: Mapping[str, float],
+    def _goal_may_grow(self, alive: list[_Compiled], fires: Mapping[str, float], hi: Mapping[str, float],
                        lo: Mapping[str, float]) -> bool:
         """Whether `Victory(me)` may still grow, at any growth: the places the transitions that
         fire now grow, then those of every transition one of these places may unblock (a need
@@ -632,7 +641,7 @@ class Relaxation:
     # -- FF-style plan extraction
 
     def _extract(self, marking: Mapping[str, float], hi: Mapping[str, float], lo: Mapping[str, float],
-                 fires: Mapping[str, int], first: Mapping[str, int],
+                 fires: Mapping[str, float], first: Mapping[str, int],
                  produced: Mapping[str, Mapping[str, float]], grown: Mapping[str, int] | None = None,
                  pumps: list[tuple[str, tuple[str, ...], tuple[str, ...]]] | None = None) -> dict[str, int]:
         """The plan: `grown`'s places (made unbounded by `pumps`) cost the pump once, one action
@@ -673,12 +682,13 @@ class Relaxation:
                 if deficit <= 1e-9:
                     break
                 per = -neg
-                room = fires[tid] - plan.get(tid, 0)
+                room = int(min(fires[tid], FIRES_CAP)) - plan.get(tid, 0)
                 if self.budgets and room > 0:
                     room = self._room(self.compiled[tid], room, hi, lo, spent)
                 if room <= 0:
                     continue
-                add = min(room, max(1, math.ceil(deficit / per - 1e-9)))
+                wanted = deficit / per - 1e-9
+                add = room if wanted >= room else max(1, math.ceil(wanted))
                 plan[tid] = plan.get(tid, 0) + add
                 if self.budgets:
                     self._spend(self.compiled[tid], add, hi, lo, spent)
@@ -758,7 +768,7 @@ class Relaxation:
     def _result(self, h: float, hmax: float, plan: dict[str, int], computed: int, jumps: int,
                 started: float, capped_by: str = "") -> HResult:
         transitions = self.net.transitions  # a pump (`set_pumps`) is no transition
-        passes = sum(n for tid, n in plan.items() if tid in transitions and transitions[tid].kind == "pass")
+        passes = min(h, sum(n for tid, n in plan.items() if tid in transitions and transitions[tid].kind == "pass"))
         cards = sorted({card for tid in plan if tid in transitions and (card := transitions[tid].card)})
         return HResult(h=h, hmax=hmax, actions=(h - passes) if h != INF else INF,
                        passes=passes if h != INF else INF, plan=plan, relevant_cards=cards,
