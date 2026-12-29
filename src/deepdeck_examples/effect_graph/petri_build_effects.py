@@ -29,7 +29,6 @@ from .petri_ir import (
     _earthbent,
     _effect_paths,
     _exiled_to_play,
-    _exiles_itself,
     _found_by,
     _gives,
     _graveyard_keyword,
@@ -47,6 +46,7 @@ from .petri_ir import (
     _sacrifices_itself,
     _searches,
     _selection_mode,
+    _sends_itself,
     _shrink,
     _target_controllers,
     _target_decision,
@@ -784,11 +784,11 @@ class EffectsBuilder(StaticsBuilder):
                     inputs += [(f"gy:{side}:{name}", const(1)), (f"gy:{side}", const(1))]
                     outputs += [(f"hand:{side}:{name}", const(1)), (f"hand:{side}", const(1))]
                     continue
-                if source == "graveyard" and target == "exile" and index < len(own_rules) and \
-                        _exiles_itself([own_rules[index]]) and \
+                if source == "graveyard" and target in {"exile", "library", "hand"} and index < len(own_rules) and \
+                        _sends_itself([own_rules[index]]) == target and \
                         ((_node_at(own_rules, str(edge.get("provenance", {}).get("path", ""))) or {})
                          .get("cards") or {}).get("kind") == "self":
-                    continue  # the spell exiles itself instead of going to the graveyard (`cast`)
+                    continue  # the spell sends itself there instead of going to the graveyard (`cast`)
                 if source == "library" and target in {"hand", "lands", "creatures", "permanents", "artifacts"} and \
                         ((finder := _found_by(own_rules, at)) is not None or owner == owner_to != side):
                     # "its controller may search their library" (Ghost Quarter), "each player searches": the other
