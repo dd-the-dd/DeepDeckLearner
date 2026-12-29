@@ -284,6 +284,7 @@ class NetBuilder(GraveyardCastsBuilder, LegendsBuilder):
         self.delayed_exile_moves()
         self.undying_returns()
         self.persist_returns()
+        self.targeted_signals()
         self.damage_signals()
         self.delayed_return_moves()
         self.delayed_flicker_moves()

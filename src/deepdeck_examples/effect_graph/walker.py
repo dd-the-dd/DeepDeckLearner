@@ -792,6 +792,9 @@ class CardWalker:
                 # One optional action ("you may mill X"): walked like the list form.
                 self.effect(effect["action"], f"{path}.action", True)
             self.effects(effect.get("onPerformed") or [], f"{path}.onPerformed", optional=True)
+        elif kind == "repeatableProcess":
+            # done once at least; whether it is done again (`repeatProcess`) is not read
+            self.effects(effect.get("effects") or [], f"{path}.effects", optional=optional)
         elif kind == "conditional":
             if isinstance(effect.get("condition"), Mapping):
                 self.condition(effect["condition"], f"{path}.condition")

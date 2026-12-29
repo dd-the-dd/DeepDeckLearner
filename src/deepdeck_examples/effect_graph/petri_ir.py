@@ -287,6 +287,22 @@ def _toughness(definition: Mapping[str, Any]) -> float:
     return float(toughness) if toughness.lstrip("-").isdigit() else max(1.0, _power(definition))
 
 
+def _entry_discard(definition: Mapping[str, Any]) -> Any:
+    """The filter of the card a permanent asks its controller to discard as it would enter, or it is put into the graveyard
+    instead ("you may discard a land card instead"); None for a card that asks none."""
+    for rule in definition.get("rules") or []:
+        if rule.get("kind") != "replacementEffect" or (rule.get("event") or {}).get("kind") != "wouldEnterBattlefield" or \
+                ((rule.get("event") or {}).get("object") or {}).get("kind") != "self":
+            continue
+        asked = next((d for d in rule.get("decisions") or [] if d.get("kind") == "payEntryCost"), None)
+        gone = any(e.get("kind") == "conditional" and (e.get("condition") or {}).get("value") is False and any(
+            x.get("kind") == "replaceEntryDestination" and x.get("destination") == "graveyard" for x in e.get("then") or [])
+            for e in rule.get("replacement") or [])
+        if asked and gone and (asked.get("cost") or {}).get("kind") == "discardCard":
+            return asked["cost"].get("where") or {"kind": "any"}
+    return None
+
+
 GRAVEYARD_CASTS = {"flashback": "exile", "escape": "exile", "jumpStart": "exile", "retrace": "graveyard",
                    "graveyardCastWithDiscard": "graveyard"}
 """Keywords that cast a card from its owner's graveyard, and where the spell goes after."""
