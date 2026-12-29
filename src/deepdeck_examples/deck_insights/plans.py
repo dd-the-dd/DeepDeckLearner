@@ -74,6 +74,8 @@ class Piece:
     """It wins by targeting a player."""
     ability: bool = False
     """The plan uses its activated ability, not only its body."""
+    uses: frozenset[str] | None = None
+    """The kinds of its abilities the plan was seen to activate ("ability", "mana"), None when it was not played."""
     fuel: int = 0
     """The mana it nets, for one-shot mana."""
     need: int = 1
@@ -270,6 +272,20 @@ def activates(card: Mapping[str, Any], *, mana: bool) -> bool:
     kinds = {"activatedAbility", "manaAbility"} if mana else {"activatedAbility"}
     return any(r.get("kind") in kinds and r.get("activationZone") in {None, "battlefield"}
                for r in card.get("rules") or []) or "Planeswalker" in _front(card.get("typeLine"))
+
+
+def relies(piece: Piece, card: Mapping[str, Any], *, mana: bool) -> bool:
+    """Stopping the activated abilities of the card stops the plan; `mana`: its mana abilities are stopped too.
+    A nonland card that makes mana is taken to be there for that, unless the plan was seen to use the rest."""
+    if piece.uses is not None:
+        return bool(piece.uses & ({"ability", "mana"} if mana else {"ability"}))
+    if not mana and not is_land(card) and makes_mana(card):
+        return False
+    return activates(card, mana=mana)
+
+
+def makes_mana(card: Mapping[str, Any]) -> bool:
+    return any(r.get("kind") == "manaAbility" for r in card.get("rules") or [])
 
 
 def _hits_player(card: Mapping[str, Any]) -> float:
@@ -608,7 +624,8 @@ def outside_plan(plan: Mapping[str, Any], deck: DeckRead) -> Plan | None:
 
     `{"label": "combo", "turn": 4, "tutors": 0, "order": [str], "pieces": [{"cards": [names], "need": 1,
     "zones": ["hand", "battlefield"]}]}`: the cards of one piece replace each other, and `zones` are the
-    zones the piece goes through, in order. A piece starting in the library is found by the combo itself:
+    zones the piece goes through, in order. `"uses": {name: ["ability", "mana"]}`, when known, says which abilities
+    of the card are activated. A piece starting in the library is found by the combo itself:
     it is not drawn, but graveyard hate or a lock on entering play still stops it (`need` copies of each card). A card that comes back
     lists "graveyard" before "battlefield", or before "stack" when it is cast from there."""
     roles, pieces, given, spends = [], [], [], 0
@@ -626,7 +643,9 @@ def outside_plan(plan: Mapping[str, Any], deck: DeckRead) -> Plan | None:
             card = deck.by_name[name]
             cast = drawn and not is_land(card) and bool({"battlefield", "stack"} & set(zones[zones.index("hand") + 1:]))
             stays = "battlefield" in zones and not _enters(card)
-            read.append(_piece(card, deck.copies[name], **flags, need=need, cast=cast, cheated="battlefield" in zones and not cast,
+            uses = (piece.get("uses") or {}).get(name)
+            known = {} if uses is None else {"uses": frozenset(uses), "ability": bool(uses)}
+            read.append(_piece(card, deck.copies[name], **flags, **known, need=need, cast=cast, cheated="battlefield" in zones and not cast,
                                trigger=any(r.get("kind") == "triggeredAbility" for r in card.get("rules") or []),
                                **({} if stays else {"bodies": ()})))
         if zones[0] == "library":
