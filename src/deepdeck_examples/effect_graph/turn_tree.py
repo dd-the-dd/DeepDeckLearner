@@ -80,7 +80,7 @@ class Partie:
         """Joue un tour de plus. Rend si la partie continue."""
         if s.finie: return False
         a=s.arbre; a.root=s.root; a.tient=s.tient and not s.bouts; a.fonce=s.fonce==len(s.bouts)   # `fonce`: le tour ou je joue tout, pour gagner la
-        if a.fonce: a.gout={}; a.passees=set()
+        if a.fonce: a.gout={}; a.passees=set(); a.arret=None
         a.jouees=set()
         if s.m is None:
             a.base=None; m,ordre=s.ouvre(); base=a.base or a.anonymes(m)
@@ -222,7 +222,10 @@ class _Base:
         d=s.net.transitions.get(f"draw:{q}:{c}")
         if d is not None and s.net.enabled(m,d): ordre[q]=L[i+1:]; return s.net.settle(s.net.fire(m,d))
         d=next((d for d in s.tirs if d.side==q and s.net.enabled(m,d)),None)
-        if d is None: return None
+        if d is None and m.get(f"lib:{q}",0)>=1: return None
+        if d is None:                                               # une pioche dans une bibliotheque vide: q a perdu
+            n=s.net.settle({**m,f"libOut:{q}":max(m.get(f"libOut:{q}",0),m.get(f"libSize:{q}",0))})
+            return {p:v for p,v in n.items() if p!=f"drawReq:{q}"}
         if d.provenance.get("knownTop"): return s.net.settle(s.net.fire(m,d))   # celle du dessus, qu'il connait
         if c is not None: ordre[q]=L[i+1:]
         x=dict(s.net.fire(m,d)); s.c["pioches inconnues"]+=1
@@ -543,7 +546,7 @@ class TurnTree(_Base):
     def __init__(s,e: Any,compte: Any,M: Any,O: Any) -> None:
         super().__init__(e,compte); s.cartes={"me":{c["name"]:c for c in M},"opponent":{c["name"]:c for c in O}}
         s.contres={q:{n:x for n,c in D.items() if (x:=contresort(c))} for q,D in s.cartes.items()}; s.coupes={}; s.journal=None
-        s.rapides={}; s.taxes={}; s.lues={}; s.sources={}; s.valeurs={}; s.fonce=False; s.gout={}; s.appris={}; s.essais=[0,0]; s.presse=False; s.pas=.2; s.passees=set(); s.ecart=.5; s.sort=Random(0)
+        s.rapides={}; s.taxes={}; s.lues={}; s.sources={}; s.valeurs={}; s.fonce=False; s.gout={}; s.appris={}; s.essais=[0,0]; s.presse=False; s.arret=None; s.fins=None; s.pas=.2; s.passees=set(); s.ecart=.3; s.sort=Random(0)
         for q in("me","opponent"):
             s.rapides[q]=[t for t in s.e.replies(q).choices if t.kind in("cast","activate") and t.id not in s.net.aimless and not any(p==f"window:sorcery:{q}" for p,_ in (*t.inputs,*t.reads))]
         s.lance={}
@@ -863,10 +866,14 @@ class TurnTree(_Base):
             for z in("hand","playable"): d=c.get(f"{z}:{q}:{x}",0)-m.get(f"{z}:{q}:{x}",0); v+=g*d if d>0 else 0
         n=sum(max(0,c.get(p,0)-m.get(p,0)) for p in(f"drawReq:{q}",*(p for p in s.exils if p.split(":")[1]==q)))
         if n: v+=n*sum(g*c.get(f"lib:{q}:{x}",0) for x,g in R.items())/max(1,c.get(f"lib:{q}",0))
+        if any(c.get(p,0)>m.get(p,0) and next(iter(T.values())).side==q for p,T in s.dons.items()): v+=sum(g*c.get(f"gy:{q}:{x}",0) for x,g in R.items())/max(1,sum(c.get(f"gy:{q}:{x}",0) for x in R))
         return v
     def elan(s,m: Any,c: Any,q: str,v0: Any=None) -> float:
-        """Le mana qu'un coup rapporte a q: ce qui lui en reste de plus, et ce que rendront les cartes qu'il donne."""
-        return s.reserve(c,q)-(s.reserve(m,q) if v0 is None else v0)+s.apport(m,c,q)
+        """Le mana qu'un coup rapporte a q: ce qui lui en reste de plus, et ce que rendront les cartes qu'il donne. Celui dont
+        rien ne vient, ni mana, ni carte, ni permanent, attend la fin: il compte comme s'il prenait tout ce qui reste."""
+        v0=s.reserve(m,q) if v0 is None else v0; v=s.reserve(c,q)-v0+s.apport(m,c,q)
+        recoit=v>0 or any(c.get(p,0)>m.get(p,0) for p in(f"perms:{q}",f"playable:{q}",f"drawReq:{q}",*s.exils,*s.dons)) or any(v>m.get(p,0) and p.startswith((f"hand:{q}:",f"playable:{q}:")) for p,v in c.items())
+        return v if recoit else v-v0   # rien ne vient de ce coup: ce qui fait durer le tour passe avant
     def envie(s,x: Any) -> float:
         """La preference de cette partie pour un coup: ce que les parties d'avant en ont appris, a un hasard pres."""
         if x not in s.gout: s.gout[x]=s.sort.gauss(0.0,s.ecart)
@@ -887,7 +894,14 @@ class TurnTree(_Base):
         suite, a un hasard pres (`gout`, un par coup et par partie). Aucun ne ramene a une position deja vue ce tour-ci."""
         L=[x for x in s.elans(seat,m,q) if marking_key(x[2]) not in s.passees]
         if not L: return None
-        b=max(L,key=lambda x:(x[4],x[3]+s.envie(x[0]),x[0])); s.passees.add(marking_key(b[2])); return b
+        b=max(L,key=lambda x:(x[4],x[3]+s.envie(x[0]),x[0])); s.passees.add(marking_key(b[2]))
+        if s.arret is None and not b[4] and b[3]<=-s.reserve(m,q): s.arret=m   # plus rien ne vient: la, il peut encore tout garder
+        return b
+    def pres(s,m: Any) -> float:
+        """La part de la vie qui reste a l'autre que mon sort le plus fort lui prendrait ici, 1 au plus: si ce tour a passe pres de gagner."""
+        if s.fins is None: s.fins=[W for t in s.net.transitions.values() if t.side=="me" and t.kind in("cast","activate") for W in [[w for p,w in t.outputs if p=="lifeLost:opponent"]] if W]
+        vie=m.get("startLife:opponent",20)+m.get("lifeGained:opponent",0)-m.get("lifeLost:opponent",0)
+        return min(1.0,max((sum(w.value(m) for w in W) for W in s.fins),default=0)/max(1,vie))
     def apprend(s,gagne: bool) -> None:
         """Le hasard d'un tour joue jusqu'au bout (`gout`) qui a mieux reussi que la moyenne devient la preference des suivants."""
         s.essais[0]+=1; s.essais[1]+=gagne; ecart=gagne-(s.essais[1]+1)/(s.essais[0]+2)
@@ -923,8 +937,8 @@ class TurnTree(_Base):
         P=[(v,x) for x in L if (v:=s.espere(seat,m,q,root,x)) is not None and v>v0+.001]
         return max(P,key=lambda p:(p[0],p[1][1]),default=None)
     def tour(s,q,m,root,ordre):
-        e=s.e; joues=9 if s.tient and q=="me" else 0; seat=e.seat(q); r=s.autre(q)
-        for _ in range(80):
+        e=s.e; joue=not(s.tient and q=="me"); seat=e.seat(q); r=s.autre(q)
+        for _ in range(400):                                        # (un garde: un tour finit de lui-meme)
             e.check()
             if e.result(m,"me") is not None: return m
             o,i=e.where(m)
@@ -937,9 +951,10 @@ class TurnTree(_Base):
                 if x is not None:
                     t=s.net.transitions[x[0]]; s.trace is not None and s.trace.append((q,x[0],round(x[3],1)))
                     m=s.pioche(x[2] if t.kind=="land" else s.sien(q,m,s.annonce(q,m,x[1],root),x[2].get(f"paid:{q}",0)-m.get(f"paid:{q}",0)),ordre); continue
-            if STEPS[i] in("main1","main2") and joues<5:
+            if STEPS[i] in("main1","main2") and joue:
                 L=s.liste(seat,m,q,root); v0=s.acquis(root,m,q); B=sorted((x for x in L if x[0]>v0+(0 if s.net.transitions[x[1]].kind=="land" else .001)),key=lambda x:(-x[0],x[1])); b=None
-                for x in B[:4]:                                     # le risque d'etre contre, vu sans la main de l'autre
+                for x in B:                                         # le risque d'etre contre, vu sans la main de l'autre
+                    if b is not None and x[0]<=b[0]: break           # (un contre n'ajoute rien: les suivants valent moins)
                     t=s.net.transitions[x[1]]; v=x[0]
                     if s.actif and t.kind=="cast":
                         n,obj=s.paye(m,x[2]); p=s.risque(q,n,t) if n is not None else 0
@@ -948,9 +963,9 @@ class TurnTree(_Base):
                 if b is None and s.paires: b=s.deux_temps(seat,m,q,root,L,v0)
                 if b is None: b=s.pari(seat,m,q,root,L,v0)
                 if b:
-                    joues+=1; x=b[1]; t=s.net.transitions[x[1]]; s.trace is not None and s.trace.append((q,x[1],round(b[0],3)))
+                    x=b[1]; t=s.net.transitions[x[1]]; s.trace is not None and s.trace.append((q,x[1],round(b[0],3)))
                     m=s.pioche(x[3] if t.kind=="land" else s.sien(q,m,s.annonce(q,m,x[2],root),x[3].get(f"paid:{q}",0)-m.get(f"paid:{q}",0)),ordre); continue
-                if STEPS[i]=="main2": joues=9
+                if STEPS[i]=="main2": joue=False
             if i==ATTACKS:
                 p=s.net.transitions.get(f"pass:{q}:declareAttackers"); O=[]
                 if p is not None and s.net.enabled(m,p): O.append(s.net.settle(s.net.fire(m,p)))
