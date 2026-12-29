@@ -18,6 +18,7 @@ from zlib import crc32
 from .cast_profile import matches, parse_cost
 from .mover import GENERIC_FIRST
 from .petri import STEPS, Transition, const, phase_place
+from .petri_net import _bind_arcs
 from .petri_zones import BATTLEFIELD_ZONES
 from .relevant_numbers import Watch, order
 from .scenarios import PLAYS
@@ -173,8 +174,9 @@ class Depense(Partie):
 
 
 class _Base:
-    def __init__(s,e,compte): s.e=e; s.vus={}; s.compte_de=None; s.tient=False; s.net=e.net; s.c=compte; s.notes={}; s.coups={}; s.trace=None; s.coince=None; s.base=None; s.dus=[t for t in s.net.transitions.values() if (t.kind in('delve','discard','putBack') or t.provenance.get('owes')) and not t.urgent]; s.tirs=[t for t in s.net.transitions.values() if t.kind=='draw' and not {'digs','gives','exiles'}&set(t.provenance)]; s.exils=s.carte_exils(); s.fouilles=s.carte_fouilles(); s.dons,s.offertes=s.carte_dons()
+    def __init__(s,e,compte): s.e=e; s.vus={}; s.compte_de=None; s.tient=False; s.net=e.net; s.c=compte; s.notes={}; s.coups={}; s.trace=None; s.coince=None; s.base=None; s.dus=[t for t in s.net.transitions.values() if (t.kind in('delve','discard','putBack') or t.provenance.get('owes')) and not t.urgent]; s.tirs=[t for t in s.net.transitions.values() if t.kind=='draw' and not {'digs','gives','exiles'}&set(t.provenance)]; s.legendes=[t for t in s.dus if t.provenance.get("legend")]; s.exils=s.carte_exils(); s.fouilles=s.carte_fouilles(); s.dons,s.offertes=s.carte_dons()
     jouees: set[Any]=set()   # les cartes jouees (sorts, capacites activees) dans le tour en cours (`Partie.jouees`)
+    root: Any={}   # la position d'ou les parts se comptent (posee par `suite` et `Partie`)
     noms: dict[tuple[str,str],str]={}   # (joueur, carte) -> la place du nom que cette carte choisit si elle entre plus tard
     def nomme(s,m: Any) -> Any:
         """Une carte entree ce tour-ci sans nom prend celui qu'elle aurait choisi (`noms`)."""
@@ -184,8 +186,11 @@ class _Base:
         return m
     def note(s,root: Any,m: Any,q: str) -> float:
         k=marking_key(m)
-        if k not in s.notes: s.notes[k]=s.e.signed(s.racine(root,m),m,"me")
+        if k not in s.notes: m=s.garde(root,m); s.notes[k]=s.e.signed(s.racine(root,m),m,"me")
         return s.notes[k] if q=="me" else -s.notes[k]
+    def garde(s,root: Any,m: Any) -> Any:
+        """La regle des legendaires laisse un choix (`legend_rule`): qui les controle garde la copie qui lui vaut le plus."""
+        return s.e.legend_kept(root,m) if s.legendes else m
     def racine(s,root,m):
         """D'ou les parts se comptent: la vie que chacun a payee et les cartes qu'il a pigees sont de son fait,
         pas un progres de l'autre (`WinShare.invested`); elles pesent par ce qu'il lui reste a perdre."""
@@ -403,14 +408,20 @@ class _Base:
         return m
     def pioche(s,m,ordre):
         """Les pioches et les capacites declenchees en attente. Chacun choisit la facon qui monte le plus sa note."""
-        for _ in range(40):
+        fois=demandes=0
+        while fois<40+6*demandes:                                   # plus il en est demande a la fois (les copies d'un storm), plus il y en a a faire
+            fois+=1; demandes=max(demandes,sum(v for p,v in m.items() if p.startswith(("giveReq:","drawReq:","exileReq:"))))
+            m=s.garde(s.root,m)
             m=s.meule(m,ordre)
             if any(p.startswith("lookReq:") and v>=1 for p,v in m.items()):
                 n=s.regarde(m,ordre)
                 if n is not None: m=n; continue
             n=s.fouille(m,ordre)
-            if n is None and (s.dons or s.offertes): n=s.donne(m,ordre)
+            # les cartes qu'un sort vient de demander arrivent avant que la copie suivante en donne un a lancer
             if n is None and s.exils: n=s.exile(m,ordre)
+            if n is None and s.dons:
+                q=next((q for q in("me","opponent") if m.get(f"drawReq:{q}",0)>=1),None); n=s.tire(m,q,ordre) if q else None
+            if n is None and (s.dons or s.offertes): n=s.donne(m,ordre)
             if n is not None: m=n; continue
             q=next((q for q in("me","opponent") if m.get(f"drawReq:{q}",0)>=1),None)
             if q:
@@ -572,6 +583,9 @@ class TurnTree(_Base):
         a,b=s.coupe(t) 
         try: n=s.net.fire(m,a)
         except Exception: return None,None
+        # les copies d'un sort a storm sont celles des sorts lances avant lui, comptees a son lancement
+        avant={p: const(m.get(p,0)) for p in(f"storm:{q}" for q in s.net.players)}
+        if any(p in avant for _,w in(*b.inputs,*b.outputs) for p in w.places()): b=replace(b,inputs=_bind_arcs(b.inputs,avant),outputs=_bind_arcs(b.outputs,avant))
         return n,("effet",t,b)
     def resout(s,m: Any,obj: Any) -> dict[str, float]:
         if obj[0]=="attend": return s.net.resolve_held(m)
@@ -784,7 +798,7 @@ class TurnTree(_Base):
         while X[1]<(len(P) if tout else P.utiles):
             plus=[]
             for mv,c in P.lire(X[1]):
-                c=s.sien(q,m,c); plus.append([s.acquis(root,c,q),mv[-1].transition,mv,c,s.note(root,c,q)])
+                c=s.sien(q,m,s.garde(root,c)); plus.append([s.acquis(root,c,q),mv[-1].transition,mv,c,s.note(root,c,q)])
             L+=plus; X[1]+=1; s.c["coups"]+=len(plus)
             yield plus,X[1]<P.premiers
     def liste(s,seat: Any,m: Any,q: str,root: Any) -> Any:

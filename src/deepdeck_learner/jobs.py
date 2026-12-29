@@ -2493,6 +2493,7 @@ class JobManager:
                     "gameMode": game_format,
                     "maxTurns": 200,
                     "humanPlayerIds": ["local-human"],
+                    "playableCardPlayerIds": ["local-human"],
                     "analyticsDeckSessionByPlayerId": {
                         "local-human": own_deck,
                         "local-agent": opponent_deck,

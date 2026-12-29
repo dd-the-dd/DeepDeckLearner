@@ -54,6 +54,12 @@ export type EngineView = {
   matchState?: { phase?: string; winnerPlayerId?: string | null } | null;
   /** Engine: total cost (taxes and reductions applied) of each offered cast, by action id. */
   castCosts?: Record<string, string>;
+  /** Engine: the cards this seat can use, and the one it opened, when it is told no more than that. */
+  playableCards?: {
+    cards: Array<{ cardInstanceId: string; manaOnly?: boolean; castCost?: string }>;
+    opened?: Record<string, unknown>;
+    refusal?: string;
+  };
   /** Engine: what each offered action's targets are chosen for, by action id then target key. */
   targetPrompts?: TargetPrompts;
   decision?: {
