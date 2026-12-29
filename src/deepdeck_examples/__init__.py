@@ -5,7 +5,7 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     from .alexios import AlexiosAgent
     from .configuration import alexios_config, forge_reference_config, random_config
-    from .forge_reference import ForgeReferenceAgent, ForgeReferenceProfile, build_forge_reference_agent
+    from .forge_reference import ForgeReferenceAgent, ForgeReferenceProfile, build_forge_reference_agent  # isort: skip
     from .random_baseline import build_random_agent
 
 __all__ = [
