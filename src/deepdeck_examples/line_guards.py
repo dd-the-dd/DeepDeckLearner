@@ -36,6 +36,7 @@ from typing import Any
 
 from deepdeck_agent import Action, Decision, DecisionResult, Game
 
+from .card_sets import admits
 from .forge_reference import ForgeReferenceAgent
 
 UNLOCK_FAMILIES = frozenset({"stopper", "deathTrigger"})
@@ -356,7 +357,7 @@ class GuardedAgent(ForgeReferenceAgent):
         need = max(0, int(choice.get("minimum", 0)))
         while len(kept) < max(need, len(ids) if others else need) and others:
             kept.append(others.pop(0))
-        if len(kept) < need:
+        if len(kept) < need or not admits(choice, kept):
             return selected
         self.searched += 1
         return decision.choose_cards(*kept)

@@ -15,7 +15,9 @@ from deepdeck_examples import local_batch
 from deepdeck_examples.local_batch import (
     DecisionRecorder,
     RecordingAgent,
+    _engine_error,
     _one_game,
+    _recovered_error,
     _selected_match_spec,
     _spectator_event_summaries,
     _terminal,
@@ -984,6 +986,28 @@ def test_bare_copy_token_is_an_auxiliary_piece_not_a_commander_deck_card() -> No
     assert JobManager._auxiliary_game_piece_flags(
         {"name": "Copy", "typeLine": "Token", "section": "main"}
     ) == (True, True)  # noqa: SLF001
+
+
+def test_an_error_the_engine_recovered_from_does_not_lose_the_match() -> None:
+    won = {
+        "state": {"status": "completed", "outcome": {"winner": "seat-2"}},
+        "decision": None,
+        "matchState": {"phase": "complete", "winnerPlayerId": "seat-2"},
+    }
+    gap = "unresolved number; the turn was restored"
+    # The Engine reports it apart; an older one beside the winner of the match.
+    for view in ({**won, "recoveredError": gap}, {**won, "error": gap}):
+        assert _terminal(view) is True
+        assert _engine_error(view) is None
+        assert _recovered_error(view) == gap
+    # The turn was restored and a decision is asked again: the match goes on.
+    pending = {"state": {}, "decision": {"id": "priority"}, "matchState": {"phase": "game"}, "error": gap}
+    assert _terminal(pending) is False
+    # A match the Engine gave up on has no winner.
+    broken = {**pending, "decision": None}
+    assert _terminal(broken) is True
+    assert _engine_error(broken) == gap
+    assert _recovered_error(broken) is None
 
 
 def test_legacy_batch_waits_for_the_full_match_including_sideboarding() -> None:
