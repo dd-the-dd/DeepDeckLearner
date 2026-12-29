@@ -869,8 +869,8 @@ class ManaBuilder(EffectsBuilder):
             inputs += [(f"mana:{side}:{colour}", left), (f"mana:{side}", left)]
         for g in t.guards:
             colour = g.place.rsplit(":", 1)[1] if g.place.startswith(f"cvk:{side}:") else None
-            n = g.rhs.constant() if colour is not None and g.op == "<=" else None
-            guards.append(g if n is None or colour is None else Guard(g.place, g.op, const(n + more[colour] - less[colour]), g.family))
+            most = g.rhs.constant() if colour is not None and g.op == "<=" else None
+            guards.append(g if most is None or colour is None else Guard(g.place, g.op, const(most + more[colour] - less[colour]), g.family))
         self.net.add(replace(
             t, id=f"{t.id}@pay:{name}", label=f"{t.label} (paid {name})", inputs=inputs, guards=guards, outputs=list(t.outputs),
             reads=list(t.reads), resets=list(t.resets), transfers=list(t.transfers), provenance={**t.provenance, "pays": name}))
