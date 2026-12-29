@@ -356,6 +356,31 @@ class LocksBuilder(WardsBuilder):
         found = self._activated_mana(t)
         return found is None or any(isinstance(c, Mapping) and c.get("kind") == "tap" for c in found[2].get("costs") or [])
 
+    def taxes_per_spell(self) -> None:
+        """"Each spell costs {1} more for each other spell that player has cast this turn": a cost reads one place, so the
+        copies in play times the spells cast is kept in one (`net.per_cast`) by each move that changes either."""
+        for product, (count, there) in self.net.per_cast.items():
+            zones = set(there)
+            for t in self.net.transitions.values():
+                if count in t.resets:
+                    t.resets = [*t.resets, product]
+                    continue
+                cast = sum(w.constant() or 0.0 for p, w in t.outputs if p == count)
+                goes = [w for p, w in t.inputs if p in zones]
+                comes = sum(w.constant() or 0.0 for p, w in t.outputs if p in zones) + sum(
+                    b in zones and a not in zones for a, b in t.transfers)
+                if zones & set(t.resets) or any(w.constant() is None for w in goes) or \
+                        any(a in zones and b not in zones for a, b in t.transfers):  # all of them leave
+                    t.resets = [*t.resets, product]
+                    continue
+                change = comes - sum(w.constant() or 0.0 for w in goes)
+                grows = Lin(cast * change, (*((cast, p, False) for p in there if cast), *(
+                    ((change, count, False),) if change > 0 else ())))
+                if cast or change > 0:
+                    t.outputs = [*t.outputs, (product, grows)]
+                if change < 0:
+                    t.inputs = [*t.inputs, (product, Least(Lin(0.0, ((-change, count, False),)), tokens(product)))]
+
     def sources_in_play(self) -> None:
         """Replace `inPlay:side:card` and `ready:side:card` by the places its copies on the battlefield are in."""
         found: dict[str, tuple[str, ...]] = {}
@@ -370,6 +395,10 @@ class LocksBuilder(WardsBuilder):
                 found[marker] = tuple(self.net.place(p, "card", side) for p in dict.fromkeys(zones)
                                       if word == IN_PLAY or p.startswith(("bf:", "new:", "blocking:")))
             return found[marker]
+
+        for product, (count, marker) in sorted(self.taxed_per_cast.items()):
+            self.net.per_cast[product] = (count, places(marker))
+        self.taxes_per_spell()
 
         def asked(place: str) -> bool:
             return place.startswith((f"{IN_PLAY}:", f"{READY}:"))

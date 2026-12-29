@@ -76,6 +76,9 @@ BANS = {"prohibitCast", "castLimitPerTurn", "prohibitCastFromZones", "prohibitAc
 """The statics put on the moves they close (`LocksBuilder.locks`)."""
 IN_PLAY, READY = "inPlay", "ready"
 """`inPlay:side:card`: the copies of a card on the battlefield; `ready:`: the untapped ones (`sources_in_play`)."""
+COST_TERMS = ("condition", "targetWhere", "targetCandidates", "spellTarget", "firstEachTurn", "castOrdinal", "sourceZone",
+              "sourceZoneOwner", "sourceZoneNot", "spellOwner", "coloredMana")
+"""What limits a cost change to some casts, or to some of its mana, and no cast here reads."""
 TIMING = {"grantFlashCasting", "castAsThoughFlash", "activateAsThoughInstant", "castOnlyAtSorceryTiming"}
 
 
@@ -631,6 +634,7 @@ class StaticsBuilder(NamesBuilder):
 
         self.bans: list[tuple[str, str, str, Mapping[str, Any]]] = []
         self.land_mana: list[tuple[str, Mapping[str, Any]]] = []  # (`land_mana_replaced`)
+        self.taxed_per_cast: dict[str, tuple[str, str]] = {}  # (`taxes_per_spell`)
         """(modifier kind, the place that says it holds, side, modifier) of each of `BANS`."""
         self.holds: list[tuple[str, str, str, str, int, Mapping[str, Any]]] = []
         """(modifier kind, the place that says it holds, side, card, rule, modifier) of what keeps permanents tapped or
@@ -772,9 +776,10 @@ class StaticsBuilder(NamesBuilder):
                     raw = modifier.get("amount")
                     k = (self.quantity(raw, side).constant() or 1.0) if raw is not None else 1.0
                     self.attack_taxes[other(side)].append((k, here))
-                elif kind in {"modifyActivationCost", "increaseOwnCastingCost"} or kind == "reduceCastingCost" and \
-                        modifier.get("sourceZoneNot"):
-                    self.net.unclassified[f"cost:{kind}"] += 1  # on an ability, per target, or for a zone: not on every cast
+                elif kind in {"modifyActivationCost", "increaseOwnCastingCost"}:
+                    self.net.unclassified[f"cost:{kind}"] += 1  # on an ability, or per target: not on every cast
+                elif kind in COSTS and (limits := [k for k in COST_TERMS if modifier.get(k)]):
+                    self.net.unclassified[f"cost:{kind}:{limits[0]}"] += 1  # not on every cast
                 elif kind in COSTS:
                     self.net.families[f"cost:{kind}"] += 1
                     if COSTS[kind] == "reducer":
@@ -795,7 +800,17 @@ class StaticsBuilder(NamesBuilder):
                         if more is None:
                             self.net.unclassified[f"cost:{kind}"] += 1
                             continue
+                        event = modifier.get("perEvent") or {}
+                        if event and (event.get("kind"), event.get("event"), (event.get("player") or {}).get("kind")) != (
+                                "countEventsThisTurn", "spellCast", "castingPlayer"):
+                            self.net.unclassified[f"cost:{kind}:perEvent"] += 1
+                            continue
                         for s in targets if player_kind else [other(side), side]:
+                            if event:  # {1} more for each other spell that player has cast this turn
+                                asked = self.net.place(f"perCast:{s}:{side}:{name}:{at}", "rule", side, conserved=False)
+                                self.taxed_per_cast[asked] = (self.count_casts(s, "turn", event.get("where")), here)
+                                self.reducers[s].append((modifier.get("where"), (more, asked, True)))
+                                continue
                             during, asked = modifier.get("duringCasterTurn"), here
                             if during is not None:  # on the caster's turn only, or on every other one
                                 asked = f"on:{side}:{name}:{at}:{s}"

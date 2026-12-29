@@ -469,7 +469,7 @@ class BuilderCore:
         self.dies_returns: dict[tuple[str, str], list[tuple[str, bool]]] = defaultdict(list)
         """Per creature kind: the flags of a dies-return trigger granted to it, and whether it
         returns tapped (`granted_returns`)."""
-        self.each_destroys: dict[str, tuple[tuple[str, ...], Any, str | None]] = {}
+        self.each_destroys: dict[str, tuple[tuple[str, ...], Any, str | None, tuple[Any, bool, int] | None]] = {}
         self.ready_etb: dict[str, list[Any]] = defaultdict(list)
         """The enter triggers of a card that fire only when it enters untapped (`own_entries`)."""
         self.given_waits: list[Guard] = []
