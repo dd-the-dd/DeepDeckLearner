@@ -256,7 +256,7 @@ class _Links:
         if any(isinstance(node.get(key), Mapping) and node[key].get("kind") == "self" for key in ("permanent", "card")) and \
                 kind in {"sacrificePermanent", "discardCard"}:
             return any(row["how"] in {"sacrificeSelf", "discardSelf"} for row in mine)
-        if kind in {"exileCard", "payLife"} and any(row["how"] == "pitch" for row in mine):
+        if kind == "exileCard" and any(row["how"] == "pitch" for row in mine):
             return True
         return self.rules[rule].get("kind") == "spellAbility" and _moves_itself(node) is not None  # `resolved`
 

@@ -110,3 +110,14 @@ def test_lifelink_gains_life_and_an_answer_says_where_the_card_goes() -> None:
     target = {"kind": "chooseTargets", "id": "t", "candidates": {"kind": "permanents", "where": CREATURE}}
     bounce = _spell({"kind": "returnToOwnersHand", "permanent": {"kind": "chosenTarget", "id": "t"}}, declaration={"decisions": [target]})
     assert [r["other"] for r in card_links(_card(bounce)) if r["direction"] == "answers"] == ["opponent:hand"]
+
+
+def test_counters_it_arrives_with_and_life_paid_beside_a_card() -> None:
+    arrives = {**PLAY, "enterWithCounters": [{"counter": "+1/+1", "count": {"kind": "integer", "value": 1}}]}
+    back = _card(_spell({"kind": "moveCards", "cards": {"kind": "cardsInZone", "where": CREATURE, "zone": GRAVEYARD}, "to": arrives}))
+    assert [(r["how"], r["amount"]) for r in card_links(back) if r["hub"] == "me:counters:+1/+1"] == [("putEnteringCounters", 1)]
+    assert ("me:graveyard", "me:battlefield") in _moves(back)
+    costs = [{"kind": "payLife", "amount": {"kind": "integer", "value": 1}, "player": ME},
+             {"kind": "exileCard", "where": {"kind": "colorContains", "value": "Blue"}, "zone": {"kind": "hand", "player": ME}}]
+    free = _card({"kind": "keywordAbility", "ability": {"kind": "alternativeCost", "costs": costs}}, line="Instant")
+    assert {r["hub"] for r in card_links(free) if r["arc"] == "take" and r["rule"] == 0} == {"me:life", "me:hand"}

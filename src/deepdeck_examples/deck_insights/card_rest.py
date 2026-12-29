@@ -222,6 +222,8 @@ def rest(links: Any) -> list[str]:
     for i, rule in enumerate(links.rules):
         for path in _lifelink(rule, f"rules[{i}]"):
             links.add("me:life", "produces", "lifelink", i, path)
+        for path, counter, count in _arriving_counters(rule, f"rules[{i}]"):
+            links.add(f"me:counters:{counter}", "produces", "putEnteringCounters", i, path, amount=_count(count))
         keyword = rule.get("kind") == "keywordAbility" and (rule.get("ability") or {}).get("kind") == "alternativeCost"
         if rule.get("kind") in {"keywordAbility", "keywordAbilityGroup", "rulesMarker", "adventureSpell"} and not keyword:
             continue
@@ -258,6 +260,20 @@ def _lifelink(node: Any, path: str) -> Iterator[str]:
     elif isinstance(node, list):
         for i, value in enumerate(node):
             yield from [f"{path}[{i}]"] if value == "lifelink" else _lifelink(value, f"{path}[{i}]")
+
+
+def _arriving_counters(node: Any, path: str) -> Iterator[tuple[str, str, Any]]:
+    """The counters a card or a token arrives with, said by the move and not by an effect of its own."""
+    if isinstance(node, Mapping):
+        listed = [*(node.get("enterWithCounters") or []), *((node.get("counters") or []) if node.get("kind") == "createTokens" else [])]
+        for one in [*listed, *([node] if node.get("kind") == "entersWithCounters" else [])]:
+            if isinstance(one, Mapping) and isinstance(one.get("counter"), str):
+                yield path, one["counter"], one.get("count")
+        for key, value in node.items():
+            yield from _arriving_counters(value, f"{path}.{key}")
+    elif isinstance(node, list):
+        for i, value in enumerate(node):
+            yield from _arriving_counters(value, f"{path}[{i}]")
 
 
 def _events(links: Any, find: _Where, i: int, event: Mapping[str, Any], path: str = "") -> list[str]:
