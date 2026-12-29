@@ -7,7 +7,11 @@ from collections import Counter
 from typing import Any
 
 from deepdeck_examples.effect_graph.mover import Mover
-from deepdeck_examples.effect_graph.petri import build_petri_net, initial_marking, marking_from_decision
+from deepdeck_examples.effect_graph.petri import (
+    build_petri_net,
+    initial_marking,
+    marking_from_decision,
+)
 from deepdeck_examples.effect_graph.search import Step
 from deepdeck_examples.net_adversary import AdversarialPlannerAgent
 
