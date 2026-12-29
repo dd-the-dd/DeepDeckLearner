@@ -59,7 +59,7 @@ from .card_sets import admits
 from .effect_graph.combat_search import CombatSearch
 from .effect_graph.comparator import ON_BATTLEFIELD
 from .effect_graph.holdings import Holdings
-from .effect_graph.petri_ir import _dig, _wished
+from .effect_graph.petri_ir import _dig, _mana_value, _wished
 from .effect_graph.petri_marking import ONCE_PER_TURN_FLAGS, marking_from_decision
 from .effect_graph.petri_net import NAMING, NetTooLarge, PetriNet, Transition
 from .effect_graph.premove import Plan, Point
@@ -98,7 +98,7 @@ from .net_planner import PASSES, _acting_card, _fold, _names
 from .net_playouts import PRIOR, Score, scores
 from .net_stack import LEAST_GAIN, Act, nothing_new, play_out, read_stack, seen_on, weigh
 from .net_store import NetStore, store_here
-from .net_value import AT_HAND, NetValueAgent, _mana_value, _NoNet, _Ready, _Seat
+from .net_value import AT_HAND, NetValueAgent, _NoNet, _Ready, _Seat
 from .pending_stack import until_resolved
 
 V5 = "turn-tree-v5"
