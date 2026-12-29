@@ -890,7 +890,7 @@ class CastsBuilder(AttachmentsBuilder):
                         **({"discardNamed": side, "entryPaid": True} if self._entry_paid else {}),
                         **({"discards": self._entry_paid} if self._entry_paid and side == "me" else {}),
                         **({"free": suffix.split("@free:", 1)[1].split("#")[0]} if "@free:" in suffix else {}),
-                        **({"pitches": suffix.split(EXILING, 1)[1]} if EXILING in suffix else {}),
+                        **({"pitches": suffix.split(EXILING, 1)[1].removesuffix("~quiet")} if EXILING in suffix else {}),
                         **({"returns": returned} if returned else {}),
                         **({"landsGiven": lands_given} if lands_given else {}),
                         **({"convoke": True} if convoke else {}),

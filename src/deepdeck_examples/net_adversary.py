@@ -2362,6 +2362,12 @@ FROM_A_ZONE = "offBattlefieldManaProduced"
 """The Engine's name for the mana an ability used from the hand makes."""
 
 
+def _mana_made(action: Action) -> list[str]:
+    """The mana an ability the Engine offers makes, one symbol each."""
+    chosen = action.raw.get("decisions") or {}
+    return [str(c) for c in chosen.get("manaProduced") or chosen.get(FROM_A_ZONE) or []]
+
+
 def _mana_actions(decision: Decision, net: PetriNet, t: Transition,
                   names: Callable[[Action], set[str]] | None = None) -> list[Action]:
     """The Engine's mana abilities that are the net's tap `t`: of a permanent of its card, making
@@ -2374,7 +2380,7 @@ def _mana_actions(decision: Decision, net: PetriNet, t: Transition,
         # (from another zone than the battlefield, a Spirit Guide exiled from the hand, it has a name of its own)
         if not chosen.get("manaAbility") and not chosen.get(FROM_A_ZONE):
             continue
-        made = {str(c) for c in chosen.get("manaProduced") or chosen.get(FROM_A_ZONE) or []}
+        made = set(_mana_made(action))
         named = names(action) if names is not None else _names(getattr(decision.card_for(action), "name", None))
         if colours <= made and _names(source) & named:
             out.append(action)

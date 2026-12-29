@@ -70,7 +70,7 @@ from .effect_graph.search import Step, marking_key
 from .effect_graph.turn_tree import Bras, Depense, Partie, Suivie, TurnTree
 from .effect_graph.win_share import EPS, OutOfTime
 from .loop_shortcut import LoopMeter, loop_shortcut_response
-from .net_adversary import AdversarialPlannerAgent, _card_name
+from .net_adversary import AdversarialPlannerAgent, _card_name, _mana_made
 from .net_ahead import Job
 from .net_mulligan import HAND, SMALLEST, OpeningHands, clearly_worse
 from .net_naming import (
@@ -412,6 +412,10 @@ class TurnTreeAgent(NetValueAgent):
         self._ids: dict[str, set[str]] = {}
         """The ids of the cards each seat brought: which seat is mine, before the game says so."""
         self._at: tuple[Decision, _Seat, Mapping[str, float]] | None = None
+        self._refused: str | None = None
+        """Why the line asked for last was not offered (`_offered`)."""
+        self._makes: tuple[str, dict[str, list[dict[str, Any]]]] = "", {}
+        """The mana abilities the Engine offers for each card opened at this decision (`_covered`)."""
         self._trees: dict[int, tuple[Any, TurnTree]] = {}
         self.hands: OpeningHands | None = None
         self.hands_first: OpeningHands | None = None
@@ -1022,14 +1026,20 @@ class TurnTreeAgent(NetValueAgent):
         """The Engine's actions for a line's first move: its card is opened first when nothing is listed."""
         self._floated = None
         actions = await self._asked_for(decision, net, steps)
+        self._refused = decision.refusal
         if actions:
             return actions
         # The Engine pays with what taps, or sacrifices itself, for mana. The mana the line makes any other way (a Spirit
         # Guide exiled from the hand) is made first, on its own; what it is for is played with it floating. A card the
         # Engine lets me play, but not with these targets or modes, lacks no mana: nothing is given up for it.
-        if not _short_of_mana(decision, net, self.planner._action_step(net, steps)):
+        step, given = self.planner._action_step(net, steps), given_mana(net, steps)
+        if step is None or not given or not _short_of_mana(decision, net, step):
             return None
-        for made in given_mana(net, steps):
+        if not await self._covered(decision, net, net.transitions[step.transition], given):
+            self._refused = "lessMana"
+            self.value_counters["mana.less"] += 1
+            return None
+        for made in given:
             t = net.transitions[made.transition]
             if decision.deferred:
                 for card in _sources(decision, net, t):
@@ -1040,6 +1050,49 @@ class TurnTreeAgent(NetValueAgent):
                 self.value_counters["mana.first"] += 1
                 return found[:1]
         return None
+
+    async def _covered(self, decision: Decision, net: PetriNet, move: Transition, given: Sequence[Step]) -> bool:
+        """Whether the mana the Engine offers pays for the move: my pool, what each untapped permanent makes, and what the
+        line gives up (`given`). What the net read wrong (a land that lost its abilities) would leave the move unpaid, and
+        a card given up for nothing. An ability that costs mana is one the Engine may not offer yet: the net's is read."""
+        async def offered(card: Any) -> Decision:
+            if self._makes[0] != decision.request_id:
+                self._makes = decision.request_id, {}
+            if card.id not in self._makes[1]:  # (opened once a decision: the Engine counts the rounds)
+                if decision.deferred:
+                    await decision.open(card.id)
+                self._makes[1][card.id] = [a.raw for a in decision.actions if a.card_instance_id == card.id and _mana_made(a)]
+            return Decision(decision.request_id, decision.player_id,
+                            {**decision.raw, "options": self._makes[1][card.id]}, decision.game)
+
+        def matching(shown: Decision, t: Transition) -> list[Action]:
+            return self.planner._matching(shown, net, Step(t.id))
+
+        me, marking = decision.game.me, self._at[2] if self._at is not None else {}
+        pool = [str(m.get("symbol") if isinstance(m, Mapping) else m) for m in me.raw.get("manaPool") or []]
+        sources: list[list[ManaMade]] = [[((symbol,), {}, 0)] for symbol in pool]
+        taken: set[str] = set()
+        for step in given:
+            t = net.transitions[step.transition]
+            names = _names(_acting_card(net, t))
+            copies = [c for zone in ("hand", "battlefield") for c in me.zone(zone) if _names(c.name) & names and c.id not in taken]
+            if len(copies) < step.times:
+                return False
+            for card in copies[:step.times]:
+                taken.add(card.id)
+                sources.append([(tuple(_mana_made(a)), {}, 0) for a in matching(await offered(card), t)])
+        abilities = [t for t in net.transitions.values() if t.kind == "mana" and t.side == move.side and not t.provenance.get("convoke")]
+        rich = dict.fromkeys((f"mana:{move.side}", *(f"mana:{move.side}:{c}" for c in "WUBRGC")), 99.0)
+        for card in me.zone("battlefield"):
+            if card.tapped or card.id in taken:
+                continue
+            shown, names = await offered(card), _names(card.name)
+            own = [(t, *_mana_cost(t, marking)) for t in abilities if _names(_acting_card(net, t)) & names]
+            apart = {a.id for t, cost, generic in own if cost or generic or given_mana(net, [Step(t.id)]) for a in matching(shown, t)}
+            sources.append([(tuple(_mana_made(a)), {}, 0) for a in shown.actions if a.id not in apart] + [
+                (_symbols(t), cost, generic) for t, cost, generic in own
+                if (cost or generic) and not given_mana(net, [Step(t.id)]) and net.enabled({**marking, **rich}, t)])
+        return pays(*_mana_cost(move, marking), sources)
 
     async def _asked_for(self, decision: Decision, net: PetriNet, steps: Sequence[Step]) -> list[Action] | None:
         step = self.planner._action_step(net, steps) if decision.deferred else None
@@ -1682,7 +1735,7 @@ class TurnTreeAgent(NetValueAgent):
                 played, actions = line, list(found)
                 break
             self.value_counters["score.unmapped"] += 1
-            missed.append({"line": line.label, "value": round(line.value, 4), "why": decision.refusal})
+            missed.append({"line": line.label, "value": round(line.value, 4), "why": self._refused})
         if decision.deferred:
             opened = decision.raw
             other = await self._unread_offered(decision, seat, marking, lines, idle, played.value if played is not None else idle)
@@ -1932,14 +1985,53 @@ class TurnTreeAgent(NetValueAgent):
         return max(found, key=lambda x: x[:2])[2] if found else None
 
 
-def _short_of_mana(decision: Decision, net: PetriNet, step: Step | None) -> bool:
-    """Whether the lack of mana may be why the Engine does not offer this move."""
-    if step is None:
-        return False
-    if decision.deferred:
+ManaMade = tuple[Sequence[str], Mapping[str, int], int]
+"""The mana an ability makes, and what it costs: its colours, and any mana."""
+
+
+def _mana_cost(t: Transition, marking: Mapping[str, float]) -> tuple[dict[str, int], int]:
+    """The mana a move of the net costs from here: its colours, and any mana."""
+    side = f"mana:{t.side}:"
+    return ({p[len(side):]: n for p, w in t.inputs if p.startswith(side) and (n := round(w.value(marking))) > 0},
+            max(round(t.generic[1].value(marking)), 0) if t.generic is not None else 0)
+
+
+def _symbols(t: Transition) -> tuple[str, ...]:
+    """The mana a move of the net makes, one symbol each."""
+    side = f"mana:{t.side}:"
+    return tuple(p[len(side):] for p, w in t.outputs if p.startswith(side) for _ in range(round(w.constant() or 0)))
+
+
+def pays(cost: Mapping[str, int], generic: int, sources: Sequence[Sequence[ManaMade]]) -> bool:
+    """Whether sources, each used once at most for one of the mana it lists, pay for a cost: its colours, then any mana for
+    the rest (below zero: mana to spare). What a source costs in turn is owed with the rest: those that cost some come
+    first, so that the others' colours pay for theirs."""
+    left = {(tuple(sorted((c, n) for c, n in cost.items() if n > 0)), max(generic, 0))}
+    for source in sorted(sources, key=lambda source: not any(asked or more for _, asked, more in source)):
+        reached = set(left)
+        for owed, rest in left:
+            for symbols, asked, more in source:
+                colours, extra = Counter(dict(owed)), 0
+                for symbol in symbols:
+                    if colours[symbol] > 0:
+                        colours[symbol] -= 1
+                    else:
+                        extra += 1
+                colours.update(asked)
+                reached.add((tuple(sorted((c, n) for c, n in colours.items() if n > 0)), rest - extra + more))
+        left = reached
+    return any(not owed and rest <= 0 for owed, rest in left)
+
+
+def _short_of_mana(decision: Decision, net: PetriNet, step: Step) -> bool:
+    """Whether the lack of mana may be why the Engine does not offer this move. A card it offers for something else (a
+    land on its other face, an ability) may still lack the mana for this."""
+    if decision.deferred and decision.refusal is not None:
         return decision.refusal in {"noLegalAction", "illegalNumber"}
-    cards = {str(card.id) for card in _sources(decision, net, net.transitions[step.transition])}
-    return not any(str(a.raw.get("cardInstanceId")) in cards for a in decision.actions)
+    move = net.transitions[step.transition]
+    cards = {str(card.id) for card in _sources(decision, net, move)}
+    return not any(str(a.card_instance_id) in cards for a in decision.actions_of("castSpell" if move.kind == "cast" else "activateAbility")
+                   if not _mana_made(a))
 
 
 def given_mana(net: PetriNet, steps: Sequence[Step]) -> list[Step]:
@@ -1963,16 +2055,18 @@ def given_mana(net: PetriNet, steps: Sequence[Step]) -> list[Step]:
 def _sources(decision: Decision, net: PetriNet, move: Transition) -> list[Any]:
     """My objects that may be what this move is played from, the likeliest first: in the zone the net takes the card
     from (else the battlefield for an ability, the hand for the rest), an untapped one before a tapped one. Copies in
-    another zone than the battlefield are one."""
+    another zone than the battlefield are one, but for those an effect lets me play: they go first, the soonest lost first."""
     names = _names(_acting_card(net, move))
+    allowed = {str(p.get("cardInstanceId")): p.get("expiresAfterTurn") for p in decision.game.raw.get("permissions") or []
+               if isinstance(p, Mapping) and p.get("action") in {"play", "cast"}}
     taken = [ZONES[p.split(":")[0]] for p, _ in move.inputs if p.count(":") >= 2 and p.split(":")[0] in ZONES
              and p.split(":")[1] == "me" and _names(p.split(":", 2)[2]) & names]
     first = [*taken, "battlefield" if move.kind in ("activate", "mana") else "hand"]
     found: dict[str, Any] = {}
     for zone in dict.fromkeys([*first, "hand", "battlefield", "graveyard", "exile", "commandZone"]):
-        for card in sorted(decision.game.me.zone(zone), key=lambda c: c.tapped):
+        for card in sorted(decision.game.me.zone(zone), key=lambda c: (c.tapped, c.id not in allowed, allowed.get(c.id) or 1e9)):
             if _names(card.name) & names:
-                found.setdefault(card.id if zone == "battlefield" else zone, card)
+                found.setdefault(card.id if zone == "battlefield" or card.id in allowed else zone, card)
     return list(found.values())
 
 

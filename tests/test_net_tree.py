@@ -232,6 +232,12 @@ def tree_agent(stub: Stub, *deck: dict[str, Any], seconds: float = 2.0) -> TurnT
     return agent
 
 
+def net_ready(agent: TurnTreeAgent, asked: Any) -> None:
+    """Wait for the whole net of the position, however slow the machine: no smaller one stands in for it."""
+    job = agent._asked(asked.game.raw, asked.player_id)
+    assert job is None or agent.ahead.wait(job, 600)
+
+
 def test_the_best_score_is_played_and_playbook_v2_is_not_asked() -> None:
     # dead on the swing back unless the 2/2 is cast; Playbook v2 (the stub: the first action) would pass
     stub = Stub()
