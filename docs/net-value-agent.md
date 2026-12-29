@@ -133,6 +133,20 @@ A card asks for more than mana, and the flow reads all of it: Force of Will take
 Daze needs an Island in play and puts it back in the hand, Archive Trap waits for a search, delve for a graveyard.
 The cards still to come are the library's own tokens.
 
+**What does not last** has no worth of its own: floating mana, cards that may be played from exile until a set
+time. It counts for what it can still do before its own deadline, with the mana there is until then, and nothing
+after. A spell that only makes mana (a ritual) is not a card worth playing: it counts when its mana pays for a card.
+A card exiled until the end of the next turn keeps its worth through that turn, with that turn's mana; the
+same card "this turn only" is worth what the mana left can still cast. A permanent that keeps mana changes this through
+the net's own `keep:side:symbol`.
+
+A move that leaves nothing but cards spent is compared with keeping them on the same deals: the game goes on the same way
+(`turn_tree.Depense`) until a spent card is missed, or until what the move did changes what another card can do: a
+threshold, a cost, a target, the storm count. So the chance of the deal is not credited to the move. Mana left over costs nothing by
+itself and forbids nothing: a ritual cast for the storm count of a lethal spell is the best line though its mana
+is not used. When the follow-up depends on a draw, it weighs what the library holds (`TurnTree.espere`). Between equal
+scores, the card is kept.
+
 **The opening hand** is weighed on the same net (`net_mulligan.py`): once for the player who starts,
 who has no first draw, and once for the other. Its first turn is played out on several orders of
 the library, the turns after it are read from the tokens left, and a mulligan is taken when random hands of one card

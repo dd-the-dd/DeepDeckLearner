@@ -16,6 +16,7 @@ from deepdeck_examples.effect_graph.adversarial import AndOrSearch, Holdings
 from deepdeck_examples.effect_graph.combat_search import CombatSearch
 from deepdeck_examples.effect_graph.deck_lines import Potential
 from deepdeck_examples.effect_graph.petri import build_petri_net, initial_marking
+from deepdeck_examples.effect_graph.resources import Resources
 from deepdeck_examples.effect_graph.scenarios import Choice, Line, ScenarioSearch
 from deepdeck_examples.effect_graph.win_share import OutOfTime, WinShare
 
@@ -171,6 +172,20 @@ def test_a_land_that_comes_back_blocks_before_the_creature_that_brings_lands() -
 
 def test_among_blocks_with_the_same_result_the_cheapest_permanent_is_lost() -> None:
     assert blockers(block([ENGINE, PUP], BRUTE, startLife__me=5)) == {"Pup"}
+
+
+def test_more_lands_a_turn_are_worth_what_they_let_me_play() -> None:
+    plain = {**creature("Plain", 2, 4), "manaCost": ENGINE["manaCost"]}
+    giant = {**creature("Giant", 5, 5), "manaCost": "{4}"}
+    net = build_petri_net([ENGINE, plain, giant, MOUNTAIN], [BRUTE])
+    resources = Resources(net)
+
+    def cards(name: str, lands: int) -> float:
+        held = {"hand__me": lands + 2, "hand__me__Mountain": lands, "hand__me__Giant": 2, "lands__me": 1, "bf__me__Mountain": 1}
+        return resources.cards({**board(net, "opponent", [ENGINE if name == "Engine" else plain], [], **held),
+                                "extraLand:me": float(name == "Engine")}, "me")
+
+    assert cards("Engine", 3) > cards("Plain", 3)
 
 
 def test_the_engine_blocks_when_its_body_kills_the_attacker_and_lives() -> None:

@@ -8,6 +8,12 @@ is written here about any card. `Resources.cards` plays the next turns of one si
 - **mana perishes**: a turn has what its sources make and what already floats, and what it does not spend is
   lost. Only a source that is used up (a Lotus Petal) keeps its mana for a later turn, unless a permanent
   says that unspent mana stays (Omnath): the net says so (`keep:side:symbol`), and it then adds up;
+- **what perishes is worth only what it pays for in time**: a spell that only makes mana (Dark Ritual), or a
+  permanent used up for its mana (Lotus Petal), is not a card played: it is worth the cards it lets its side play,
+  earlier or at all, and nothing once its mana is gone. A card that may be played from exile counts until its last
+  turn, not after. What cards still to be drawn or exiled may be is weighed by the library's shares. So a Ritual
+  with nothing to follow loses what it would pay for later, and one whose mana is not needed is never forbidden:
+  what else its cast changes (storm, the graveyard) is in the net, and the rest of the value reads it;
 - **a land is played each turn**, more when a permanent allows it, from the graveyard too when one says so;
 - **development pays**: a land played, or an artifact that makes mana, adds to every turn after;
 - **a free spell is not free**: a way to cast a card asks for all its tokens, not its mana alone: another card
@@ -81,6 +87,37 @@ class Way:
         return self.mana + (self.generic.value(marking) if self.generic is not None else 0.0)
 
 
+@dataclass
+class Held:
+    """Cards of one kind a side may still play, as the turns read go by."""
+
+    copies: float
+    cost: float
+    each: float = 0.0
+    """The mana it makes each turn once in play."""
+    once: float = 0.0
+    """The mana it makes once."""
+    others: float = 0.0
+    """The other cards of the hand it takes."""
+    until: int = TURNS
+    """The last turn it may be played."""
+    counts: float = 1.0
+    """0: it does nothing but make mana that is used up."""
+
+
+@dataclass
+class Burst:
+    """A spell in hand that only makes mana, there until the end of the phase it is cast in."""
+
+    copies: float
+    cost: float
+    made: float
+
+
+BOOKED = ("mana", "storm", "gy", "exile", "trig")
+"""What casting any spell writes down, whatever the spell does (and the mana)."""
+
+
 class Resources:
     """The mana, cards and development of both sides of one net."""
 
@@ -88,6 +125,8 @@ class Resources:
         self.net = net
         self.sources: dict[str, dict[str, list[Source]]] = {q: defaultdict(list) for q in net.players}
         self.costs: dict[str, dict[str, list[Way]]] = {q: defaultdict(list) for q in net.players}
+        self.bursts: dict[str, dict[str, list[Source]]] = {q: defaultdict(list) for q in net.players}
+        """The spells that do nothing but make mana, and each way they make it."""
         self._ways: dict[tuple[object, ...], Way] = {}
         """Each way to cast a card, by all that tells it from the others but the cards it takes."""
         self.lands: dict[str, set[str]] = {q: set() for q in net.players}
@@ -108,6 +147,12 @@ class Resources:
                     self.lands[q].add(card)
                     continue
                 self._way(q, card, t)
+                self._burst(q, card, t)
+        for bursts in self.bursts.values():
+            for card in [c for c, ways in bursts.items() if not all(way.made or way.counted for way in ways)]:
+                del bursts[card]
+        self._used_up = {q: self._spent_for_mana(q) for q in net.players}
+        """Per side, the permanents that only make mana, and leave play as they do."""
         self._keeps = {q: [p for p in net.places if p.startswith(f"keep:{q}:")] for q in net.players}
         """The places that say a side's unspent mana is not lost."""
         self._means = {q: self._mean(q) for q in net.players}
@@ -118,7 +163,10 @@ class Resources:
                                        *(p for p, _ in way.asks), *(g.place for g in way.guards))})
         """The places a cost reads: taxes, reductions, what a way to cast a card asks for."""
         found = [(q, s) for q, kinds in self.sources.items() for sources in kinds.values() for s in sources]
-        self._read = sorted({*self._read, *(p for _, s in found for _, w in s.counted for _, p, _ in getattr(w, "terms", ()))})
+        cast = [s for kinds in self.bursts.values() for sources in kinds.values() for s in sources]
+        self._read = sorted({*self._read, *(p for s in (*cast, *(s for _, s in found)) for _, w in s.counted
+                                            for _, p, _ in getattr(w, "terms", ())),
+                             *(g.place for s in cast for g in s.move.guards if g.family != "order")})
         self._raises = {q: {p.split(":", 2)[2] for side, s in found if side == q
                             for place in (*(p for _, w in s.counted for _, p, _ in getattr(w, "terms", ())),
                                           *(p for g in s.move.guards for p in (g.place, *(x for _, x, _ in getattr(g.rhs, "terms", ())))))
@@ -143,6 +191,24 @@ class Resources:
         else:
             known.pitched |= way.pitched
 
+    def _burst(self, q: str, card: str, t: Transition) -> None:
+        """One more way to cast `card`, and the mana it makes; none when it does anything else."""
+        made = [w for p, w in t.outputs if p == f"mana:{q}"]
+        only = bool(made) and all(p.split(":", 1)[0] in BOOKED for p, _ in t.outputs)
+        self.bursts[q][card].append(Source(t, sum(w.constant() or 0.0 for w in made) if only else 0.0, False,
+                                           tuple((1.0, w) for w in made if w.constant() is None) if only else ()))
+
+    def _spent_for_mana(self, q: str) -> set[str]:
+        prefix = f"bf:{q}:"
+        once = {k for k, sources in self.sources[q].items() if not any(s.lasts for s in sources)
+                and (self.net.kinds.get((q, k)) or {}).get("power") is None}
+        for t in self.net.transitions.values() if once else ():
+            for p, _ in (*t.inputs, *t.reads):
+                if p.startswith(prefix) and (kind := p[len(prefix):]) in once and t.side == q and (
+                        t.kind != "mana" or any(out == f"tapped:{q}:{kind}" for out, _ in t.outputs)):
+                    once.discard(kind)
+        return once
+
     def _source(self, q: str, t: Transition, untapped: set[str]) -> None:
         made = sum(w.constant() or 0.0 for p, w in t.outputs if p == f"mana:{q}") \
             - sum(w.constant() or 0.0 for p, w in t.inputs if p == f"mana:{q}") \
@@ -159,13 +225,19 @@ class Resources:
         if not any(s.made == made and s.counted == counted and s.lasts == source.lasts and s.move.guards == t.guards for s in known):
             known.append(source)
 
-    def _mean(self, q: str) -> tuple[float, float]:
-        """(the share of lands, the mean cost of the rest) among the cards of a side, each name once."""
-        spells = [self._printed(q, card) for card in self.costs[q] if card not in self.lands[q]]
+    def _mean(self, q: str) -> tuple[float, float, float]:
+        """(the share of lands, that of the cards worth playing, their mean cost) among the cards of a side, each name
+        once: the rest only makes mana."""
+        known = [card for card in self.costs[q] if card not in self.lands[q]]
+        spells = [self._printed(q, card) for card in known if not self._only_mana(q, card)]
         lands = len(self.lands[q])
         if not spells:
-            return LAND_SHARE, SPELL_COST
-        return LAND_SHARE if not lands else min(0.6, max(0.2, lands / (lands + len(spells)))), sum(spells) / len(spells)
+            return LAND_SHARE, 1.0 - LAND_SHARE, SPELL_COST
+        share = LAND_SHARE if not lands else min(0.6, max(0.2, lands / (lands + len(known))))
+        return share, (1.0 - share) * len(spells) / len(known), sum(spells) / len(spells)
+
+    def _only_mana(self, q: str, card: str) -> bool:
+        return card in self.bursts[q] or card in self._used_up[q]
 
     def cost(self, q: str, card: str, marking: Mapping[str, float], hand: Mapping[str, float]) -> tuple[float, int]:
         """(the mana a card asks for at a position, its taxes and reductions included; the other cards of the hand it
@@ -178,7 +250,7 @@ class Resources:
                     sum(hand.get(c, 0.0) - (c == card) for c in way.pitched) < way.others:
                 continue
             open_.append((way.price(marking), way.others))
-        return min(open_) if open_ else (self._printed(q, card) if self.costs[q].get(card) else self._means[q][1], 0)
+        return min(open_) if open_ else (self._printed(q, card) if self.costs[q].get(card) else self._means[q][2], 0)
 
     def _made(self, q: str, kind: str, marking: Mapping[str, float], lasting: bool) -> float:
         """The most mana one permanent of `kind` makes at once, its conditions read at `marking`."""
@@ -193,7 +265,7 @@ class Resources:
         ready: dict[str, float] = defaultdict(float)
         hand: dict[str, float] = {}
         library: dict[str, float] = {}
-        others = 0.0
+        exiled: dict[str, float] = {}
         for place, n in marking.items():
             if n <= 0 or (cut := place.find(":")) < 0:
                 continue
@@ -208,46 +280,55 @@ class Resources:
             side, _, name = place[cut + 1:].partition(":")
             if side != q or not name:
                 continue
-            if zone in {"hand", "playable"}:  # a card that may be played from exile is one in hand, this turn
+            if zone == "hand":
                 hand[name] = hand.get(name, 0.0) + n
-                others += n if zone == "playable" else 0.0
+            elif zone == "playable":
+                exiled[name] = n
             else:
                 play[name] += n
                 if zone == "bf" or zone == "new" and name in self.lands[q]:
                     ready[name] += n
-        total = marking.get(f"hand:{q}", 0.0) + others
+        total = marking.get(f"hand:{q}", 0.0) + marking.get(f"drawReq:{q}", 0.0)  # (a card about to be drawn is one)
         step = next((i for i, s in enumerate(STEPS) if marking.get(phase_place(q, s), 0.0) >= 1), None)
         mine = step is not None and step <= STEPS.index("main2")
         keeps = any(marking.get(p, 0.0) >= 1 for p in self._keeps[q])
-        pool = marking.get(f"mana:{q}", 0.0) if mine or keeps else 0.0
+        # what floats is gone with its step: only a main phase plays cards with it, unless the net keeps it
+        main = step is not None and STEPS[step] in ("main1", "main2")
+        pool = marking.get(f"mana:{q}", 0.0) if main or keeps else 0.0
         drops = marking.get(f"landDrops:{q}", 0.0) if mine else 0.0
         to_come = self._to_come(q, library)
+        # the cards that may be played from exile, by name ("": not known yet): how many, of which one more turn
+        brief = {name: (n, min(n, marking.get(f"playableNext:{q}:{name}", 0.0))) for name, n in exiled.items()}
+        asked = [marking.get(f"exileReq:{q}:top:{when}", 0.0) for when in ("now", "next")]
+        if (n := marking.get(f"playable:{q}", 0.0) + sum(asked)) > 0:
+            brief[""] = (n, marking.get(f"playableNext:{q}", 0.0) + asked[1])
         # a permanent may let more lands be played each turn, and lands be played from the graveyard
         more = marking.get(f"extraLand:{q}", 0.0)
         buried = tuple((card, n) for card in sorted(self.lands[q]) if (n := marking.get(f"gy:{q}:{card}", 0.0)) >= 1) \
             if marking.get(f"perm:{q}:landsFromGraveyard", 0.0) >= 1 else ()
         key = (q, mine, more, buried, keeps, pool, drops, total, to_come, tuple(sorted(play.items())), tuple(sorted(ready.items())) if mine else (),
-               tuple(sorted(hand.items())), marking.get(f"lands:{q}", 0.0), self._taxes(marking))
+               tuple(sorted(hand.items())), tuple(sorted(brief.items())), marking.get(f"lands:{q}", 0.0), self._taxes(marking))
         found = self._memo.get(key)
         if found is None:
             if len(self._memo) >= 50_000:
                 self._memo.clear()
             found = self._memo[key] = self._flow(marking, q, play, ready, hand, total, mine, pool, drops, keeps,
-                                                 to_come, more, buried)
+                                                 to_come, brief, more, buried)
         return found
 
-    def _to_come(self, q: str, library: Mapping[str, float]) -> tuple[float, float]:
-        """(the share of lands, the mean cost of the rest) among the cards `q` will draw."""
+    def _to_come(self, q: str, library: Mapping[str, float]) -> tuple[float, float, float]:
+        """(the share of lands, that of the cards worth playing, their mean cost) among the cards `q` will draw."""
         if not library:
             return self._means[q]
         lands = spells = paid = 0.0
         for card, n in library.items():
             if card in self.lands[q]:
                 lands += n
-                continue
-            spells += n
-            paid += n * (self._printed(q, card) if card in self.costs[q] else self._means[q][1])
-        return lands / (lands + spells), paid / spells if spells else self._means[q][1]
+            elif not self._only_mana(q, card):
+                spells += n
+                paid += n * (self._printed(q, card) if card in self.costs[q] else self._means[q][2])
+        size = sum(library.values())
+        return lands / size, spells / size, paid / spells if spells else self._means[q][2]
 
     def _printed(self, q: str, card: str) -> float:
         """The least mana a card costs with nothing else to pay, taxes and reductions left out."""
@@ -255,17 +336,32 @@ class Resources:
         return min(way.price({}) for way in [w for w in ways if w.plain] or ways)
 
     @staticmethod
-    def _taken(held: list[list[float]], spell: list[float]) -> bool:
+    def _taken(held: list[Held], spell: Held) -> bool:
         """Takes the cards `spell` exiles, the ones that cost the most first; False when there are not enough."""
-        rest = sorted((c for c in held if c is not spell and c[0] > 0), key=lambda c: -c[1])
-        if sum(c[0] for c in rest) < spell[4]:
+        rest = sorted((c for c in held if c is not spell and c.copies > 0), key=lambda c: -c.cost)
+        if sum(c.copies for c in rest) < spell.others:
             return False
-        left = spell[4]
+        left = spell.others
         for card in rest:
-            gone = min(left, card[0])
-            card[0] -= gone
+            gone = min(left, card.copies)
+            card.copies -= gone
             left -= gone
         return True
+
+    @staticmethod
+    def _bursts_for(bursts: list[Burst], mana: float, cost: float) -> list[Burst] | None:
+        """The spells that make the mana `cost` lacks, paid from `mana` one after the other: as few as may be, the one
+        that makes the least first when it is enough. None: they do not make it."""
+        used: list[Burst] = []
+        while mana < cost:
+            open_ = [b for b in bursts if b.copies > 0 and b.made > b.cost and b.cost <= mana and not any(b is u for u in used)]
+            if not open_:
+                return None
+            enough = [b for b in open_ if mana + b.made - b.cost >= cost]
+            best = min(enough, key=lambda b: b.made - b.cost) if enough else max(open_, key=lambda b: b.made - b.cost)
+            used.append(best)
+            mana += best.made - best.cost
+        return used
 
     def _taxes(self, marking: Mapping[str, float]) -> tuple[float, ...]:
         """What the costs read of the position."""
@@ -273,9 +369,9 @@ class Resources:
 
     def _flow(self, marking: Mapping[str, float], q: str, play: Mapping[str, float], ready: Mapping[str, float],
               hand: Mapping[str, float], total: float, mine: bool, pool: float, drops: float,
-              keeps: bool, to_come: tuple[float, float], more: float = 0.0,
-              buried: tuple[tuple[str, float], ...] = ()) -> float:
-        share, mean = to_come
+              keeps: bool, to_come: tuple[float, float, float], brief: Mapping[str, tuple[float, float]],
+              more: float = 0.0, buried: tuple[tuple[str, float], ...] = ()) -> float:
+        share, spells, mean = to_come
         # the board once untapped: a source's condition ("if you control ...") is read there
         board = {p: n for p, n in marking.items() if not p.startswith((f"tapped:{q}:", f"new:{q}:"))}
         permanents = 0.0
@@ -283,7 +379,8 @@ class Resources:
             board[f"bf:{q}:{kind}"] = n
             info = self.net.kinds.get((q, kind)) or {}
             card = str(info.get("card") or kind.split("+", 1)[0])
-            if card not in self.lands[q] and not info.get("token") and card in self.costs[q]:
+            if card not in self.lands[q] and not info.get("token") and card in self.costs[q] \
+                    and kind not in self._used_up[q]:
                 permanents += n
         lasting = sum(n * self._made(q, kind, board, True) for kind, n in play.items())
         stock = sum(n * self._made(q, kind, board, False) for kind, n in ready.items()
@@ -292,60 +389,85 @@ class Resources:
         if q not in self.net.players or not self.lands[q]:
             lasting = max(lasting, marking.get(f"lands:{q}", 0.0))  # (a side whose cards are not known)
             now = max(now, lasting) if mine else now
-        lands: list[float] = []
-        held: list[list[float]] = []  # [how many, cost, mana it makes each turn, mana it makes once, cards it takes]
+        lands: list[tuple[float, int]] = []  # (what it adds each turn, the last turn it may be played)
+        held: list[Held] = []
+        bursts: list[Burst] = []
         # (a land in hand is played before it is returned to pay for a spell)
         landed = {**board, **{f"bf:{q}:{c}": board.get(f"bf:{q}:{c}", 0.0) + n for c, n in hand.items() if c in self.lands[q]}}
-        for card, n in sorted(hand.items()):
-            if card in self.lands[q]:
+        mine_now = 0 if mine else 1
+        cards = [(card, n, TURNS) for card, n in sorted(hand.items())]
+        for card, (n, longer) in sorted(brief.items()):  # (what could only be played this turn is lost once it is over)
+            cards += [(card, k, last) for k, last in ((longer, 1), (n - longer, 0)) if k > 0 and last >= mine_now]
+        for card, n, until in cards:
+            if not card:
+                lands_left = n * share
+                if n * spells > 0:
+                    held.append(Held(n * spells, mean, until=until))
+                while lands_left > 0:
+                    lands.append((min(1.0, lands_left), until))
+                    lands_left -= 1.0
+            elif card in self.lands[q]:
                 with_it = {**board, f"bf:{q}:{card}": board.get(f"bf:{q}:{card}", 0.0) + 1}
                 made = self._made(q, card, with_it, True)
                 if card in self._raises[q]:  # (a Locus more, the last Urza land: the others make more too)
                     made += sum(k * (self._made(q, kind, with_it, True) - self._made(q, kind, board, True))
                                 for kind, k in play.items())
-                lands += [made] * int(n)
+                lands += [(made, until)] * int(n)
             elif card in self.costs[q]:
-                each, once = self._made(q, card, board, True), self._made(q, card, board, False)
                 mana, taken = self.cost(q, card, landed, hand)
-                held += [[1.0, mana, each, once, float(taken)] for _ in range(int(n))]
+                if card in self.bursts[q] and until == TURNS:
+                    makes = max((s.at(marking) for s in self.bursts[q][card]
+                                 if all(g.holds(marking) for g in s.move.guards if g.family != "order")), default=0.0)
+                    bursts += [Burst(1.0, mana, makes) for _ in range(int(n))]
+                    continue
+                each, once = self._made(q, card, board, True), self._made(q, card, board, False)
+                counts = 0.0 if self._only_mana(q, card) else 1.0
+                held += [Held(1.0, mana, each, once, float(taken), until, counts) for _ in range(int(n))]
         for card, n in buried:
-            lands += [self._made(q, card, {**board, f"bf:{q}:{card}": board.get(f"bf:{q}:{card}", 0.0) + 1}, True)] * int(n)
-        lands.sort()
+            with_it = {**board, f"bf:{q}:{card}": board.get(f"bf:{q}:{card}", 0.0) + 1}
+            lands += [(self._made(q, card, with_it, True), TURNS)] * int(n)
         hidden = max(0.0, total - sum(hand.values()))
         maybe = hidden * share
         if hidden:
-            held.append([hidden * (1.0 - share), mean, 0.0, 0.0, 0.0])
+            held.append(Held(hidden * spells, mean))
         worth = permanents
-        for turn in range(0 if mine else 1, TURNS):
+        for turn in range(mine_now, TURNS):
             left = max(0.0, TURNS - turn - 0.5) / TURNS  # (still in hand: never as good as played)
             if turn > 0:  # the turn's own draw
-                held.append([1.0 - share, mean, 0.0, 0.0, 0.0])
+                held.append(Held(spells, mean))
                 maybe += share
             if turn > 0:
                 now = lasting + (now if keeps else 0.0)  # (what floated is gone, unless the net keeps it)
             for _ in range(int(1 + more if turn > 0 else drops)):
-                made = lands.pop() if lands else 0.0
+                best = max((land for land in lands if land[1] >= turn), key=lambda land: (land[0], -land[1]), default=None)
+                made = best[0] if best is not None else 0.0
+                if best is not None:
+                    lands.remove(best)
                 if not made and maybe > 0:
                     made, maybe = min(1.0, maybe), maybe - min(1.0, maybe)
                 lasting += made
                 now += made
-            # what makes mana first, then the most cards it can pay
-            for spell in sorted(held, key=lambda c: (not (c[2] or c[3]), c[4], c[1])):
-                copies, cost, each, once, others = spell
-                if copies <= 0 or cost > now + stock:
+            # what makes mana first, then the most cards it can pay (the ones held before the ones that may come)
+            for spell in sorted(held, key=lambda c: (not (c.each or c.once), c.others, c.cost, -c.copies)):
+                if spell.copies <= 0 or spell.until < turn:
                     continue
-                if others and not self._taken(held, spell):
+                short = self._bursts_for(bursts, now + stock, spell.cost)
+                if short is None or spell.others and not self._taken(held, spell):
                     continue
-                cast = copies if cost <= 0 else min(copies, (now + stock) / cost)
-                spent = cast * cost
-                stock -= max(0.0, spent - now)
-                now = max(0.0, now - spent) + cast * each
-                lasting += cast * each
-                stock += cast * once
-                spell[0] -= cast
-                worth += cast * left
-            for copies, cost, _, _, _ in held:
-                if copies > 0 and cost > 0:
-                    worth += copies * CLOSE / TURNS * min(1.0, (lasting + stock) / cost)
+                cast = min(spell.copies, 1.0, *(b.copies for b in short)) if short else \
+                    spell.copies if spell.cost <= 0 else min(spell.copies, (now + stock) / spell.cost)
+                for burst in short:  # (as often as the card is there)
+                    burst.copies -= cast
+                now += cast * (sum(b.made - b.cost for b in short) - spell.cost)
+                if now < 0:
+                    now, stock = 0.0, max(0.0, stock + now)
+                now += cast * spell.each
+                lasting += cast * spell.each
+                stock += cast * spell.once
+                spell.copies -= cast
+                worth += cast * left * spell.counts
+            for spell in held:
+                if spell.copies > 0 and spell.cost > 0 and spell.until > turn:
+                    worth += spell.counts * spell.copies * CLOSE / TURNS * min(1.0, (lasting + stock) / spell.cost)
             worth += SOURCE / TURNS * lasting
         return worth
