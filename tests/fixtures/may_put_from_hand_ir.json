@@ -1,0 +1,440 @@
+{
+ "cards": {
+  "Uro, Titan of Nature's Wrath": {
+   "name": "Uro, Titan of Nature's Wrath",
+   "typeLine": "Legendary Creature — Elder Giant",
+   "manaCost": "{1}{G}{U}",
+   "power": "6",
+   "toughness": "6",
+   "rules": [
+    {
+     "effects": [
+      {
+       "condition": {
+        "kind": "not",
+        "operand": {
+         "choice": "escape",
+         "kind": "castChoiceMade",
+         "spell": {
+          "kind": "self"
+         }
+        }
+       },
+       "else": [],
+       "kind": "conditional",
+       "then": [
+        {
+         "kind": "sacrificePermanent",
+         "permanent": {
+          "kind": "self"
+         }
+        }
+       ]
+      }
+     ],
+     "event": {
+      "kind": "enterBattlefield",
+      "object": {
+       "kind": "self"
+      }
+     },
+     "kind": "triggeredAbility",
+     "source": {
+      "kind": "self"
+     }
+    },
+    {
+     "effects": [
+      {
+       "amount": {
+        "kind": "integer",
+        "value": 3
+       },
+       "kind": "gainLife",
+       "player": {
+        "kind": "controllerOf",
+        "object": {
+         "kind": "self"
+        }
+       }
+      },
+      {
+       "count": {
+        "kind": "integer",
+        "value": 1
+       },
+       "kind": "drawCards",
+       "player": {
+        "kind": "controllerOf",
+        "object": {
+         "kind": "self"
+        }
+       }
+      },
+      {
+       "candidates": {
+        "kind": "cards",
+        "where": {
+         "kind": "cardTypeContains",
+         "value": "Land"
+        },
+        "zone": {
+         "kind": "hand",
+         "player": {
+          "kind": "controllerOf",
+          "object": {
+           "kind": "self"
+          }
+         }
+        }
+       },
+       "id": "optionalCardDeployment",
+       "kind": "chooseCards",
+       "maximum": {
+        "kind": "integer",
+        "value": 1
+       },
+       "minimum": {
+        "kind": "integer",
+        "value": 0
+       },
+       "player": {
+        "kind": "controllerOf",
+        "object": {
+         "kind": "self"
+        }
+       }
+      },
+      {
+       "cards": {
+        "decisionId": "optionalCardDeployment",
+        "kind": "decisionResult"
+       },
+       "kind": "moveCards",
+       "to": {
+        "kind": "battlefield",
+        "player": {
+         "kind": "controllerOf",
+         "object": {
+          "kind": "self"
+         }
+        },
+        "tapped": false
+       }
+      }
+     ],
+     "event": {
+      "events": [
+       {
+        "kind": "enterBattlefield",
+        "object": {
+         "kind": "self"
+        }
+       },
+       {
+        "kind": "declaredAttacker",
+        "object": {
+         "kind": "self"
+        }
+       }
+      ],
+      "kind": "oneOf"
+     },
+     "kind": "triggeredAbility",
+     "source": {
+      "kind": "self"
+     }
+    },
+    {
+     "ability": {
+      "costs": [
+       {
+        "kind": "payMana",
+        "manaCost": "{G}{G}{U}{U}"
+       },
+       {
+        "decisionId": "escapeExileCards",
+        "excludeSource": true,
+        "kind": "exileGraveyardCards",
+        "player": {
+         "kind": "controllerOf",
+         "object": {
+          "kind": "self"
+         }
+        },
+        "quantity": {
+         "count": {
+          "kind": "integer",
+          "value": 5
+         },
+         "kind": "exactly"
+        },
+        "where": null
+       }
+      ],
+      "kind": "escape"
+     },
+     "kind": "keywordAbility",
+     "source": {
+      "kind": "self"
+     }
+    }
+   ]
+  },
+  "Growth Spiral": {
+   "name": "Growth Spiral",
+   "typeLine": "Instant",
+   "manaCost": "{G}{U}",
+   "rules": [
+    {
+     "effects": [
+      {
+       "count": {
+        "kind": "integer",
+        "value": 1
+       },
+       "kind": "drawCards",
+       "player": {
+        "kind": "controllerOf",
+        "object": {
+         "kind": "self"
+        }
+       }
+      },
+      {
+       "candidates": {
+        "kind": "cards",
+        "where": {
+         "kind": "cardTypeContains",
+         "value": "Land"
+        },
+        "zone": {
+         "kind": "hand",
+         "player": {
+          "kind": "controllerOf",
+          "object": {
+           "kind": "self"
+          }
+         }
+        }
+       },
+       "id": "optionalCardDeployment",
+       "kind": "chooseCards",
+       "maximum": {
+        "kind": "integer",
+        "value": 1
+       },
+       "minimum": {
+        "kind": "integer",
+        "value": 0
+       },
+       "player": {
+        "kind": "controllerOf",
+        "object": {
+         "kind": "self"
+        }
+       }
+      },
+      {
+       "cards": {
+        "decisionId": "optionalCardDeployment",
+        "kind": "decisionResult"
+       },
+       "kind": "moveCards",
+       "to": {
+        "kind": "battlefield",
+        "player": {
+         "kind": "controllerOf",
+         "object": {
+          "kind": "self"
+         }
+        },
+        "tapped": false
+       }
+      }
+     ],
+     "kind": "spellAbility",
+     "source": {
+      "kind": "self"
+     }
+    }
+   ]
+  },
+  "Mind into Matter": {
+   "name": "Mind into Matter",
+   "typeLine": "Sorcery",
+   "manaCost": "{X}{G}{U}",
+   "rules": [
+    {
+     "effects": [
+      {
+       "count": {
+        "decisionId": "xValue",
+        "kind": "decisionResult"
+       },
+       "kind": "drawCards",
+       "player": {
+        "kind": "controllerOf",
+        "object": {
+         "kind": "self"
+        }
+       }
+      },
+      {
+       "candidates": {
+        "kind": "cards",
+        "where": {
+         "kind": "and",
+         "operands": [
+          {
+           "kind": "isPermanentCard"
+          },
+          {
+           "kind": "compare",
+           "left": {
+            "kind": "manaValueOf",
+            "object": {
+             "kind": "candidate"
+            }
+           },
+           "operator": "<=",
+           "right": {
+            "decisionId": "xValue",
+            "kind": "decisionResult"
+           }
+          }
+         ]
+        },
+        "zone": {
+         "kind": "hand",
+         "player": {
+          "kind": "controllerOf",
+          "object": {
+           "kind": "self"
+          }
+         }
+        }
+       },
+       "id": "optionalCardDeployment",
+       "kind": "chooseCards",
+       "maximum": {
+        "kind": "integer",
+        "value": 1
+       },
+       "minimum": {
+        "kind": "integer",
+        "value": 0
+       },
+       "player": {
+        "kind": "controllerOf",
+        "object": {
+         "kind": "self"
+        }
+       }
+      },
+      {
+       "cards": {
+        "decisionId": "optionalCardDeployment",
+        "kind": "decisionResult"
+       },
+       "kind": "moveCards",
+       "to": {
+        "kind": "battlefield",
+        "player": {
+         "kind": "controllerOf",
+         "object": {
+          "kind": "self"
+         }
+        },
+        "tapped": true
+       }
+      }
+     ],
+     "kind": "spellAbility",
+     "source": {
+      "kind": "self"
+     }
+    }
+   ]
+  },
+  "Embrace the Paradox": {
+   "name": "Embrace the Paradox",
+   "typeLine": "Instant",
+   "manaCost": "{3}{G}{U}",
+   "rules": [
+    {
+     "effects": [
+      {
+       "count": {
+        "kind": "integer",
+        "value": 3
+       },
+       "kind": "drawCards",
+       "player": {
+        "kind": "controllerOf",
+        "object": {
+         "kind": "self"
+        }
+       }
+      },
+      {
+       "candidates": {
+        "kind": "cards",
+        "where": {
+         "kind": "cardTypeContains",
+         "value": "Land"
+        },
+        "zone": {
+         "kind": "hand",
+         "player": {
+          "kind": "controllerOf",
+          "object": {
+           "kind": "self"
+          }
+         }
+        }
+       },
+       "id": "optionalCardDeployment",
+       "kind": "chooseCards",
+       "maximum": {
+        "kind": "integer",
+        "value": 1
+       },
+       "minimum": {
+        "kind": "integer",
+        "value": 0
+       },
+       "player": {
+        "kind": "controllerOf",
+        "object": {
+         "kind": "self"
+        }
+       }
+      },
+      {
+       "cards": {
+        "decisionId": "optionalCardDeployment",
+        "kind": "decisionResult"
+       },
+       "kind": "moveCards",
+       "to": {
+        "kind": "battlefield",
+        "player": {
+         "kind": "controllerOf",
+         "object": {
+          "kind": "self"
+         }
+        },
+        "tapped": true
+       }
+      }
+     ],
+     "kind": "spellAbility",
+     "source": {
+      "kind": "self"
+     }
+    }
+   ]
+  }
+ }
+}
