@@ -1398,13 +1398,13 @@ class TargetsBuilder(CountersBuilder):
                 if owner != q or kind in UNKNOWN_KINDS or not self.kind_accepts(self.definition_of(q, kind, info), info, swap.leaves):
                     continue
                 to = owner_of(q, kind)
-                buried = [(f"gy:{to}", const(1)), (f"gy:{to}:{info['card']}", const(1))] if info.get("cardCopy") else []
+                buried: list[tuple[str, Expr]] = [(f"gy:{to}", const(1)), (f"gy:{to}:{info['card']}", const(1))] if info.get("cardCopy") else []
                 leaving += [(kind, zone, str(info.get("card") or kind), [(f"creatures:{q}", const(1))], buried)
                             for zone in BATTLEFIELD_ZONES]
             for name, definition in sorted(self.definitions[q].items()):
                 if _is_type(definition, "Creature") or not self._matches(definition, swap.leaves):
                     continue
-                counts = [(f"{place}:{q}", const(1)) for card_type, place in (("Land", "lands"), ("Artifact", "artifacts"))
+                counts: list[tuple[str, Expr]] = [(f"{place}:{q}", const(1)) for card_type, place in (("Land", "lands"), ("Artifact", "artifacts"))
                           if _is_type(definition, card_type)]
                 buried = [] if name in self.pieces[q] else [(f"gy:{q}", const(1)), (f"gy:{q}:{name}", const(1))]
                 leaving += [(name, zone, name, counts, buried) for zone in ("bf", "tapped")]
