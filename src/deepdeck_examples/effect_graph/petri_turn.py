@@ -200,7 +200,7 @@ def _step_pass(net: PetriNet, player: str, step: str, nxt_player: str, nxt_step:
         # damage wears off, like the mana pool
         t.resets += [f"{zone}:{side}:{kind}" for side, kind in net.kinds for zone in ("dmg", "dmgEach")]
         t.resets += [f"{zone}:{side}:{kind}" for side, kind in net.kinds for zone in ("boostEot", "toughEot")]
-        t.resets += [place for place in net.places if place.startswith("shield:")]  # regeneration shields
+        t.resets += [place for place in net.places if place.startswith(("shield:", "flash:"))]  # regeneration shields, flashback given
         # what a team, or a creature, has until end of turn (`read_flags`)
         t.resets += [place for place in net.places if place.startswith(("team:", "indestEot:"))]
         t.resets += [place for place in net.places

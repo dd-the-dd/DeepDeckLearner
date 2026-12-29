@@ -13,8 +13,8 @@ from typing import Any
 from . import numbers
 from .graph import other
 from .petri_build_core import _counters_entered_with
+from .petri_build_graveyard_casts import GraveyardCastsBuilder
 from .petri_build_legends import LegendsBuilder
-from .petri_build_lines import LinesBuilder
 from .petri_ir import (
     _animation,
     _counter_lock,
@@ -44,7 +44,7 @@ from .petri_turn import add_control_net
 from .petri_zones import COMBAT_ZONES
 
 
-class NetBuilder(LinesBuilder, LegendsBuilder):
+class NetBuilder(GraveyardCastsBuilder, LegendsBuilder):
     """Compiles two decklists (with their Engine `rules`) into a `PetriNet`, through the v1 graph."""
 
     def graveyards_exiled(self) -> None:
@@ -187,6 +187,7 @@ class NetBuilder(LinesBuilder, LegendsBuilder):
                 if _is_type(definition, "Land"):
                     self.basic_mana(side, name, definition, rules)
         self.casts()
+        self.granted_flashbacks()
         self.given_casts()
         self.play_exiled()
         self.entry_discards()
@@ -231,6 +232,7 @@ class NetBuilder(LinesBuilder, LegendsBuilder):
         self.tapped_creature_mana()
         self.sacrifices_asked()
         self.edicts()
+        self.offered_sacrifices()
         self.attack_restrictions()
         self.power_block_restrictions()
         self.regenerations()
@@ -313,6 +315,8 @@ class NetBuilder(LinesBuilder, LegendsBuilder):
         self.walkers_die()
         self.self_pumps_shared()
         self.lost_players_triggers()
+        self.flashback_targets()
+        self.offers_paid()
         self.delves()
         self.graveyard_leave_counters()
         self.attacks_declared_first()
