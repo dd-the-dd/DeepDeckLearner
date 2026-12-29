@@ -9,6 +9,7 @@ from typing import Any
 
 import httpx
 
+from deepdeck_examples.session_errors import session_failure
 from oracle_ai.decision_choices import expand_policy_actions
 from oracle_ai.training.core import DecisionStep
 from oracle_ai.training.plackett_luce import (
@@ -523,7 +524,7 @@ class RustSessionEnvironment:
 
     def _to_step(self, view: dict[str, Any], reward: float = 0.0) -> DecisionStep:
         decision = view.get("decision")
-        error = view.get("error")
+        error = session_failure(view)
         if error:
             self._remove_session()
             raise RuntimeError(f"Rust session failed: {error}")
@@ -832,7 +833,7 @@ class RustSessionEnvironment:
                 else:
                     sideboard_reward = min(0.2, self.sideboard_cards_selected * 0.04)
         next_view = response.json()
-        session_error = next_view.get("error")
+        session_error = session_failure(next_view)
         if session_error:
             action_context = {
                 "decision": decision.get("id"),
@@ -971,7 +972,7 @@ class RustSelfPlayEnvironment(RustSessionEnvironment):
 
     def _to_step(self, view: dict[str, Any], reward: float = 0.0) -> DecisionStep:
         decision = view.get("decision")
-        error = view.get("error")
+        error = session_failure(view)
         self._report_progress(view)
         if error:
             self._remove_session()

@@ -8,9 +8,10 @@ from typing import Any
 
 import pytest
 from test_net_adversary import BEAR, ME, MOUNTAIN, THEM, WURM, Stub
-from test_net_tree import tree_agent
+from test_net_tree import net_ready, tree_agent
 from test_net_value import PASS, facing_the_wurm
 
+from deepdeck_examples import net_tree
 from deepdeck_examples.effect_graph.petri import build_petri_net, initial_marking
 from deepdeck_examples.effect_graph.petri_marking import marking_from_decision
 from deepdeck_examples.effect_graph.search import Step
@@ -180,13 +181,15 @@ def test_a_spell_adds_the_colours_the_plan_cast_it_for() -> None:
     assert agent.planner.counters["planned.spellColours"] == 1
 
 
-def test_the_colours_no_plan_chose_are_those_that_do_the_most() -> None:
+def test_the_colours_no_plan_chose_are_those_that_do_the_most(monkeypatch: pytest.MonkeyPatch) -> None:
     # a copy asks for its colours: two red mana cast the burn spell of my hand that wins
     asked = _colours(choice(MORPH, "resolutionChoice", "x", [], theirs=[]))
     asked.game.raw["players"][0]["hand"] = [{"instanceId": "h1", "owner": ME, "controller": ME, "definition": SHOCK}]
     asked.game.raw["players"][1]["life"] = 4
     asked.game.raw["players"][0]["battlefield"] = []
-    agent = tree_agent(Stub(), MORPH, SHOCK, GROWTH, MOUNTAIN, seconds=2.0)
+    monkeypatch.setattr(net_tree, "DEALS", 12)  # (a number of playouts ends the search, not the clock)
+    agent = tree_agent(Stub(), MORPH, SHOCK, GROWTH, MOUNTAIN, seconds=600.0)
+    net_ready(agent, asked)
     assert asyncio.run(agent.make_decision(asked)).action_id == "add-RR"
     assert agent.value_counters["mana.weighed"] == 1
 

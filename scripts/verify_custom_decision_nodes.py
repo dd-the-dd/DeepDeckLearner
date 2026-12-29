@@ -20,6 +20,7 @@ import httpx
 from deepdeck_agent import Decision, Game
 
 from deepdeck_examples.forge_reference import ForgeReferenceAgent
+from deepdeck_examples.session_errors import session_failure
 from deepdeck_examples.strategic_graph import StrategyPolicy, WeightedDecisionGraph
 from deepdeck_learner.dependencies import engine_binary
 from deepdeck_learner.runtime import hidden_process_options
@@ -112,8 +113,8 @@ async def exercise(client: httpx.Client) -> dict:
             for _ in range(100):
                 if time.monotonic() > deadline:
                     raise TimeoutError("Isolated custom-node check exceeded its deadline.")
-                if view.get("error"):
-                    raise RuntimeError(view["error"])
+                if error := session_failure(view):
+                    raise RuntimeError(error)
                 raw = view.get("decision")
                 if not raw:
                     if view.get("status") in {
@@ -177,7 +178,7 @@ async def exercise(client: httpx.Client) -> dict:
                     applied_deadline = time.monotonic() + 5
                     draw_observed = False
                     while True:
-                        assert not view.get("error"), view.get("error")
+                        assert not session_failure(view), view.get("error")
                         state = view["state"]
                         player = next(p for p in state["players"] if p["id"] == "p1")
                         on_stack = any(

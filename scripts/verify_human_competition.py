@@ -26,6 +26,7 @@ from verify_hotseat import check_browser
 
 from deepdeck_examples.forge_reference import ForgeReferenceAgent
 from deepdeck_examples.local_batch import _terminal
+from deepdeck_examples.session_errors import session_failure
 from deepdeck_learner.runtime import configure_local_http_loop
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -49,8 +50,8 @@ async def drive_human_actions(
             response = await engine.get(f"/game/sessions/{session_id}")
             response.raise_for_status()
             view = response.json()
-            if view.get("error"):
-                raise RuntimeError(f"Owned Engine test failed: {view['error']}")
+            if error := session_failure(view):
+                raise RuntimeError(f"Owned Engine test failed: {error}")
             if _terminal(view):
                 return {"actions": actions, "view": view}
             choice = view.get("decision")
