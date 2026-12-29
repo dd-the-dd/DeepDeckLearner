@@ -218,6 +218,7 @@ class NetBuilder(LocksBuilder, LegendsBuilder):
         self.graveyard_types()
         self.turn_draws()
         add_control_net(self.net)
+        self.time_counters()
         self.later_triggers()
         self.target_mana_values()
         self.converge_targets()
