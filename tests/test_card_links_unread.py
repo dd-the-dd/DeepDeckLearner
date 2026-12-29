@@ -1,0 +1,100 @@
+"""Every effect of a card is in a row, or neutral, or said unread: the second reading of its Rule IR."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from deepdeck_examples.deck_insights.card_links import card_links, unread_parts
+
+ME = {"kind": "controllerOf", "object": {"kind": "self"}}
+CREATURE = {"kind": "cardTypeContains", "value": "Creature"}
+GRAVEYARD = {"kind": "graveyard", "player": ME}
+PLAY = {"kind": "battlefield", "player": ME, "tapped": False}
+
+
+def _card(*rules: dict[str, Any], text: str = "", line: str = "Sorcery") -> dict[str, Any]:
+    return {"name": "Test Card", "typeLine": line, "manaCost": "{1}{B}", "oracleText": text, "rules": list(rules)}
+
+
+def _spell(*effects: dict[str, Any], **more: Any) -> dict[str, Any]:
+    return {"kind": "spellAbility", "source": {"kind": "self"}, "effects": list(effects), **more}
+
+
+def _moves(card: dict[str, Any]) -> set[tuple[str, str]]:
+    return {(r["other"], r["hub"]) for r in card_links(card) if r["arc"] == "put" and r["other"] and r["rule"] >= 0}
+
+
+def test_a_card_is_followed_through_a_binding() -> None:
+    top = {"kind": "bind", "id": "top", "value": {"kind": "graveyardEndCards", "where": CREATURE, "zone": GRAVEYARD}}
+    card = _card(_spell(top, {"kind": "moveCards", "cards": {"kind": "boundObjects", "binding": "top"}, "to": PLAY}))
+    row = next(r for r in card_links(card) if r["hub"] == "me:graveyard" and r["arc"] == "take")
+    assert (row["other"], row["filter"]) == ("me:battlefield", CREATURE)
+    assert unread_parts(card) == []
+
+
+def test_a_card_that_may_return_itself_says_so() -> None:
+    move = {"kind": "moveCards", "cards": {"kind": "self"}, "from": GRAVEYARD, "to": PLAY}
+    rule = {"kind": "triggeredAbility", "triggerZone": "graveyard", "event": {"kind": "stepBegan", "step": "upkeep"},
+            "effects": [{"kind": "optionalEffects", "effects": [move]}]}
+    own = [r for r in card_links(_card(rule, line="Creature — Spirit")) if r["rule"] == 0 and r["other"] == "me:battlefield"]
+    assert own and all(r["object"]["name"] == "Test Card" for r in own)
+
+
+def test_when_you_do_is_read() -> None:
+    choice = {"kind": "chooseTargets", "id": "t", "candidates": {"kind": "cards", "where": CREATURE, "zone": GRAVEYARD}}
+    then = {"kind": "createReflexiveTrigger", "ability": {"kind": "triggeredAbility", "declaration": {"decisions": [choice]}, "effects": [
+        {"kind": "moveCards", "cards": {"kind": "chosenTargets", "id": "t"}, "to": PLAY}]}}
+    card = _card(_spell({"kind": "optionalAction", "action": {"kind": "drawCards", "count": {"kind": "integer", "value": 1}, "player": ME},
+                         "onPerformed": [then]}))
+    assert ("me:graveyard", "me:battlefield") in _moves(card)
+
+
+def test_all_graveyards_are_everyones() -> None:
+    zone = {"kind": "graveyard", "players": {"kind": "eachPlayer"}}
+    card = _card(_spell({"kind": "moveCards", "cards": {"kind": "cardsInZone", "zone": zone}, "to": {"kind": "exile"}}))
+    assert {r["hub"] for r in card_links(card) if r["arc"] == "take" and r["rule"] == 0} == {"me:graveyard", "opponent:graveyard"}
+
+
+def test_both_halves_of_a_card_are_read() -> None:
+    draw = {"kind": "drawCards", "count": {"kind": "integer", "value": 1}, "player": ME}
+    halves = [{"name": "One", "rules": [_spell({"kind": "mill", "count": {"kind": "integer", "value": 2}, "player": ME})]},
+              {"name": "Two", "rules": [_spell(draw)]}]
+    assert {("me:library", "me:graveyard"), ("me:library", "me:hand")} <= _moves(_card({"kind": "rulesMarker", "splitFaces": halves}))
+
+
+def test_the_colours_of_mana_are_kept() -> None:
+    def colours(mana: Any) -> str | None:
+        rule = {"kind": "manaAbility", "costs": [], "effects": [{"kind": "addMana", "mana": mana, "player": ME}]}
+        return next(r["mana"] for r in card_links(_card(rule, line="Artifact")) if r["hub"] == "me:mana" and r["arc"] == "put")
+
+    assert colours("{R}{R}") == "R"
+    assert colours({"kind": "chooseOne", "options": ["{G}", "{U}"]}) == "UG"
+    assert colours({"kind": "chooseColor", "amount": 1}) == "WUBRG"
+    assert colours({"kind": "chooseCommanderColor", "amount": 1}) is None
+    basic = {"name": "Test Land", "typeLine": "Basic Land — Island", "oracleText": "", "rules": []}
+    assert [r["mana"] for r in card_links(basic) if r["hub"] == "me:mana"] == ["U"]
+
+
+def test_a_cost_keeps_the_filter_of_its_choice() -> None:
+    choice = {"kind": "chooseObjects", "id": "c", "candidates": {"kind": "permanents", "where": {"kind": "subtypeContains", "value": "Forest"}}}
+    rule = {"kind": "activatedAbility", "declaration": {"decisions": [choice]}, "effects": [{"kind": "addMana", "mana": "{G}", "player": ME}],
+            "costs": [{"kind": "returnPermanentToOwnersHand", "permanent": {"kind": "chosenObject", "id": "c"}}]}
+    row = next(r for r in card_links(_card(rule, line="Creature — Elf")) if r["how"] == "returnPermanentToOwnersHand")
+    assert row["filter"] == {"kind": "subtypeContains", "value": "Forest"}
+
+
+def test_nothing_unread_is_silent() -> None:
+    assert unread_parts(_card(_spell({"kind": "somethingNew"}))) == ["somethingNew"]
+    assert unread_parts(_card(_spell())) == ["rules[0]"]
+    assert unread_parts(_card(text="First paragraph.\nSecond paragraph.")) == ["text"]
+    strange = {"kind": "triggeredAbility", "event": {"kind": "unheardOf"}, "effects": [{"kind": "addMana", "mana": "{G}", "player": ME}]}
+    assert unread_parts(_card(strange, line="Creature — Elf")) == ["event:unheardOf"]
+
+
+def test_what_happens_if_you_decline_and_who_pays() -> None:
+    land = {"kind": "moveCards", "cards": {"kind": "cardsInZone", "zone": {"kind": "hand", "player": ME}}, "to": PLAY}
+    declined = _spell({"kind": "optionalAction", "action": {"kind": "gainLife", "amount": {"kind": "integer", "value": 1}, "player": ME},
+                       "onDeclined": [land]})
+    assert ("me:hand", "me:battlefield") in _moves(_card(declined))
+    theirs = {"kind": "tryPayCost", "cost": {"kind": "payMana", "manaCost": "{3}"}, "player": {"kind": "opponentsOf", "player": ME}}
+    assert not [r for r in card_links(_card(_spell(theirs))) if r["hub"] == "me:mana"]

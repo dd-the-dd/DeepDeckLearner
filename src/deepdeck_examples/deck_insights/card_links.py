@@ -21,6 +21,7 @@ A row (every value is JSON-able; the primary key is `card`, `n`):
   are only read, `least` of them), `event` (a trigger on them) or `inhibit` (at most so many);
 - `transition`: the rule, or its option, the arc belongs to: arcs of one transition fire together;
 - `limit`: once per turn and the like; `zone`: where the card is when the rule works, if not in play;
+- `mana`: the colours an `addMana` row may give ("UB", "WUBRG", "C"), None when the game decides;
 - `condition`: the IR condition the rule or the branch is under;
   The hub `me:targeted` is an event too: a target chosen among my permanents. Its producers have no
   `amount` when the choice costs nothing and can be made again and again (equip {0});
@@ -45,18 +46,20 @@ from ..effect_graph.cast_profile import card_colors, parse_cost
 from ..effect_graph.factors import card_factors, filter_label, graveyard_moves
 from ..effect_graph.graph import GraphBuilder
 from ..effect_graph.walker import walk_card
+from .card_rest import mana_colors, paragraphs, rest
 
 Row = dict[str, Any]
 
 FIELDS = ("card", "n", "hub", "direction", "how", "arc", "transition", "filter", "object", "other", "amount", "least",
-          "limit", "zone", "condition", "ability", "rule", "path")
+          "limit", "zone", "condition", "ability", "rule", "path", "mana")
 ARCS = {"produces": "put", "consumes": "take", "reads": "test", "triggers on": "event", "answers": "take"}
 BOARD = {"creatures": "Creature", "lands": "Land", "artifacts": "Artifact", "permanents": None}
 """The walker's battlefield resources: one hub here, the type is the filter."""
 OPERATORS = {"==": lambda a, b: a == b, ">=": lambda a, b: a >= b, "<=": lambda a, b: a <= b,
              ">": lambda a, b: a > b, "<": lambda a, b: a < b, "!=": lambda a, b: a != b}
 PLAIN = frozenset({"flying", "trample", "haste", "vigilance", "firstStrike", "doubleStrike", "deathtouch", "lifelink", "flash",
-                   "menace", "reach", "defender", "indestructible", "hexproof", "shroud", "splitSecond"})
+                   "menace", "reach", "defender", "indestructible", "hexproof", "shroud", "splitSecond", "shadow", "fear",
+                   "intimidate", "skulk", "horsemanship", "protection", "ward", "enchant", "partner", "commanderEligibility"})
 """Keywords that say how a card fights or is cast: no hub, and nothing left unread."""
 SKIPPED = frozenset({"has", "signals", "triggersOn", "requires", "recurs", "enables"})
 """Edges without a row: structure, or read with their filter by `factors` or `static`."""
@@ -211,6 +214,11 @@ class _Links:
         self.rules = [r if isinstance(r, Mapping) else {} for r in card.get("rules") or []]
         self.rows: list[Row] = []
         self.seen: set[str] = set()
+        self.paths: set[str] = set()
+        self.thing = card_object(card)
+        self.token = _token_object
+        self.unmapped: list[Mapping[str, Any]] = []
+        self.unread: list[str] = []
 
     def add(self, hub: str, direction: str, how: str, rule: int, path: str, **extra: Any) -> None:
         row: Row = {field: None for field in FIELDS}
@@ -220,16 +228,41 @@ class _Links:
         if row["condition"] is None:
             row["condition"] = body.get("activationCondition") or body.get("condition")
         option = re.search(r"options\[(\d+)\]", path)
-        row["transition"] = (f"r{rule}" + (f".o{option[1]}" if option else "")) if rule >= 0 else how
+        row["transition"] = (f"r{rule}" + (f".o{option[1]}" if option else "") + (".given" if self.given(path) else "")) if rule >= 0 else how
+        if hub == "me:mana" and direction == "produces":
+            row["mana"] = self.basic() if rule < 0 else mana_colors(_at(self.card, path)[0].get("mana"))
         row["arc"] = "inhibit" if how == "atMost" else ARCS[direction]
         limit = body.get("activationLimit") or body.get("triggerLimit") or {}
         row["limit"] = limit.get("kind")
         row["zone"] = body.get("activationZone") or body.get("triggerZone")
+        self.paths.add(path)
         key = json.dumps([row[f] for f in FIELDS if f not in {"n", "path"}], sort_keys=True)
         if key not in self.seen:
             self.seen.add(key)
             row["n"] = len(self.rows)
             self.rows.append(row)
+
+    def has(self, path: str, rule: int, node: Mapping[str, Any]) -> bool:
+        """Whether an effect of a rule is in a row already."""
+        if any(p.startswith(path) for p in self.paths):
+            return True
+        kind, mine = node.get("kind"), [row for row in self.rows if row["rule"] == rule]
+        if any(isinstance(node.get(key), Mapping) and node[key].get("kind") == "self" for key in ("permanent", "card")) and \
+                kind in {"sacrificePermanent", "discardCard"}:
+            return any(row["how"] in {"sacrificeSelf", "discardSelf"} for row in mine)
+        if kind in {"exileCard", "payLife"} and any(row["how"] == "pitch" for row in mine):
+            return True
+        return self.rules[rule].get("kind") == "spellAbility" and _moves_itself(node) is not None  # `resolved`
+
+    def given(self, path: str) -> bool:
+        """Whether a path is inside an ability the card gives to something else, or that its token has."""
+        return ".token.abilities[" in path or any(
+            str(_at(self.card, path[:found.start()])[0].get("kind")).startswith("grant") for found in re.finditer(r"\.ability[.\[]", path))
+
+    def basic(self) -> str | None:
+        line = str(self.card.get("typeLine") or "")
+        types = {"Plains": "W", "Island": "U", "Swamp": "B", "Mountain": "R", "Forest": "G"}
+        return "".join(color for name, color in types.items() if name in line) or None
 
     # what the card is
 
@@ -237,9 +270,12 @@ class _Links:
         thing = card_object(self.card)
         front = thing["typeLine"].split(" // ")[0]  # (the other half may be an Adventure)
         spell = "Instant" in front or "Sorcery" in front
-        land = "Land" in thing["typeLine"].split("—")[0]
+        faces = [face.split("—")[0] for face in thing["typeLine"].split(" // ")]
+        land = "Land" in faces[0]
         if not land:
             self.add("me:stack", "produces", "cast", -1, "card", object=thing, amount=1, other="me:hand")
+        if not land and any("Land" in face for face in faces[1:]) and "splitFaces" in str([list(r) for r in self.rules]):
+            self.add("me:battlefield", "produces", "landDrop", -1, "card", object=thing, amount=1, other="me:hand")  # its other face
         if spell:
             self.resolved(thing)
         else:
@@ -263,6 +299,7 @@ class _Links:
     def edges(self) -> None:
         builder = GraphBuilder()
         walk_card(builder, "me", self.card)
+        self.unmapped = builder.unmapped
         for edge in builder.edges:
             origin = edge["provenance"]
             rule, path = origin.get("ability"), str(origin.get("path"))
@@ -283,6 +320,12 @@ class _Links:
 
     def edge(self, edge: Mapping[str, Any], rule: int, path: str, node: Mapping[str, Any], branch: Any) -> None:
         kind = str(edge["type"])
+        action = node.get("action")
+        zone = (node.get("cards") or {}).get("zone") if isinstance(node.get("cards"), Mapping) else None
+        if kind == "moves" and (node.get("performer") or isinstance(node.get("cards"), Mapping) and node["cards"].get("kind") == "triggeringCard" or isinstance(zone, Mapping) and zone.get("players")):
+            return  # `rest`: another player's own cards, or everyone's
+        if node.get("kind") == "exileTargetCards" or isinstance(action, Mapping) and action.get("kind") in {"play", "cast"}:
+            return  # `rest`: from which zone to which
         if ".modifiers[" in path and node.get("kind") in {"modifyPowerToughness", "reduceCastingCost"}:
             return  # `static` reads whose permanents or spells
         how = str(edge.get("effect") or edge.get("keyword") or edge.get("protection") or node.get("kind") or kind)
@@ -301,6 +344,7 @@ class _Links:
             resource = node_id.split(":")[2] if node_id.startswith("res:") else ""
             where = edge.get("filter")
             if resource in BOARD:
+                where = where or self.chosen(rule, node)
                 if where is None and BOARD[resource]:
                     where = {"kind": "cardTypeContains", "value": BOARD[resource]}
                 return f"{_side(node_id)}:battlefield", where
@@ -389,6 +433,13 @@ class _Links:
                              other="me:battlefield", condition=condition)
             if (rule.get("activationZone") or rule.get("triggerZone")) == "graveyard":
                 self.add("me:graveyard", "reads", "worksFrom", i, f"rules[{i}]", object=card_object(self.card))
+
+    def chosen(self, rule: int, node: Mapping[str, Any]) -> Any:
+        """The filter of the permanent a cost or an effect names by its choice ("return a Forest you control")."""
+        for key in ("permanent", "object", "objects"):
+            if isinstance(node.get(key), Mapping) and (where := self.sacrificed(rule, {"permanent": node[key]})) is not None:
+                return where
+        return None
 
     def sacrificed(self, rule: int, cost: Mapping[str, Any]) -> Any:
         """The filter of a sacrifice cost, or of any chosen permanent: its own, or its choice's."""
@@ -531,8 +582,18 @@ class _Links:
                              amount=1, other="me:battlefield" if feed.how == "sacrificeSelf" else "me:hand")
 
 
-def card_links(card: Mapping[str, Any]) -> list[Row]:
-    """The card's rows, in a stable order. A card without rules only says what it is."""
+def _halves(card: Mapping[str, Any]) -> Iterator[tuple[str, str, Mapping[str, Any]]]:
+    """The other sets of rules a card holds, with a mark and their path: the halves of a split or two-faced card, an Adventure."""
+    for i, rule in enumerate(card.get("rules") or []):
+        if not isinstance(rule, Mapping):
+            continue
+        for f, face in enumerate(rule.get("splitFaces") or []):
+            yield f"face{f}", f"rules[{i}].splitFaces[{f}]", face
+        if rule.get("kind") == "adventureSpell" and isinstance(rule.get("spell"), Mapping):
+            yield "adventure", f"rules[{i}].spell", rule["spell"]
+
+
+def _links(card: Mapping[str, Any]) -> _Links:
     links = _Links(card)
     links.itself()
     links.edges()
@@ -541,7 +602,21 @@ def card_links(card: Mapping[str, Any]) -> list[Row]:
     links.static()
     links.targeted()
     links.binned()
-    return links.rows
+    links.unread = rest(links)
+    for mark, path, half in _halves(card):
+        part = _links({**half, "name": links.name})
+        number = int(path[6:path.index("]")])
+        for row in part.rows:
+            if row["rule"] >= 0:
+                links.rows.append({**row, "n": len(links.rows), "rule": number, "path": f"{path}.{row['path']}",
+                                   "transition": f"r{number}.{mark}.{row['transition']}"})
+        links.unread += _unread(part)
+    return links
+
+
+def card_links(card: Mapping[str, Any]) -> list[Row]:
+    """The card's rows, in a stable order. A card without rules only says what it is."""
+    return _links(card).rows
 
 
 # -- a deck, from the rows of its cards -----------------------------------------------------------
@@ -633,20 +708,32 @@ def supplies(need: Mapping[str, Any], rows: Sequence[Mapping[str, Any]], objects
     return None
 
 
-def unread_parts(card: Mapping[str, Any]) -> list[str]:
-    """What no row is made from: the IR nodes the walker does not know, and the abilities that gave no
-    row. What is said of such a card may be incomplete."""
-    builder = GraphBuilder()
-    walk_card(builder, "me", card)
-    known = {row["rule"] for row in card_links(card)}
-    silent = set()
-    for i, rule in enumerate(card.get("rules") or []):
-        if i in known or not isinstance(rule, Mapping) or rule.get("kind") in {"replacementEffect", "rulesMarker"}:
+def _unread(links: _Links) -> list[str]:
+    known = {row["rule"] for row in links.rows}
+    unread = list(links.unread)
+    for gap in links.unmapped:
+        at = int(gap["ability"]) if isinstance(gap.get("ability"), int) else -1
+        inside = 0 <= at < len(links.rules) and links.rules[at].get("kind") in {"keywordAbility", "keywordAbilityGroup"}
+        if inside and not any(p.startswith(str(gap.get("path"))) for p in links.paths):
+            unread.append(str(gap["kind"]))  # (`rest` went through every other rule)
+    for i, rule in enumerate(links.rules):
+        if i in known or rule.get("kind") not in {"keywordAbility", "keywordAbilityGroup"}:
             continue
         keywords = [rule.get("ability") or {}, *(rule.get("abilities") or [])]
-        if not any(keywords) or {str(k.get("kind")) for k in keywords if k} - PLAIN:
-            silent.add(f"rules[{i}]")
-    return sorted({str(u["kind"]) for u in builder.unmapped} | silent)
+        unread += sorted({f"keyword:{k.get('kind')}" for k in keywords if k} - {f"keyword:{k}" for k in PLAIN}
+                         - {f"keyword:{k.get('kind')}" for k in keywords if str(k.get("kind")).endswith("walk")})
+    return unread
+
+
+def unread_parts(card: Mapping[str, Any]) -> list[str]:
+    """What no row is made from: each effect, cost or keyword that is in no row and is not neutral, by its IR
+    kind, and `text` when the card has more paragraphs than compiled rules. What is said of such a card may be
+    incomplete; a card with nothing here was read whole."""
+    unread = set(_unread(_links(card)))
+    texts, rules = paragraphs(card)
+    if texts > rules:
+        unread.add("text")
+    return sorted(unread)
 
 
 # -- how common a need is --------------------------------------------------------------------------
