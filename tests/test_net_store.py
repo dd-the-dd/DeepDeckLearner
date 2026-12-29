@@ -80,8 +80,14 @@ def test_an_agent_plays_the_same_on_a_net_it_kept(tmp_path: Path, monkeypatch: p
     nets = []
     for stored in (False, True):
         agent = tree_agent(Stub(), BEAR, MOUNTAIN)
-        assert asyncio.run(agent.make_decision(facing_the_wurm(resolved=False))).action_id == "cast"
+        decision = facing_the_wurm(resolved=False)
+        # the whole net first, however long it takes: on a busy machine the agent answers on a smaller one
+        # (the cards at hand, `_at_hand`) while this one is still being made, and the two would be compared
+        job = agent._asked(decision.game.raw, decision.player_id)
+        assert job is not None and agent.ahead.wait(job, 600)
+        key = job.key[1]
+        assert asyncio.run(agent.make_decision(decision)).action_id == "cast"
         assert bool(agent.value_counters["net.stored"]) == stored
-        nets.append(next(iter(agent.planner._nets.values()))[0])
+        nets.append(agent.planner._nets[key][0])
     assert list(nets[0].transitions) == list(nets[1].transitions) and list(nets[0].places) == list(nets[1].places)
     assert all(repr(t) == repr(nets[1].transitions[k]) for k, t in nets[0].transitions.items())
