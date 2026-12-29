@@ -305,6 +305,8 @@ class ManaBuilder(EffectsBuilder):
                      definition: Mapping[str, Any]) -> None:
         inputs, outputs, reads, generic, _ = self.costs(side, name, rule)
         added_by_choice = _mana_added(rule)
+        if isinstance(condition := rule.get("activationCondition"), Mapping):
+            self.activation_conditions.append((side, name, index, condition))
         if (lent := self._imprinted(side, name, rule)) is not None:
             added_by_choice = [(c, Counter({c: 1})) for c in sorted(lent)]
             if not lent:
