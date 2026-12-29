@@ -929,6 +929,9 @@ class CastsBuilder(AttachmentsBuilder):
                                             self.net.asks[made.id] = asked
                                         if aimless and plain:
                                             self.net.aimless.add(made.id)
+                                            if aims & ON_STACK:
+                                                self.net.needs_stack.add(made.id)
+                                                self.net.unclassified["target:ownSpell"] += 1  # (its caster's own, to be counted)
             self._chosen = {}
 
     def asked_to_pay(self, side: str, rules: Sequence[Mapping[str, Any]], storm: bool = False) -> list[
