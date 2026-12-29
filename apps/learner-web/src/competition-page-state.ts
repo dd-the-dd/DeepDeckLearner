@@ -37,8 +37,7 @@ export function useSections(id: string): { isOpen: (section: string, byDefault?:
   const [sections, setSections] = useState<Sections>(() => readAll()[id] ?? {});
   const toggle = useCallback((section: string, open: boolean) => setSections(current => {
     const next = { ...current, [section]: open };
-    const { [id]: _previous, ...others } = readAll();
-    try { localStorage.setItem(KEY, JSON.stringify(Object.fromEntries([...Object.entries(others).slice(1 - REMEMBERED), [id, next]]))); } catch { /* remembered for this visit */ }
+    try { localStorage.setItem(KEY, JSON.stringify(Object.fromEntries([...Object.entries(readAll()).filter(([other]) => other !== id).slice(1 - REMEMBERED), [id, next]]))); } catch { /* remembered for this visit */ }
     return next;
   }), [id]);
   const isOpen = useCallback((section: string, byDefault = false) => sections[section] ?? byDefault, [sections]);

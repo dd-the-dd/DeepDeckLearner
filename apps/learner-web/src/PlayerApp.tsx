@@ -236,7 +236,6 @@ export function PlayHub({
   const activeJobs = jobs.filter((job) => ["playtest.agent", "playtest.batch", "playtest.table"].includes(job.kind) && ["queued", "running"].includes(job.status));
   const latestLocal = jobs.find((job) => ["playtest.agent", "playtest.batch", "playtest.table"].includes(job.kind));
   const engineJob = jobs.find((job) => ["dependency.engine.start", "dependency.stack.prepare"].includes(job.kind) && ["queued", "running"].includes(job.status));
-  const latestEngineJob = jobs.find(job => ['dependency.engine.start', 'dependency.stack.prepare'].includes(job.kind));
 
   useEffect(() => {setError('');}, [mode, format]);
 
