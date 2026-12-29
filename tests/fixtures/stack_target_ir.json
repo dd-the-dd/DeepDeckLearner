@@ -1,0 +1,910 @@
+{
+ "cards": {
+  "Force of Will": {
+   "name": "Force of Will",
+   "typeLine": "Instant",
+   "manaCost": "{3}{U}{U}",
+   "rules": [
+    {
+     "ability": {
+      "costs": [
+       {
+        "amount": {
+         "kind": "integer",
+         "value": 1
+        },
+        "kind": "payLife",
+        "player": {
+         "kind": "controllerOf",
+         "object": {
+          "kind": "self"
+         }
+        }
+       },
+       {
+        "kind": "exileCard",
+        "where": {
+         "kind": "colorContains",
+         "value": "Blue"
+        },
+        "zone": {
+         "kind": "hand",
+         "player": {
+          "kind": "controllerOf",
+          "object": {
+           "kind": "self"
+          }
+         }
+        }
+       }
+      ],
+      "kind": "alternativeCost"
+     },
+     "kind": "keywordAbility",
+     "source": {
+      "kind": "self"
+     }
+    },
+    {
+     "declaration": {
+      "decisions": [
+       {
+        "candidates": {
+         "kind": "spells"
+        },
+        "id": "targetSpell",
+        "kind": "chooseTargets",
+        "maximum": 1,
+        "minimum": 1
+       }
+      ],
+      "kind": "castingDeclaration"
+     },
+     "effects": [
+      {
+       "kind": "counterSpell",
+       "spell": {
+        "id": "targetSpell",
+        "kind": "chosenTarget"
+       }
+      }
+     ],
+     "kind": "spellAbility",
+     "source": {
+      "kind": "self"
+     }
+    }
+   ]
+  },
+  "Daze": {
+   "name": "Daze",
+   "typeLine": "Instant",
+   "manaCost": "{1}{U}",
+   "rules": [
+    {
+     "ability": {
+      "costs": [
+       {
+        "kind": "returnPermanentToOwnersHand",
+        "where": {
+         "kind": "subtypeContains",
+         "value": "Island"
+        }
+       }
+      ],
+      "kind": "alternativeCost"
+     },
+     "kind": "keywordAbility",
+     "source": {
+      "kind": "self"
+     }
+    },
+    {
+     "declaration": {
+      "decisions": [
+       {
+        "candidates": {
+         "kind": "spells"
+        },
+        "id": "targetSpell",
+        "kind": "chooseTargets",
+        "maximum": 1,
+        "minimum": 1
+       }
+      ],
+      "kind": "castingDeclaration"
+     },
+     "effects": [
+      {
+       "cost": {
+        "kind": "payMana",
+        "manaCost": "{1}"
+       },
+       "id": "resolutionPayment0",
+       "kind": "tryPayCost",
+       "player": {
+        "kind": "controllerOf",
+        "object": {
+         "id": "targetSpell",
+         "kind": "chosenTarget"
+        }
+       }
+      },
+      {
+       "condition": {
+        "decisionId": "resolutionPayment0",
+        "kind": "costWasPaid",
+        "required": true,
+        "value": false
+       },
+       "else": [],
+       "kind": "conditional",
+       "then": [
+        {
+         "kind": "counterStackObject",
+         "object": {
+          "id": "targetSpell",
+          "kind": "chosenTarget"
+         }
+        }
+       ]
+      }
+     ],
+     "kind": "spellAbility",
+     "source": {
+      "kind": "self"
+     }
+    }
+   ]
+  },
+  "Flusterstorm": {
+   "name": "Flusterstorm",
+   "typeLine": "Instant",
+   "manaCost": "{U}",
+   "rules": [
+    {
+     "declaration": {
+      "decisions": [
+       {
+        "candidates": {
+         "kind": "spells",
+         "where": {
+          "kind": "or",
+          "operands": [
+           {
+            "kind": "cardTypeContains",
+            "value": "Instant"
+           },
+           {
+            "kind": "cardTypeContains",
+            "value": "Sorcery"
+           }
+          ]
+         }
+        },
+        "id": "targetSpell",
+        "kind": "chooseTargets",
+        "maximum": 1,
+        "minimum": 1
+       }
+      ],
+      "kind": "castingDeclaration"
+     },
+     "effects": [
+      {
+       "cost": {
+        "kind": "payMana",
+        "manaCost": "{1}"
+       },
+       "id": "resolutionPayment0",
+       "kind": "tryPayCost",
+       "player": {
+        "kind": "controllerOf",
+        "object": {
+         "id": "targetSpell",
+         "kind": "chosenTarget"
+        }
+       }
+      },
+      {
+       "condition": {
+        "decisionId": "resolutionPayment0",
+        "kind": "costWasPaid",
+        "required": true,
+        "value": false
+       },
+       "else": [],
+       "kind": "conditional",
+       "then": [
+        {
+         "kind": "counterStackObject",
+         "object": {
+          "id": "targetSpell",
+          "kind": "chosenTarget"
+         }
+        }
+       ]
+      }
+     ],
+     "kind": "spellAbility",
+     "source": {
+      "kind": "self"
+     }
+    },
+    {
+     "ability": {
+      "kind": "storm"
+     },
+     "kind": "keywordAbility",
+     "source": {
+      "kind": "self"
+     }
+    }
+   ]
+  },
+  "Stifle": {
+   "name": "Stifle",
+   "typeLine": "Instant",
+   "manaCost": "{U}",
+   "rules": [
+    {
+     "declaration": {
+      "decisions": [
+       {
+        "candidates": {
+         "kind": "stackItems",
+         "where": {
+          "kind": "or",
+          "operands": [
+           {
+            "kind": "isActivatedAbility"
+           },
+           {
+            "kind": "isTriggeredAbility"
+           }
+          ]
+         }
+        },
+        "id": "targetStackObject",
+        "kind": "chooseTargets",
+        "maximum": 1,
+        "minimum": 1
+       }
+      ],
+      "kind": "castingDeclaration"
+     },
+     "effects": [
+      {
+       "kind": "counterStackObject",
+       "object": {
+        "id": "targetStackObject",
+        "kind": "chosenTarget"
+       }
+      }
+     ],
+     "kind": "spellAbility",
+     "source": {
+      "kind": "self"
+     }
+    }
+   ]
+  },
+  "Brainstorm": {
+   "name": "Brainstorm",
+   "typeLine": "Instant",
+   "manaCost": "{U}",
+   "rules": [
+    {
+     "effects": [
+      {
+       "count": {
+        "kind": "integer",
+        "value": 3
+       },
+       "kind": "drawCards",
+       "player": {
+        "kind": "controllerOf",
+        "object": {
+         "kind": "self"
+        }
+       }
+      },
+      {
+       "count": {
+        "kind": "minimum",
+        "operands": [
+         {
+          "kind": "integer",
+          "value": 2
+         },
+         {
+          "kind": "countObjects",
+          "objects": {
+           "kind": "cardsInZone",
+           "where": null,
+           "zone": {
+            "kind": "hand",
+            "player": {
+             "kind": "controllerOf",
+             "object": {
+              "kind": "self"
+             }
+            }
+           }
+          }
+         }
+        ]
+       },
+       "from": {
+        "kind": "cardsInZone",
+        "where": null,
+        "zone": {
+         "kind": "hand",
+         "player": {
+          "kind": "controllerOf",
+          "object": {
+           "kind": "self"
+          }
+         }
+        }
+       },
+       "id": "chosenZoneCards",
+       "kind": "chooseCards",
+       "player": {
+        "kind": "controllerOf",
+        "object": {
+         "kind": "self"
+        }
+       }
+      },
+      {
+       "id": "remainderOrder",
+       "kind": "chooseOrder",
+       "objects": {
+        "decisionId": "chosenZoneCards",
+        "kind": "decisionResult"
+       },
+       "player": {
+        "kind": "controllerOf",
+        "object": {
+         "kind": "self"
+        }
+       }
+      },
+      {
+       "cards": {
+        "decisionId": "remainderOrder",
+        "kind": "decisionResult"
+       },
+       "kind": "moveCards",
+       "order": {
+        "decisionId": "remainderOrder",
+        "kind": "decisionOrder"
+       },
+       "to": {
+        "kind": "library",
+        "player": {
+         "kind": "controllerOf",
+         "object": {
+          "kind": "self"
+         }
+        },
+        "position": "top"
+       }
+      }
+     ],
+     "kind": "spellAbility",
+     "source": {
+      "kind": "self"
+     }
+    }
+   ]
+  },
+  "Orcish Bowmasters": {
+   "name": "Orcish Bowmasters",
+   "typeLine": "Creature — Orc Archer",
+   "manaCost": "{1}{B}",
+   "power": "1",
+   "toughness": "1",
+   "rules": [
+    {
+     "ability": {
+      "kind": "flash"
+     },
+     "kind": "keywordAbility",
+     "source": {
+      "kind": "self"
+     }
+    },
+    {
+     "declaration": {
+      "decisions": [
+       {
+        "candidates": {
+         "kind": "anyTarget"
+        },
+        "id": "targetDamageable",
+        "kind": "chooseTargets",
+        "maximum": 1,
+        "minimum": 1
+       }
+      ],
+      "kind": "castingDeclaration"
+     },
+     "effects": [
+      {
+       "amount": {
+        "kind": "integer",
+        "value": 1
+       },
+       "kind": "dealDamage",
+       "recipient": {
+        "id": "targetDamageable",
+        "kind": "chosenTarget"
+       },
+       "source": {
+        "kind": "self"
+       }
+      },
+      {
+       "condition": {
+        "kind": "not",
+        "operand": {
+         "kind": "controlsPermanent",
+         "where": {
+          "kind": "and",
+          "operands": [
+           {
+            "kind": "cardTypeContains",
+            "value": "Creature"
+           },
+           {
+            "kind": "subtypeContains",
+            "subtypeClass": "creature",
+            "value": "Army"
+           }
+          ]
+         }
+        }
+       },
+       "kind": "conditional",
+       "then": [
+        {
+         "controller": {
+          "kind": "controllerOf",
+          "object": {
+           "kind": "self"
+          }
+         },
+         "kind": "createTokens",
+         "quantity": {
+          "kind": "integer",
+          "value": 1
+         },
+         "token": {
+          "colors": [
+           "Black"
+          ],
+          "name": "Orc Army Token",
+          "power": 0,
+          "subtypes": [
+           "Orc",
+           "Army"
+          ],
+          "toughness": 0,
+          "types": [
+           "Creature"
+          ]
+         }
+        }
+       ]
+      },
+      {
+       "condition": {
+        "kind": "controlsPermanent",
+        "where": {
+         "kind": "and",
+         "operands": [
+          {
+           "kind": "cardTypeContains",
+           "value": "Creature"
+          },
+          {
+           "kind": "subtypeContains",
+           "subtypeClass": "creature",
+           "value": "Army"
+          }
+         ]
+        }
+       },
+       "kind": "conditional",
+       "then": [
+        {
+         "candidates": {
+          "controller": {
+           "kind": "controllerOf",
+           "object": {
+            "kind": "self"
+           }
+          },
+          "kind": "permanents",
+          "where": {
+           "kind": "and",
+           "operands": [
+            {
+             "kind": "cardTypeContains",
+             "value": "Creature"
+            },
+            {
+             "kind": "subtypeContains",
+             "subtypeClass": "creature",
+             "value": "Army"
+            }
+           ]
+          }
+         },
+         "id": "effect1:amassedArmy",
+         "kind": "choosePermanents",
+         "maximum": {
+          "kind": "integer",
+          "value": 1
+         },
+         "minimum": {
+          "kind": "integer",
+          "value": 1
+         },
+         "player": {
+          "kind": "controllerOf",
+          "object": {
+           "kind": "self"
+          }
+         }
+        },
+        {
+         "count": {
+          "kind": "integer",
+          "value": 1
+         },
+         "counter": "+1/+1",
+         "kind": "putCounters",
+         "permanent": {
+          "decisionId": "effect1:amassedArmy",
+          "kind": "decisionResult"
+         }
+        },
+        {
+         "bind": "effect1:amassedArmy:object",
+         "effects": [
+          {
+           "duration": {
+            "kind": "permanent"
+           },
+           "kind": "addSubtypeToPermanent",
+           "object": {
+            "id": "effect1:amassedArmy:object",
+            "kind": "boundValue"
+           },
+           "subtype": "Orc"
+          }
+         ],
+         "kind": "forEachObject",
+         "objects": {
+          "decisionId": "effect1:amassedArmy",
+          "kind": "decisionResult"
+         }
+        }
+       ]
+      },
+      {
+       "abilityId": "amass",
+       "kind": "emitAbilitySignal",
+       "player": {
+        "kind": "controllerOf",
+        "object": {
+         "kind": "self"
+        }
+       }
+      }
+     ],
+     "event": {
+      "events": [
+       {
+        "kind": "enterBattlefield",
+        "object": {
+         "kind": "self"
+        }
+       },
+       {
+        "exceptFirstInDrawStep": true,
+        "kind": "cardDrawn",
+        "opponentOfSourceController": true
+       }
+      ],
+      "kind": "oneOf"
+     },
+     "kind": "triggeredAbility",
+     "source": {
+      "kind": "self"
+     }
+    }
+   ]
+  },
+  "Prismari Charm": {
+   "name": "Prismari Charm",
+   "typeLine": "Instant",
+   "manaCost": "{U}{R}",
+   "rules": [
+    {
+     "declaration": {
+      "decisions": [
+       {
+        "allowRepeated": false,
+        "id": "chosenModes",
+        "kind": "chooseModes",
+        "maximum": {
+         "kind": "integer",
+         "value": 1
+        },
+        "minimum": 1,
+        "options": [
+         "mode1",
+         "mode2",
+         "mode3"
+        ]
+       },
+       {
+        "candidates": {
+         "kind": "anyTarget"
+        },
+        "condition": {
+         "kind": "selectionContains",
+         "selection": {
+          "decisionId": "chosenModes",
+          "kind": "decisionResult"
+         },
+         "value": "mode2"
+        },
+        "id": "mode2:targetDamageable",
+        "kind": "chooseTargets",
+        "maximum": 2,
+        "minimum": 1
+       },
+       {
+        "candidates": {
+         "kind": "permanents",
+         "where": {
+          "kind": "not",
+          "operand": {
+           "kind": "cardTypeContains",
+           "value": "Land"
+          }
+         }
+        },
+        "condition": {
+         "kind": "selectionContains",
+         "selection": {
+          "decisionId": "chosenModes",
+          "kind": "decisionResult"
+         },
+         "value": "mode3"
+        },
+        "id": "mode3:targetPermanent",
+        "kind": "chooseTargets",
+        "maximum": 1,
+        "minimum": 1
+       }
+      ],
+      "kind": "castingDeclaration"
+     },
+     "effects": [
+      {
+       "condition": {
+        "kind": "selectionContains",
+        "selection": {
+         "decisionId": "chosenModes",
+         "kind": "decisionResult"
+        },
+        "value": "mode1"
+       },
+       "kind": "conditional",
+       "then": [
+        {
+         "bind": "mode1:effect0:surveilLookedCards",
+         "count": {
+          "kind": "integer",
+          "value": 2
+         },
+         "kind": "lookAtTopCards",
+         "zone": {
+          "kind": "library",
+          "player": {
+           "kind": "controllerOf",
+           "object": {
+            "kind": "self"
+           }
+          }
+         }
+        },
+        {
+         "from": {
+          "binding": "mode1:effect0:surveilLookedCards",
+          "kind": "boundObjects"
+         },
+         "id": "mode1:effect0:surveilGraveyardCards",
+         "kind": "chooseCards",
+         "maximum": {
+          "kind": "countObjects",
+          "objects": {
+           "binding": "mode1:effect0:surveilLookedCards",
+           "kind": "boundObjects"
+          }
+         },
+         "minimum": {
+          "kind": "integer",
+          "value": 0
+         },
+         "player": {
+          "kind": "controllerOf",
+          "object": {
+           "kind": "self"
+          }
+         }
+        },
+        {
+         "id": "mode1:effect0:surveilGraveyardOrder",
+         "kind": "chooseOrder",
+         "objects": {
+          "decisionId": "mode1:effect0:surveilGraveyardCards",
+          "kind": "decisionResult"
+         },
+         "player": {
+          "kind": "controllerOf",
+          "object": {
+           "kind": "self"
+          }
+         }
+        },
+        {
+         "cards": {
+          "decisionId": "mode1:effect0:surveilGraveyardOrder",
+          "kind": "decisionResult"
+         },
+         "kind": "moveCards",
+         "order": {
+          "decisionId": "mode1:effect0:surveilGraveyardOrder",
+          "kind": "decisionOrder"
+         },
+         "to": {
+          "kind": "graveyard",
+          "player": {
+           "kind": "controllerOf",
+           "object": {
+            "kind": "self"
+           }
+          }
+         }
+        },
+        {
+         "id": "mode1:effect0:surveilTopOrder",
+         "kind": "chooseOrder",
+         "objects": {
+          "kind": "setDifference",
+          "left": {
+           "binding": "mode1:effect0:surveilLookedCards",
+           "kind": "boundObjects"
+          },
+          "right": {
+           "decisionId": "mode1:effect0:surveilGraveyardCards",
+           "kind": "decisionResult"
+          }
+         },
+         "player": {
+          "kind": "controllerOf",
+          "object": {
+           "kind": "self"
+          }
+         }
+        },
+        {
+         "cards": {
+          "decisionId": "mode1:effect0:surveilTopOrder",
+          "kind": "decisionResult"
+         },
+         "kind": "moveCards",
+         "order": {
+          "decisionId": "mode1:effect0:surveilTopOrder",
+          "kind": "decisionOrder"
+         },
+         "to": {
+          "kind": "library",
+          "player": {
+           "kind": "controllerOf",
+           "object": {
+            "kind": "self"
+           }
+          },
+          "position": "top"
+         }
+        },
+        {
+         "abilityId": "surveil",
+         "kind": "emitAbilitySignal",
+         "player": {
+          "kind": "controllerOf",
+          "object": {
+           "kind": "self"
+          }
+         }
+        },
+        {
+         "count": {
+          "kind": "integer",
+          "value": 1
+         },
+         "kind": "drawCards",
+         "player": {
+          "kind": "controllerOf",
+          "object": {
+           "kind": "self"
+          }
+         }
+        }
+       ]
+      },
+      {
+       "condition": {
+        "kind": "selectionContains",
+        "selection": {
+         "decisionId": "chosenModes",
+         "kind": "decisionResult"
+        },
+        "value": "mode2"
+       },
+       "kind": "conditional",
+       "then": [
+        {
+         "amount": {
+          "kind": "integer",
+          "value": 1
+         },
+         "kind": "dealDamage",
+         "recipient": {
+          "id": "mode2:targetDamageable",
+          "kind": "chosenTargets"
+         },
+         "source": {
+          "kind": "self"
+         }
+        }
+       ]
+      },
+      {
+       "condition": {
+        "kind": "selectionContains",
+        "selection": {
+         "decisionId": "chosenModes",
+         "kind": "decisionResult"
+        },
+        "value": "mode3"
+       },
+       "kind": "conditional",
+       "then": [
+        {
+         "kind": "returnToOwnersHand",
+         "object": {
+          "id": "mode3:targetPermanent",
+          "kind": "chosenTarget"
+         }
+        }
+       ]
+      }
+     ],
+     "kind": "spellAbility",
+     "source": {
+      "kind": "self"
+     }
+    }
+   ]
+  }
+ }
+}
