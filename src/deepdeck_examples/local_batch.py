@@ -8,7 +8,7 @@ import os
 import random
 import time
 from collections import Counter
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from copy import deepcopy
 from dataclasses import replace
 from datetime import datetime, timezone
@@ -783,6 +783,20 @@ def _observation_interval(view: dict[str, Any], human_ids: Sequence[str]) -> flo
     return HUMAN_TABLE_OBSERVATION_SECONDS
 
 
+def _engine_error(view: Mapping[str, Any]) -> str | None:
+    """The error of a match the Engine could not finish. One it recovered from, by playing the turn again, is not
+    the match's: an Engine without `recoveredError` still reports it as `error` beside the winner."""
+    match_state = view.get("matchState")
+    won = isinstance(match_state, Mapping) and match_state.get("winnerPlayerId")
+    return str(view["error"]) if view.get("error") and not won else None
+
+
+def _recovered_error(view: Mapping[str, Any]) -> str | None:
+    """The last instruction the Engine failed and recovered from: a gap to look at, not a lost match."""
+    error = view.get("recoveredError") or (None if _engine_error(view) else view.get("error"))
+    return str(error)[:2000] if error else None
+
+
 def _terminal(view: dict[str, Any]) -> bool:
     state = view.get("state", {})
     if not isinstance(state, dict):
@@ -790,8 +804,8 @@ def _terminal(view: dict[str, Any]) -> bool:
     match_state = view.get("matchState")
     if isinstance(match_state, dict) and match_state.get("winnerPlayerId"):
         return True
-    if view.get("error"):
-        return True
+    if view.get("error") and not view.get("decision"):
+        return True  # (with a decision pending, the turn was restored and the match goes on)
     if isinstance(match_state, dict):
         # A Legacy session continues through sideboarding. Do not cancel the
         # remaining rounds when the first game has an outcome but no choice yet.
@@ -990,7 +1004,8 @@ def _save_replay(
             "playSettings": spec.get("playSettings"),
             "agentTiming": spec.get("agentTiming", []),
             "decisionAudit": decision_audit or summarize_decisions(frames),
-            "captureError": str(capture_error or final_view.get("error") or "")[:2000] or None,
+            "captureError": str(capture_error or _engine_error(final_view) or "")[:2000] or None,
+            "recoveredError": _recovered_error(final_view),
             "matchupId": " vs ".join(str(seat["name"]) for seat in spec["seats"]),
             "decks": [str(deck["id"]) for deck in decks],
             "deckNames": [str(deck.get("name", deck["id"])) for deck in decks],
@@ -1018,7 +1033,7 @@ def _save_replay(
             ],
             "gameMode": spec["format"],
             "gameStatus": capture_status
-            or ("error" if final_view.get("error") else state.get("status", "complete")),
+            or ("error" if _engine_error(final_view) else state.get("status", "complete")),
             "roundNumber": (final_view.get("matchState") or {}).get("gameNumber", 1),
             "matchState": deepcopy(final_view.get("matchState")),
             "seatSelection": [
@@ -1036,7 +1051,7 @@ def _save_replay(
             else "session-summary",
             "spectatorCapture": spec.get("spectatorCapture", "player-observations"),
             "outcome": {
-                "winner": None if capture_status or final_view.get("error") else _winner(final_view)
+                "winner": None if capture_status or _engine_error(final_view) else _winner(final_view)
             },
             "agents": [
                 str(seat["agentId"]) for seat in spec["seats"] if seat.get("kind") != "human"
@@ -1384,13 +1399,13 @@ async def _one_game(
                 "decks": [deck["id"] for deck in decks],
                 "status": "stopped",
             }
-        if view.get("error"):
+        if engine_error := _engine_error(view):
             recording = (
                 f"replay saved as {available_replay_id}"
                 if available_replay_id
                 else "replay could not be saved"
             )
-            raise RuntimeError(f"Engine match failed; {recording}: {view['error']}")
+            raise RuntimeError(f"Engine match failed; {recording}: {engine_error}")
         winner = _winner(view)
         rounds = round_log.finish(view)
         profiles = metrics.finish(time.monotonic() - started_at, recorded_frames())
