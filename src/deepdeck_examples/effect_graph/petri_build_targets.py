@@ -1487,7 +1487,12 @@ class TargetsBuilder(CountersBuilder):
             if zone == "lib" and target != "library":
                 t.outputs.append((f"libOut:{owner}", const(1)))
             controller = str(edge["to"]).split(":")[1]
-            if target == "hand":
+            if edge.get("give") is not None and name in self._givable(owner, edge["give"].where):
+                t.outputs += [(f"exile:{owner}", const(1)), *((self.net.place(f"{edge['give'].zone}:{place}", "rule", owner), const(1))
+                                                              for place in (owner, f"{owner}:{name}"))]  # cast, or left (`given_casts`)
+            elif target == "exile":
+                t.outputs.append((f"exile:{owner}", const(1)))
+            elif target == "hand":
                 t.outputs += [(f"hand:{owner}:{name}", const(1)), (f"hand:{owner}", const(1))]
             elif target == "library":
                 t.outputs += [(f"lib:{owner}:{name}", const(1)), (f"lib:{owner}", const(1))]
