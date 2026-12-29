@@ -499,13 +499,31 @@ def create_app(root: Path | None = None) -> FastAPI:
         return manager.list_jobs(player_only=view == "player")
 
     @app.get("/api/v1/local-competitions")
-    def competition_history() -> dict[str, Any]:
-        return {"items": local_competitions.list()}
+    def competition_history(view: Literal["full", "cards"] = "full") -> dict[str, Any]:
+        return {
+            "items": local_competitions.cards() if view == "cards" else local_competitions.list()
+        }
 
     @app.get("/api/v1/local-competitions/{competition_id}")
     def competition_detail(competition_id: str) -> dict[str, Any]:
         try:
             return local_competitions.get(competition_id)
+        except KeyError as error:
+            raise HTTPException(status_code=404, detail="Competition not found.") from error
+
+    @app.get("/api/v1/local-competitions/{competition_id}/{part}")
+    def competition_part(
+        competition_id: str,
+        part: Literal["overview", "entrants", "standings", "matches", "bracket"],
+        stage: str | None = None,
+        round_number: Annotated[int | None, Query(alias="round")] = None,
+    ) -> dict[str, Any]:
+        """One part of a competition: the page reads only what is open."""
+        try:
+            if part == "matches":
+                return local_competitions.matches(competition_id, stage, round_number)
+            read: Callable[[str], dict[str, Any]] = getattr(local_competitions, part)
+            return read(competition_id)
         except KeyError as error:
             raise HTTPException(status_code=404, detail="Competition not found.") from error
 

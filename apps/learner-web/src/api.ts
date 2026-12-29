@@ -756,8 +756,39 @@ export type LocalCompetition = {
   projection?: CompetitionMatch[];
   playSettings: { firstSeed: number; seedSource: string; aiSpeed: string; matchTimeoutSeconds?: number | null };
 };
-export async function loadLocalCompetitions(): Promise<LocalCompetition[]> {
-  return (await json<{items: LocalCompetition[]}>(await fetch('/api/v1/local-competitions'))).items;
+/** One line of the list of competitions. */
+export type CompetitionCard = Pick<LocalCompetition, 'id' | 'name' | 'type' | 'format' | 'status' | 'createdAt' | 'error'> & {
+  entrantCount: number; encounters: number; matchesPlayed: number; winnerName: string | null; winnerEnglishName?: string | null;
+};
+export type CompetitionRound = { stage: string; round: number; total: number; done: number; playing: number; waiting: number; errors: number; byes: number;
+  /** Changes with any match of the round: read its matches again. */
+  version: string };
+/** What the page of a competition follows; its other parts are read when they are open (`loadCompetitionPart`). */
+export type CompetitionOverview = Pick<LocalCompetition, 'id' | 'name' | 'type' | 'format' | 'status' | 'createdAt' | 'parameters' | 'champion' | 'activeJobId' | 'error' | 'parallelMatches'> & {
+  playSettings: LocalCompetition['playSettings'] & { startingSeat?: number | string | null; maxTurns?: number };
+  entrantCount: number; disqualifiedCount: number; hasHumans: boolean; hasTranslations: boolean; encounters: number; gamesPerMatch: number;
+  /** Time limits per decision (seconds) of the entrants whose playbook has one. */
+  thinkingSeconds: number[];
+  rounds: CompetitionRound[];
+  /** Rounds of each stage in all; null when the results decide. */
+  plannedRounds: Record<string, number | null>;
+  currentRound: { stage: string; round: number } | null;
+  playoffs: { size: number; elimination: 'single' | 'double'; bestOf: number; started: boolean } | null;
+  liveMatches: CompetitionMatch[]; errorMatches: CompetitionMatch[];
+  /** The entrants of the matches above, and the champion. */
+  people: CompetitionEntrant[];
+  versions: { entrants: string; standings: string; bracket: string };
+};
+export type CompetitionTables = { standings: CompetitionStanding[]; seedStandings: CompetitionStanding[]; qualifyingStandings: CompetitionStanding[]; groupStandings: NonNullable<LocalCompetition['groupStandings']> };
+export type CompetitionBracketPart = { matches: CompetitionMatch[]; projection: CompetitionMatch[]; playoffSeeds: string[] };
+export const COMPETITION_CARDS_PATH = '/api/v1/local-competitions?view=cards';
+export const competitionPartPath = (id: string, part: string) => `/api/v1/local-competitions/${encodeURIComponent(id)}/${part}`;
+export async function loadCompetitionCards(): Promise<CompetitionCard[]> {
+  return (await json<{items: CompetitionCard[]}>(await fetch(COMPETITION_CARDS_PATH))).items;
+}
+/** `overview`, `entrants`, `standings`, `bracket` or `matches?stage=…&round=…`. */
+export async function loadCompetitionPart<T>(id: string, part: string): Promise<T> {
+  return json<T>(await fetch(competitionPartPath(id, part)));
 }
 export async function loadLocalCompetition(id: string): Promise<LocalCompetition> {
   return json<LocalCompetition>(await fetch(`/api/v1/local-competitions/${encodeURIComponent(id)}`));

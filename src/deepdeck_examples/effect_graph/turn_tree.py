@@ -18,6 +18,7 @@ from zlib import crc32
 from .cast_profile import matches, parse_cost
 from .mover import GENERIC_FIRST
 from .petri import STEPS, Transition, const, phase_place
+from .petri_net import _bind_arcs
 from .petri_zones import BATTLEFIELD_ZONES
 from .relevant_numbers import Watch, order
 from .scenarios import PLAYS
@@ -110,6 +111,66 @@ class Suivie(Partie):
                 s.bouts.append(p.bouts[k]); s.finie=p.finie and len(p.bouts)==k+1; return not s.finie
             if k: s.m,s.ordre,s.base,s.qui=s.gene(p.bouts[k-1]),p.ordres[k],p.base,p.qui
         return super().avance()
+
+
+class Depense(Partie):
+    """La partie d'un coup, comparee a `garde`, la meme donne ou rien n'est joue ce tour-ci. Quand mon tour fini ne laisse que
+    des cartes en moins en main et en plus au cimetiere (le mana cree est perdu), rien d'autre ne distingue les deux parties:
+    c'est donc la meme, tour par tour, avec ces cartes en moins, et non une autre ou l'autre joueur choisirait autrement par
+    hasard. Elle n'est jouee pour vrai qu'a partir du tour ou une carte depensee manque, ou ce cimetiere change ce qui se joue."""
+    def __init__(s,garde: Partie,ouvre: Any) -> None:
+        super().__init__(garde.arbre,garde.root,ouvre,garde.tours); s.garde=garde; s.ecart=None
+    def difference(s) -> Any:
+        """Ce que mon tour a change de plus que de ne rien jouer, s'il n'a fait que depenser des cartes; None sinon."""
+        g=s.garde
+        return s.perdues(s.bouts[0],g.bouts[0]) if s.ordre==(g.ordres[1] if len(g.ordres)>1 else g.ordre) else None
+    @staticmethod
+    def perdues(a: Any,b: Any) -> Any:
+        """Ce que la position `a` a de plus que `b`, si ce ne sont que mes cartes depensees: en moins en main ou en jeu (un
+        permanent sacrifie pour son mana), en plus au cimetiere, et les terrains engages pour elles."""
+        d={p:v for p in {*a,*b} if (v:=a.get(p,0)-b.get(p,0))}
+        for p,v in d.items():
+            z,q,k=(p.split(":",2)+["",""])[:3]
+            if z=="counted": continue                                                               # ce que le reseau compte pour lui-meme
+            if q!="me": return None
+            if z=="tapped" and v>0 and d.get(f"bf:me:{k}",0)<=-v or z in("hand","bf","perms","artifacts") and v<0 or z=="gy" and v>0: continue
+            if z=="boost" and not any(x.get(f"{y}:me:{k}",0) for x in(a,b) for y in("hand",*BATTLEFIELD_ZONES)): continue
+            return None
+        return d if d.get("hand:me",0)<0 else None
+    @staticmethod
+    def degages(d: Any) -> Any:
+        """La difference une fois mes terrains degages."""
+        n=dict(d)
+        for p,v in d.items():
+            if p.startswith("tapped:me:"): n["bf:me:"+p.split(":",2)[2]]+=v; del n[p]
+        return {p:v for p,v in n.items() if v}
+    def gene(s,m: Any,d: Any) -> Any:
+        n=dict(m)
+        for p,v in d.items(): n[p]=n.get(p,0)+v
+        return {p:v for p,v in n.items() if v}
+    def pareil(s,k: int) -> Any:
+        """La position apres le tour k de `garde`, les cartes depensees en moins; None: elles y comptent."""
+        g=s.garde; avant,apres=g.bouts[k-1],g.bouts[k]; d=s.ecart
+        if k>1 or g.qui[k]=="me": d=s.degages(d)
+        elif d!=s.degages(d) and any(apres.get(p,0)!=v for p,v in avant.items() if p.startswith(("hand:me","tapped:me:","bf:me:"))): return None
+        if any(avant.get(p,0)+v<0 or apres.get(p,0)+v<0 for p,v in d.items() if v<0): return None
+        if g.qui[k]=="me" and apres.get("hand:me",0)>=7: return None                              # une carte defaussee en fin de tour
+        if any(s.arbre.sert(x,s.gene(x,d),[p for p in d if p.startswith(("gy:","perms:","artifacts:"))]) for x in (avant,apres)): return None
+        return s.gene(apres,d)
+    def avance(s) -> bool:
+        g=s.garde; k=len(s.bouts)
+        if s.finie: return False
+        if k and s.ecart:
+            while len(g.bouts)<=k and not g.finie: g.avance()
+            n=s.pareil(k) if len(g.bouts)>k else None
+            if n is not None:
+                s.bouts.append(n); s.jouees.append(g.jouees[k]); s.finie=g.finie and len(g.bouts)==k+1; return not s.finie
+            s.m,s.ordre,s.base,s.ecart=s.bouts[k-1],{q:list(v) for q,v in (g.ordres[k] if len(g.ordres)>k else g.ordre).items()},g.base,None
+        suite=super().avance()
+        if not k and suite:
+            while not g.bouts and not g.finie: g.avance()
+            if g.bouts and s.qui==g.qui: s.ecart=s.difference()
+        return suite
 
 
 class _Base:
@@ -347,15 +408,20 @@ class _Base:
         return m
     def pioche(s,m,ordre):
         """Les pioches et les capacites declenchees en attente. Chacun choisit la facon qui monte le plus sa note."""
-        for _ in range(40):
+        fois=demandes=0
+        while fois<40+6*demandes:                                   # plus il en est demande a la fois (les copies d'un storm), plus il y en a a faire
+            fois+=1; demandes=max(demandes,sum(v for p,v in m.items() if p.startswith(("giveReq:","drawReq:","exileReq:"))))
             m=s.garde(s.root,m)
             m=s.meule(m,ordre)
             if any(p.startswith("lookReq:") and v>=1 for p,v in m.items()):
                 n=s.regarde(m,ordre)
                 if n is not None: m=n; continue
             n=s.fouille(m,ordre)
-            if n is None and (s.dons or s.offertes): n=s.donne(m,ordre)
+            # les cartes qu'un sort vient de demander arrivent avant que la copie suivante en donne un a lancer
             if n is None and s.exils: n=s.exile(m,ordre)
+            if n is None and s.dons:
+                q=next((q for q in("me","opponent") if m.get(f"drawReq:{q}",0)>=1),None); n=s.tire(m,q,ordre) if q else None
+            if n is None and (s.dons or s.offertes): n=s.donne(m,ordre)
             if n is not None: m=n; continue
             q=next((q for q in("me","opponent") if m.get(f"drawReq:{q}",0)>=1),None)
             if q:
@@ -473,7 +539,7 @@ class TurnTree(_Base):
     def __init__(s,e: Any,compte: Any,M: Any,O: Any) -> None:
         super().__init__(e,compte); s.cartes={"me":{c["name"]:c for c in M},"opponent":{c["name"]:c for c in O}}
         s.contres={q:{n:x for n,c in D.items() if (x:=contresort(c))} for q,D in s.cartes.items()}; s.coupes={}; s.journal=None
-        s.rapides={}; s.taxes={}
+        s.rapides={}; s.taxes={}; s.lues={}
         for q in("me","opponent"):
             s.rapides[q]=[t for t in s.e.replies(q).choices if t.kind in("cast","activate") and t.id not in s.net.aimless and not any(p==f"window:sorcery:{q}" for p,_ in (*t.inputs,*t.reads))]
         s.lance={}
@@ -517,6 +583,9 @@ class TurnTree(_Base):
         a,b=s.coupe(t) 
         try: n=s.net.fire(m,a)
         except Exception: return None,None
+        # les copies d'un sort a storm sont celles des sorts lances avant lui, comptees a son lancement
+        avant={p: const(m.get(p,0)) for p in(f"storm:{q}" for q in s.net.players)}
+        if any(p in avant for _,w in(*b.inputs,*b.outputs) for p in w.places()): b=replace(b,inputs=_bind_arcs(b.inputs,avant),outputs=_bind_arcs(b.outputs,avant))
         return n,("effet",t,b)
     def resout(s,m: Any,obj: Any) -> dict[str, float]:
         if obj[0]=="attend": return s.net.resolve_held(m)
@@ -689,6 +758,16 @@ class TurnTree(_Base):
         if o!=q or i>=STEPS.index("end"): return m
         n=dict(m); n.pop(phase_place(q,STEPS[i]),None); n[phase_place(q,"end")]=1.0
         return n
+    def pour_rien(s,root: Any,m: Any,rien: Any) -> float | None:
+        """Ce que `m` vaut de plus que `rien` (la meme position, ou je n'ai rien joue), quand l'etape finie il n'en reste que
+        mes cartes en moins: le mana est perdu, la suite est la meme. None: il en reste autre chose."""
+        a,b=s.passe(m),s.passe(rien)
+        if a is None or b is None: return None
+        tour={p:b.get(p,0) for p in("storm:me","leftThisTurn:me") if a.get(p,0)!=b.get(p,0)}   # comptes de ce tour-ci: si une carte tenue les lit
+        if tour:
+            if s.sert({**a,**tour},a,list(tour)): return None
+            a={p:v for p,v in {**a,**tour}.items() if v}
+        return None if Depense.perdues(a,b) is None else s.note(root,a,"me")-s.note(root,b,"me")
     def acquis(s,root: Any,m: Any,q: str) -> float:
         """La note de q s'il ne joue plus rien ce tour-ci. `note` compte ce qu'il peut encore jouer: les deux ne se
         comparent pas, et ne rien faire y vaudrait autant que poser son terrain."""
@@ -740,6 +819,36 @@ class TurnTree(_Base):
                 if y is not None and y>v0+.01: P.append((y,x))
             r=s.coups[k]=[max(P,key=lambda p:p[0]) if P else None]; s.c["deux temps"]+=bool(P)
         return r[0]
+    def perissable(s,m: Any,q: str) -> bool:
+        """Si q a de quoi jouer qui sera perdu s'il ne s'en sert pas: du mana dans sa reserve, une carte en exil a jouer."""
+        return m.get(f"mana:{q}",0)>=1 or any(v>=1 and p.startswith(f"playable:{q}:") for p,v in m.items())
+    def espere(s,seat: Any,m: Any,q: str,root: Any,x: Any) -> float | None:
+        """Ce que vaut en moyenne un coup qui pige (ou exile de quoi jouer): la meilleure suite de chaque carte de la
+        bibliotheque, selon la chance qu'elle soit la meilleure de celles qui viennent. None: il ne pige rien."""
+        c=x[3]; pige=f"drawReq:{q}"; r=pige if c.get(pige,0)>=1 else next((r for r in s.exils if r.split(":")[1]==q and c.get(r,0)>=1),None)
+        if r is None: return None
+        k=("E",marking_key(c)); v=s.coups.get(k)
+        if v is not None: return v
+        prefixe=f"lib:{q}:"; L={p[len(prefixe):]:int(n) for p,n in c.items() if p.startswith(prefixe) and n>=1}; N=sum(L.values()); n=int(min(c[r],N))
+        if not n: return None
+        rend=sum(v for p,v in c.items() if p.startswith(f"putBackReq:{q}")); base={p:v for p,v in c.items() if p!=r and not p.startswith((f"lookReq:{q}",f"putBackReq:{q}"))}
+        base[f"lib:{q}"]=base.get(f"lib:{q}",0)-n; zone=f"hand:{q}" if r==pige else f"exile:{q}"; base[zone]=max(0,base.get(zone,0)+n-rend); V=[]
+        for nom,combien in L.items():
+            s.e.check(); y=dict(base); y[prefixe+nom]-=1
+            for p in (f"hand:{q}:{nom}",) if r==pige else (f"playable:{q}:{nom}",*((f"playableNext:{q}:{nom}",) if r.endswith(":next") else ())): y[p]=y.get(p,0)+1
+            y={p:v for p,v in y.items() if v}; ici=("hand" if r==pige else "playable")+f":{q}:{nom}"
+            suites=[t for t in seat.all_my_moves.choices if t.kind in PLAYS and t.id not in s.net.aimless and any(p==ici for p,_ in t.inputs)]
+            V.append((max([s.acquis(root,y,q),*(s.acquis(root,s.sien(q,y,z),q) for _,z in seat.all_my_moves.moves(y,choices=suites,forced=False,greedy_only=True,larger=False))] if suites else [s.acquis(root,y,q)]),nom,combien))
+        v=0.0; mieux=0
+        for note,_,combien in sorted(V,key=lambda z:(-z[0],z[1])): v+=note*(comb(N-mieux,n)-comb(N-mieux-combien,n))/comb(N,n); mieux+=combien
+        s.coups[k]=v; s.c["pioches esperees"]+=1
+        return v
+    def pari(s,seat: Any,m: Any,q: str,root: Any,L: Any,v0: float) -> Any:
+        """Rien de ce qui est en main ne se sert de ce qui va se perdre: le coup qui pige de quoi s'en servir, si sa moyenne
+        vaut mieux que d'en rester la. None sinon."""
+        if not s.perissable(m,q): return None
+        P=[(v,x) for x in L if (v:=s.espere(seat,m,q,root,x)) is not None and v>v0+.001]
+        return max(P,key=lambda p:(p[0],p[1][1]),default=None)
     def tour(s,q,m,root,ordre):
         e=s.e; joues=9 if s.tient and q=="me" else 0; seat=e.seat(q); r=s.autre(q)
         for _ in range(80):
@@ -758,6 +867,7 @@ class TurnTree(_Base):
                         if p: v=(1-p)*v+p*s.acquis(root,s.contre(n,obj),q)
                     if v>v0+(0 if t.kind=="land" else .001) and (b is None or v>b[0]): b=(v,x)
                 if b is None and s.paires: b=s.deux_temps(seat,m,q,root,L,v0)
+                if b is None: b=s.pari(seat,m,q,root,L,v0)
                 if b:
                     joues+=1; x=b[1]; t=s.net.transitions[x[1]]; s.trace is not None and s.trace.append((q,x[1],round(b[0],3)))
                     m=s.pioche(x[3] if t.kind=="land" else s.sien(q,m,s.annonce(q,m,x[2],root),x[3].get(f"paid:{q}",0)-m.get(f"paid:{q}",0)),ordre); continue
@@ -778,6 +888,26 @@ class TurnTree(_Base):
         """L'attaque est declaree: l'autre a la parole, puis q, avant les blocs."""
         if s.actif and s.e.where(m)[0]==q: m=s.fenetre(s.autre(q),m,root); m=s.fenetre(q,m,root)
         return _Base.combat(s,q,m,root,ordre)
+    def liseuses(s,places: Any) -> Any:
+        """Les transitions dont une condition, un cout ou un nombre lit une de ces places."""
+        L={}
+        for p in places:
+            if p not in s.lues:
+                s.lues[p]=[t for t in s.net.transitions.values() if any(a==p for a,_ in (*t.inputs,*t.reads)) or any(g.place==p for g in t.guards)
+                           or any(p in w.places() for w in (*(w for _,w in (*t.inputs,*t.reads,*t.outputs)),*((t.generic[1],) if t.generic is not None else ()),*(g.rhs for g in t.guards)))]
+            L.update((t.id,t) for t in s.lues[p])
+        return L.values()
+    def sert(s,m: Any,n: Any,plus: Any) -> bool:
+        """Si ce que `n` a de plus que `m` dans les places `plus` (le cimetiere, les sorts lances ce tour-ci) change ce qu'une
+        carte tenue peut faire: un seuil, un cout, une cible, un nombre."""
+        for t in s.liseuses(plus):
+            if t.card and not any(m.get(f"{z}:{t.side}:{t.card}",0)>=1 for z in("hand","playable","gy","bf","tapped","new")) and not n.get(f"gy:{t.side}:{t.card}",0): continue
+            if t.kind=="pass": continue
+            a,b=(all(g.holds(x) for g in t.guards) and all(x.get(p,0)>=w.value(x) for p,w in (*t.inputs,*t.reads) if p.startswith("gy:")) for x in (m,n))
+            if a!=b: return True
+            w=[x for _,x in (*t.inputs,*t.reads,*t.outputs)]+([t.generic[1]] if t.generic is not None else [])
+            if a and any(x.value(m)!=x.value(n) for x in w): return True
+        return False
     def depart(s,l): return l
     def suite(s,line: Any,root: Any,tirage: Any,tours: int,tient: bool = False) -> Partie:
         """La partie ou mon coup est rejoue depuis la racine, avec les reponses possibles, puis les tours suivants."""

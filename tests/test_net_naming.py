@@ -13,6 +13,7 @@ from test_net_value import PASS, facing_the_wurm
 
 from deepdeck_examples.effect_graph.petri import build_petri_net, initial_marking
 from deepdeck_examples.effect_graph.petri_marking import marking_from_decision
+from deepdeck_examples.effect_graph.search import Step
 from deepdeck_examples.net_naming import what_it_does
 
 SELF = {"kind": "self"}
@@ -67,6 +68,15 @@ PLAGUE: dict[str, Any] = {"name": "Plague", "typeLine": "Creature — Carrier", 
                               "toughness": {"kind": "integer", "value": -1}, "objects": {
                                   "kind": "permanents", "controller": {"kind": "opponentsOf", "player": YOU},
                                   "where": {"kind": "chosenCreatureType", "decisionId": "chosenCreatureType"}}})]}
+
+
+def _instant(name: str, cost: str, damage: int) -> dict[str, Any]:
+    return {"name": name, "typeLine": "Instant", "manaCost": cost, "rules": [{
+        "kind": "spellAbility", "source": SELF, "effects": [
+            {"kind": "loseLife", "amount": {"kind": "integer", "value": damage}, "player": {"kind": "opponentsOf", "player": YOU}}]}]}
+
+
+SHOCK, GROWTH = _instant("Shock", "{R}{R}", 4), _instant("Growth", "{G}{G}", 1)
 
 
 def built() -> Any:
@@ -144,6 +154,41 @@ def test_the_name_chosen_is_the_one_that_does_the_most_for_its_player() -> None:
     response = asyncio.run(agent.make_decision(asked))
     assert response.action_id == "o2" and agent.value_counters["name.weighed"] == 1
     assert "Cannon" in str((agent.last_decision_explanation or {})["reason"])
+
+
+MORPH: dict[str, Any] = {"name": "Morph", "typeLine": "Instant", "manaCost": "{0}", "rules": [{
+    "kind": "spellAbility", "source": SELF, "effects": [
+        {"kind": "addMana", "player": YOU, "mana": {"kind": "chooseColors", "amount": 2}}]}]}
+
+
+def _colours(asked: Any) -> Any:
+    options = [{"id": f"add-{c}", "kind": "chooseResolution", "cardInstanceId": "s1", "label": f"Add {c}",
+                "decisions": {"manaChoice": list(c)}} for c in ("WW", "WR", "GG", "RR")]
+    return type(asked)("r", ME, {**asked.raw, "options": options, "choice": None}, asked.game)
+
+
+def test_a_spell_adds_the_colours_the_plan_cast_it_for() -> None:
+    net = build_petri_net([MORPH, SHOCK, GROWTH] * 7, [BEAR] * 20)
+    cast = net.transitions["cast:me:Morph:GG"]
+    assert cast.provenance["colours"] == "GG" and "colours" not in net.transitions["cast:me:Shock"].provenance
+    agent = tree_agent(Stub(), MORPH, SHOCK, GROWTH, MOUNTAIN, seconds=2.0)
+    plan = [Step(cast.id), Step("cast:me:Shock")]
+    assert agent.planner._first_action(net, plan) is plan[0]
+    agent.planner._first_action(net, [])  # (a pass while the spell is on the stack)
+    asked = _colours(choice(MORPH, "resolutionChoice", "x", [], theirs=[]))
+    assert asyncio.run(agent.make_decision(asked)).action_id == "add-GG"
+    assert agent.planner.counters["planned.spellColours"] == 1
+
+
+def test_the_colours_no_plan_chose_are_those_that_do_the_most() -> None:
+    # a copy asks for its colours: two red mana cast the burn spell of my hand that wins
+    asked = _colours(choice(MORPH, "resolutionChoice", "x", [], theirs=[]))
+    asked.game.raw["players"][0]["hand"] = [{"instanceId": "h1", "owner": ME, "controller": ME, "definition": SHOCK}]
+    asked.game.raw["players"][1]["life"] = 4
+    asked.game.raw["players"][0]["battlefield"] = []
+    agent = tree_agent(Stub(), MORPH, SHOCK, GROWTH, MOUNTAIN, seconds=2.0)
+    assert asyncio.run(agent.make_decision(asked)).action_id == "add-RR"
+    assert agent.value_counters["mana.weighed"] == 1
 
 
 def test_a_name_not_in_sight_is_stated_when_the_engine_takes_it() -> None:

@@ -46,7 +46,7 @@ import statistics
 import threading
 import time
 from collections import Counter
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from functools import partial
 from typing import Any
@@ -61,7 +61,7 @@ from .effect_graph.premove import Plan, Point
 from .effect_graph.relevant import postponed
 from .effect_graph.scenarios import PLAYS, Choice, Line
 from .effect_graph.search import Step, marking_key
-from .effect_graph.turn_tree import Partie, Suivie, TurnTree
+from .effect_graph.turn_tree import Depense, Partie, Suivie, TurnTree
 from .effect_graph.win_share import EPS, OutOfTime
 from .net_adversary import AdversarialPlannerAgent, _card_name
 from .net_ahead import Job
@@ -483,6 +483,7 @@ class TurnTreeAgent(NetValueAgent):
     async def _answer(self, decision: Decision) -> DecisionResponse:
         if decision.deferred and not self.planner._deck:
             await decision.list_all()  # (Playbook v2 decides)
+        planned = self.planner.counters["planned.spellColours"]
         response = await super()._answer(decision)
         if (decision.choice or {}).get("kind") == "cardSelection":
             try:
@@ -498,6 +499,12 @@ class TurnTreeAgent(NetValueAgent):
                 named = None
             if named is not None:
                 return named
+            if decision.kind == "resolutionChoice" and planned == self.planner.counters["planned.spellColours"]:
+                try:
+                    return self._mana_chosen(decision) or response
+                except Exception as error:  # noqa: BLE001 - Playbook v2's choice stands
+                    self._note(error)
+                    return response
         if decision.kind == "replacementChoice":
             return self._entered(decision) or response
         if decision.kind not in ("mulligan", "mulliganBottom") or self.hands is None:
@@ -552,6 +559,39 @@ class TurnTreeAgent(NetValueAgent):
                                          "mulligan": None if other is None else round(other.mean, 3), "bottom": self._bottom}}
         action = keep if kept or again is None else again
         return decision.choose(action)
+
+    def _mana_chosen(self, decision: Decision) -> DecisionResponse | None:
+        """The mana a spell of mine adds, in the colours its controller chooses as it resolves, when no plan cast it for
+        some (a copy, a spell cast for free): each choice played out from the position with that mana."""
+        offered = {"".join(map(str, made)): a for a in decision.actions
+                   if isinstance(made := (a.raw.get("decisions") or {}).get("manaChoice"), list)}
+        if len(offered) < 2 or len(offered) != len(decision.actions):
+            return None
+        self._started, self._budget = time.perf_counter(), self._allowed()
+        bare = Decision(decision.request_id, decision.player_id, decision.raw,
+                        type(decision.game)({**decision.game.raw, "stack": []}, decision.player_id))
+        seat = self._seat(bare)
+        tree, root = self._tree(seat, decision), dict(seat.marking)
+
+        def holding(made: str, m: Mapping[str, float]) -> dict[str, float]:
+            out = {**m, "mana:me": m.get("mana:me", 0.0) + len(made)}
+            for colour in made:
+                out[f"mana:me:{colour}"] = out.get(f"mana:me:{colour}", 0.0) + 1
+            return out
+
+        def play(made: str, deal: Any) -> Partie:
+            def opened() -> tuple[Any, Any]:
+                m, order = tree.melange(root, deal)
+                return tree.net.settle(holding(made, m)), order
+            return Partie(tree, root, opened, self.turns)
+
+        prior = {made: float(tree.note(root, holding(made, root), "me")) for made in offered}
+        self.value_counters["mana.weighed"] += 1
+        found = self._explore(tree, prior, play, bare, root, {k: f"Add {k}" for k in offered}) or prior
+        best = max(found, key=lambda k: found[k])
+        self._explanation = {"kind": decision.kind, "choice": offered[best].label or best, "reason": f"Add {best}: " + ", ".join(
+            f"{found[k]:+.3f} ({k})" for k in sorted(found, key=lambda k: -found[k])[:4]) + ".", "netPlan": {"model": V5}}
+        return decision.choose(offered[best])
 
     def _legend_kept(self, decision: Decision) -> DecisionResponse | None:
         """The copy of a legendary permanent to keep (CR 704.5j): each one played out over the next turns, the others
@@ -985,8 +1025,8 @@ class TurnTreeAgent(NetValueAgent):
         if "Main" in str(decision.game.step):
             self._looked = (decision.game.turn, str(decision.game.step))
         if self.max_ms < self.full_ms or decision.kind != "priority" or "Main" not in str(decision.game.step):
-            return read(seconds, prefer)
-        choice = read(min(FIRST_SHARE * seconds, FIRST_SECONDS), prefer)
+            return self._perished(read(seconds, prefer), decision, seat, marking)
+        choice = self._perished(read(min(FIRST_SHARE * seconds, FIRST_SECONDS), prefer), decision, seat, marking)
         if choice.best is not None and choice.best.sure and choice.best.value >= 1.0 - EPS:
             return choice  # (won this turn whatever they may hold: nothing is better)
 
@@ -1000,6 +1040,38 @@ class TurnTreeAgent(NetValueAgent):
             self._note(error)
             self.value_counters["tree.error"] += 1
             return choice
+
+    def _perished(self, choice: Choice, decision: Decision, seat: _Seat, marking: Mapping[str, float]) -> Choice:
+        """`choice` with the moves that leave nothing but cards spent, once this step is over, valued as the pass they are
+        otherwise the same as: what they would have paid for later is lost, what the graveyard gains counts. In a main
+        phase of mine what they make may still be used: the turn's own search and the playouts tell."""
+        if decision.kind != "priority" or decision.game.is_my_turn and "Main" in str(decision.game.step) or not choice.lines:
+            return choice
+        try:
+            tree = self._tree(seat, decision)
+            root = dict(marking)
+            tree.compte(root)
+            held = [li for li in choice.lines if self._waits(seat.net, li)]
+            lines = []
+            for line in choice.lines:
+                if line not in held and not any(seat.net.transitions[s.transition].kind == "attack" for s in line.steps):
+                    for idle in held:
+                        lost = tree.pour_rien(root, line.position, idle.position or root)
+                        if lost is not None:
+                            line = replace(line, value=idle.value + lost, weighed=idle.weighed, sure=idle.sure)
+                            self.value_counters["perished"] += 1
+                            break
+                lines.append(line)
+            return replace(choice, lines=lines, best=self._first(lines, root)) if lines != choice.lines else choice
+        except OutOfTime:
+            return choice
+
+    @staticmethod
+    def _first(lines: Sequence[Line], root: Mapping[str, float], drops: Collection[int] = ()) -> Line:
+        """The line with the best score. Between equal ones the land is played: its drop is lost with the turn. And a card
+        that changes nothing is kept: it may still be of use later."""
+        return max(lines, key=lambda li: (round(li.value + (LAND_DROP if id(li) in drops else 0.0), 9), Choice.rank(li),
+                                          (li.position or root).get("hand:me", 0.0)))
 
     def _followed(self, choice: Choice, decision: Decision, seat: _Seat, marking: Mapping[str, float],
                   prefer: Callable[[Line], bool] | None, again: Callable[..., Choice]) -> Choice:
@@ -1031,9 +1103,17 @@ class TurnTreeAgent(NetValueAgent):
         if len(kept) < 2:
             return again(self._left(), prefer) if choice.cut else choice
 
+        idle: dict[int, Partie] = {}  # by deal, the game where nothing is played this turn
+
         def play(key: str, deal: Any) -> Partie:
             # (a pass is followed to the end of the turn: its cards are kept for a later one)
-            return tree.suite(moves[key], root, deal, self.turns, key == "pass")
+            if key == "pass" or "pass" in kept:
+                if id(deal) not in idle:
+                    idle[id(deal)] = tree.suite(moves["pass"], root, deal, self.turns, True)
+                if key == "pass":
+                    return idle[id(deal)]
+            game = tree.suite(moves[key], root, deal, self.turns)
+            return Depense(idle[id(deal)], game.ouvre) if "pass" in kept else game
 
         means = self._explore(tree, {k: moves[k].value for k in kept}, play, decision, marking, names,
                               {k: tuple(moves[k].steps) for k in kept})
@@ -1044,10 +1124,8 @@ class TurnTreeAgent(NetValueAgent):
         moved = statistics.mean(means.values()) - statistics.mean(moves[k].value for k in kept)
         lines = [replace(li, value=means[k], weighed=True) if k in means else replace(li, value=li.value + moved)
                  for k, li in moves.items()]
-        # a land drop not used this turn is lost: between equal scores, the land is played
         drops = {id(li) for li in lines if any(seat.net.transitions[x.transition].kind == "land" for x in li.steps)}
-        return replace(choice, lines=lines, best=max(
-            lines, key=lambda li: (li.value + (LAND_DROP if id(li) in drops else 0.0), Choice.rank(li))))
+        return replace(choice, lines=lines, best=self._first(lines, root, drops))
 
     def _postponed(self, tree: TurnTree, seat: _Seat, lines: list[Line]) -> set[int]:
         """The ids of the lines whose chosen number only sits between two that matter (`relevant`)."""

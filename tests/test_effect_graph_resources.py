@@ -132,3 +132,46 @@ def test_the_cards_to_come_are_the_librarys_own() -> None:
         return _worth(_at(hand__me=2, hand__me__Walker=2, **{f"lib__me__{c}": n for c, n in library.items()}))
 
     assert worth(Wastes=20, Walker=20) > worth(Wastes=2, Walker=38)
+
+
+RITUAL = {"name": "Ritual", "typeLine": "Instant", "manaCost": "{C}", "rules": [{"kind": "spellAbility", "source": {
+    "kind": "self"}, "effects": [{"kind": "addMana", "mana": "{C}{C}{C}", "player": ME}]}]}
+PETAL = _card("Petal", "Artifact", "{0}", {**_makes("{C}"), "costs": [TAP, {"kind": "sacrificePermanent", "permanent": {"kind": "self"}}]})
+BRIEF = build_petri_net([WASTES, RITUAL, PETAL, WALKER], [WASTES, WALKER])
+
+
+def _brief(*hand: str, step: str = "end", **places: float) -> float:
+    marking = {p: n for p, n in initial_marking(BRIEF, active="me", step=step, life=20).items() if not p.startswith("hand:")}
+    marking.update({"hand:me": float(len(hand)), **{f"hand:me:{c}": float(hand.count(c)) for c in hand}})
+    marking.update({"landDrops:me": 0.0, **{p.replace("__", ":"): n for p, n in places.items()}})
+    return Resources(BRIEF).cards(marking, "me")
+
+
+def test_a_spell_that_only_makes_mana_is_worth_what_it_pays_for() -> None:
+    # with a Walker (4) in hand and two lands it brings it a turn or two sooner; a second one, spent for it, costs nothing
+    assert _brief("Ritual", "Walker", bf__me__Wastes=2) > _brief("Walker", bf__me__Wastes=2)
+    assert _brief("Ritual", "Ritual", "Ritual", "Walker", bf__me__Wastes=9) == _brief("Walker", bf__me__Wastes=9)
+    # its mana is there in its phase only
+    now = {"step": "main1", "bf__me__Wastes": 0}
+    assert _brief("Walker", mana__me=4, **now) > _brief("Walker", mana__me=0, **now)
+    assert _brief("Walker", mana__me=4) == _brief("Walker")
+
+
+def test_a_permanent_used_up_for_its_mana_is_no_card_played() -> None:
+    assert _brief("Walker", bf__me__Wastes=2, bf__me__Petal=1) > _brief("Walker", bf__me__Wastes=2)
+    assert _brief(bf__me__Wastes=9, bf__me__Petal=1) == _brief(bf__me__Wastes=9)
+
+
+def test_a_card_to_play_from_exile_counts_until_its_last_turn() -> None:
+    net = build_petri_net([WASTES, WALKER], [WASTES])
+
+    def worth(step: str, **places: float) -> float:
+        start = {p: n for p, n in initial_marking(net, active="me", step=step, life=20).items() if not p.startswith("hand:")}
+        return Resources(net).cards({**start, "hand:me": 0.0, "landDrops:me": 0.0, "bf:me:Wastes": 4.0, "exile:me": 1.0,
+                                     **{p.replace("__", ":"): n for p, n in places.items()}}, "me")
+
+    this, longer = {"playable__me__Walker": 1.0}, {"playable__me__Walker": 1.0, "playableNext__me__Walker": 1.0}
+    assert worth("main1", **this) > worth("end", **this) == worth("end")
+    assert worth("end", **longer) > worth("end")
+    # not drawn yet, it is the library's average
+    assert worth("main1", exileReq__me__top__now=1.0) > worth("end", exileReq__me__top__now=1.0) == worth("end")
