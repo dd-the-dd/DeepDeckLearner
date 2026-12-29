@@ -612,7 +612,9 @@ class CastsBuilder(AttachmentsBuilder):
             return
         mana_cost: Any = definition.get("manaCost")
         extra: list[tuple[str, Expr]] = []
-        reads, asked_out, types = [(window, const(1))], [], 0
+        reads: list[tuple[str, Expr]] = [(window, const(1))]
+        asked_out: list[tuple[str, Expr]] = []
+        types = 0
         for cost in costs:
             if cost.get("kind") == "payMana":
                 mana_cost = cost.get("manaCost")
