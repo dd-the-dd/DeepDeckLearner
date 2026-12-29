@@ -140,9 +140,9 @@ STEAL = spell("Borrow", {"kind": "gainControlPermanent", "permanent": TARGET,
 def test_a_stolen_creatures_conditional_bonus_is_read_for_its_new_controller() -> None:
     net = build_petri_net([STEAL], [HUNGRY])
     # the opponent holds no card: the bonus is on, in the live value the kind carries
-    marking = main_phase(net, **{"bf:opponent:Hungry": 1, "creatures:opponent": 1, "perms:opponent": 1,
-                                 "boost:opponent:Hungry": 1, "tough:opponent:Hungry": 2, "hand:opponent": 0,
-                                 "hand:me:Borrow": 1, "hand:me": 5, "mana:me:R": 1, "mana:me": 1})
+    marking = net.settle(main_phase(net, **{"bf:opponent:Hungry": 1, "creatures:opponent": 1, "perms:opponent": 1, "hand:opponent": 0,
+                                            "hand:me:Borrow": 1, "hand:me": 5, "mana:me:R": 1, "mana:me": 1}))
+    assert (marking["boost:opponent:Hungry"], marking["tough:opponent:Hungry"]) == (1, 2)
     enabled = [t for t in net.enabled_transitions(marking) if t.id.startswith("cast:me:Borrow@Hungry")]
     assert len(enabled) == 1
     after = net.fire(marking, enabled[0])  # I hold 4 cards once it is cast
