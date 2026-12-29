@@ -13,7 +13,7 @@ from test_net_adversary import card as in_play
 from test_net_value import PASS
 
 from deepdeck_examples.net_stack import Act, Pending, boundaries, read_stack, weigh
-from deepdeck_examples.net_tree import TurnTreeAgent
+from deepdeck_examples.net_tree import TurnTreeAgent, _may_answer
 from deepdeck_examples.pending_stack import told, wins_by_itself
 
 
@@ -195,3 +195,22 @@ def test_a_spell_seen_for_the_first_time_is_weighed_though_the_net_has_only_the_
                       "targets": {"targetStackObject": {"stackId": "s0"}}}]
     assert answer(player, Decision("d", ME, {"id": "d", "kind": "priority", "options": answers, "playerId": ME}, Game(raw, ME))) == "refuse"
     assert player.value_counters["stack.weighed"] == 1 and not player.value_counters["stack.unread"]
+
+
+def answering(*hand: dict[str, Any], tapped: bool = False, shown: tuple[dict[str, Any], ...] = (ISLAND,)) -> bool:
+    raw = {"stack": [{}], "players": [{"id": ME, "hand": [{"definition": c} for c in hand],
+                                      "battlefield": [{**card(f"m{i}", c, ME), "tapped": tapped} for i, c in enumerate(shown)]}]}
+
+    async def ask(_: Any) -> Any:
+        return None
+
+    return _may_answer(Decision("d", ME, {"id": "d", "kind": "priority", "options": [PASS], "playerId": ME, "optionsDeferred": True},
+                                Game(raw, ME), ask))
+
+
+def test_a_net_is_made_for_a_spell_only_when_i_may_answer_it() -> None:
+    free = {**COUNTER, "rules": [*COUNTER["rules"], {"kind": "keywordAbility", "ability": {"kind": "alternativeCost"}}]}
+    fetch = {**ISLAND, "rules": [{"kind": "activatedAbility", "effects": []}]}
+    assert answering(COUNTER) and answering(free, tapped=True)
+    assert answering(shown=({**WURM, "rules": [{"kind": "activatedAbility", "effects": []}]},))
+    assert not answering(COUNTER, tapped=True) and not answering(WURM, ISLAND) and not answering(shown=(fetch,))

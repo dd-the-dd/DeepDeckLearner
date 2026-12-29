@@ -190,9 +190,9 @@ def _same_face(t: Transition, action: Action) -> bool:
 
 
 def stacked_spells(raw: Mapping[str, Any], player_id: str) -> list[Mapping[str, Any]]:
-    """The opponent's spells on the stack (`answered`: those of a position read as if the stack were empty)."""
+    """The opponent's spells I may answer: those of `answered`, the stack of a position read as if it were empty."""
     found: dict[str, Mapping[str, Any]] = {}
-    for item in raw.get("stack") or raw.get("answered") or []:
+    for item in raw.get("answered") or []:
         definition = (item.get("card") or {}).get("definition")
         if definition and definition.get("name") and not item.get("abilityKind") and str(item.get("controller")) != player_id:
             found[str(definition["name"])] = definition

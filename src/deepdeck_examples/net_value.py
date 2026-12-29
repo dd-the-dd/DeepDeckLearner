@@ -614,9 +614,9 @@ class NetValueAgent(Agent):
         names = {str(c.get("name")) for c in stacked_spells(decision.game.raw, decision.player_id)}
         if not names or names <= {str(t.card) for t in known.transitions.values() if t.side == "opponent" and t.kind == "cast"}:
             return known
-        return self._at_hand(decision) or known
+        return self._at_hand(decision, wide=False) or known
 
-    def _at_hand(self, decision: Decision) -> PetriNet | None:
+    def _at_hand(self, decision: Decision, wide: bool = True) -> PetriNet | None:
         """While no net of my deck is made yet (it may take minutes): a net of cards that are there. A play made on
         it is weighed as on the whole one, which only adds the moves of cards still to come; with no net at all the
         turn was passed, its land drop lost.
@@ -625,19 +625,20 @@ class NetValueAgent(Agent):
         of their own (`near`): they can take longer than a decision has, and what one began the next goes on with.
         The smallest, what I could play now, is made here when no net made so far has all of it, **however long it
         takes** (a tenth of a second, as a rule; the Engine's deadline is the only limit): a decision always has its
-        own cards to play from. None only when they cannot be read."""
+        own cards to play from. None only when they cannot be read. `wide`: the largest is wanted too."""
         if not self.parts:
             return None
         planner = self.planner
         raw, player_id = decision.game.raw, decision.player_id
-        now, near, wide = (self._there(raw, player_id, size) for size in (_NOW, _NEAR, _WIDE))
-        if wide.key not in planner._nets:
-            job = self._ask_near(near, wide, raw, player_id)
+        now, near = (self._there(raw, player_id, size) for size in (_NOW, _NEAR))
+        most = self._there(raw, player_id, _WIDE) if wide else near
+        if most.key not in planner._nets:
+            job = self._ask_near(near, most, raw, player_id)
             if job is not None and near.key not in planner._nets and self.near.spent(job) <= (left := WAITING * self._left()):
                 with planner.clock.phase("waitNet"):
                     self.near.wait(job, left)
             self._collect_near()
-        key = next((size.key for size in (wide, near) if size.key in planner._nets), None)
+        key = next((size.key for size in (most, near) if size.key in planner._nets), None)
         if key is None:
             made = [k for k in planner._nets if AT_HAND in k]
             key = max(made, key=lambda k: (len(k & now.cards), len(k & near.key), -len(k - near.key)), default=None)
