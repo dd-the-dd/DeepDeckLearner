@@ -814,6 +814,8 @@ class TargetsBuilder(CountersBuilder):
         that kind off the battlefield (it no longer blocks); tap taps it; a temporary gain of
         control moves it to my side as a creature of mine (ready, as a threaten effect's haste
         makes it). The variant drops the move's damage to the player from the same target."""
+        if base.provenance.get("untargeted"):
+            return [base]  # the other effects of a trigger that has no target
         _, owner, resource = str(edge["to"]).split(":", 2)
         effect = str(edge.get("effect"))
         ability = str(edge["from"])
@@ -1113,18 +1115,64 @@ class TargetsBuilder(CountersBuilder):
         out = [base, *self._departed_variants(base, ability, decision, out[1:])]
         out = [base, *(v for t in out[1:] for v in self._until_source_there(base, t))]
         rule = _node_at(source.get("rules"), path.split(".", 1)[0])
+        alone: Transition | None = None
         if base.kind == "cast" and isinstance(rule, Mapping) and rule.get("kind") == "triggeredAbility" and \
                 (rule.get("event") or {}).get("kind") == "enterBattlefield":
             # a permanent spell whose target is its enter trigger's: chosen once it is on the
             # battlefield (CR 603.3d), another one when the first is gone
             self.enter_targets.add(base.id)
+            if mandatory and len(out) > 1:
+                alone = self._enters_without_target(base, face, rule, out[1:], effect, controllers,
+                                                    (accepted, another, resource == "creatures"))
         for t in out[1:]:
             # the untargeted move it was made from: its costs, and what happens if it fizzles
             self.target_bases[t.id] = base
         # a target it must have: no move without one (a pump's side-wide base included, whose
         # bonus would land on no creature the Engine lets it choose)
-        return out[1:] if mandatory and len(out) > 1 and not (pump is not None and self._grant_pump) \
-            else out
+        if mandatory and len(out) > 1 and not (pump is not None and self._grant_pump):
+            return [*([alone] if alone is not None else []), *out[1:]]
+        return out
+
+    def _enters_without_target(self, base: Transition, face: Any, rule: Mapping[str, Any], variants: list[Transition],
+                               effect: str, controllers: set[str], legal: tuple[Any, bool, bool]) -> Transition | None:
+        """The cast of a permanent whose enter trigger must have a target, while there is none: it enters and the trigger
+        does nothing (CR 603.3d). `legal`: the filter, whether it says "another", whether it takes creatures only. Every
+        permanent the filter accepts keeps this move from being made, those no variant takes too: such a cast stays
+        unread rather than lose its effect. A permanent that is a target of its own trigger always has one: reported.
+        Tapping is apart: a permanent already tapped, or itself, may be the one chosen."""
+        from .petri_build_stack import _own_place
+
+        accepted, another, creatures = legal
+        side, card = str(base.side), str(base.card)
+        definition = self.definitions.get(side, {}).get(card) or {}
+        targets = {(q, kind) for t in variants for p, _ in (*_arc_difference(t.inputs, base.inputs),
+                                                            *_arc_difference(t.reads, base.reads))
+                   for zone, _, rest in [p.partition(":")] for q, _, kind in [rest.partition(":")] if zone in BATTLEFIELD_ZONES}
+        allowed = [q for q in self.net.players if ("own" if q == side else "foe") in controllers]
+        info = self.net.kinds.get((side, card))
+        itself = side in allowed and not another and (
+            not accepted or self.kind_accepts(definition, info, accepted) if info is not None
+            else not creatures and (not accepted or self._matches(definition, accepted)))
+        zones: tuple[str, ...] = BATTLEFIELD_ZONES
+        if effect == "tapPermanent":
+            targets, zones = set() if itself else targets, ("bf", "new")
+        elif itself:
+            self.net.unclassified["target:itself"] += 1
+            return None
+        else:
+            targets |= {(q, kind) for (q, kind), of in self.net.kinds.items() if q in allowed and (
+                kind in UNKNOWN_KINDS or not accepted or self.kind_accepts(self.definition_of(q, kind, of), of, accepted))}
+            targets |= {(q, name) for q in allowed for name, d in self.definitions.get(q, {}).items() if not creatures
+                        and _permanent_types(d) and not _is_type(d, "Creature") and (not accepted or self._matches(d, accepted))}
+        places = sorted(f"{zone}:{q}:{kind}" for q, kind in targets for zone in zones)
+        none = [Guard(places[0], "<=", Lin(0.0, tuple((-1.0, p, False) for p in places[1:]), floor=-BIG_GUARD))] if places else []
+        outputs = [arc for arc in base.outputs if face is None or arc is not face]
+        if len(rule.get("effects") or []) != 1:  # its other effects go with the target
+            outputs = [arc for arc in outputs if _own_place(arc[0], side, card)]
+        return replace(base, id=f"{base.id}@untargeted", label=f"{base.label} (nothing to target)", outputs=outputs,
+                       inputs=list(base.inputs), reads=list(base.reads), resets=list(base.resets), transfers=list(base.transfers),
+                       guards=[*base.guards, *none],
+                       provenance={**base.provenance, "untargeted": True})
 
     def _shrink_another(self, base: Transition, kept: list[tuple[str, Expr]], q: str, kind: str,
                         info: Mapping[str, Any], hit: Lin, effect: str) -> list[Transition]:
