@@ -109,7 +109,8 @@ def test_each_branch_of_an_optional_sacrifice_is_done_by_its_own_cast() -> None:
 def test_a_card_with_no_mana_cost_is_not_cast_from_the_hand() -> None:
     net = build_petri_net(DECK, DECK)
     assert "cast:me:Bloom" not in net.transitions and "cast:me:Bloom@givenKept" in net.transitions
-    assert net.unclassified["keyword:suspend"]  # what the net does not do with it is said
+    # it is suspended from there, which is no cast
+    assert "suspend:me:Bloom" in net.transitions and not net.unclassified["keyword:suspend"]
 
 
 def test_mana_value_four_is_cast_and_five_goes_to_the_hand() -> None:
