@@ -726,7 +726,8 @@ button { color: inherit; }
 .replay-theater > .spectator-perspective,.replay-theater > .match-sound-controls,.replay-theater > .live-playback-controls {flex:none;}
 .replay-theater .pixi-replay { height:100%;gap:5px; }
 .replay-theater .pixi-replay-stage { height:100%;min-height:0; }
-.replay-theater .replay-pixi-vue-host > .pixi-game-prototype { min-height:0 !important; }
+/* The broadcast stage wraps the table: a phone would crop the half that does not fit. */
+.replay-theater .replay-pixi-vue-host .pixi-game-prototype { min-height:0 !important; }
 .replay-theater .pixi-replay-caption { grid-template-columns:repeat(4,minmax(0,1fr)); }
 .replay-theater .pixi-replay-caption > span { display:flex;gap:6px;align-items:baseline;padding:7px 10px;font-size:11px; }
 .replay-theater .pixi-replay-caption b { font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap; }

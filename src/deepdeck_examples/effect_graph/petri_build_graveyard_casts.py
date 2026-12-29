@@ -20,47 +20,52 @@ class GraveyardCastsBuilder(LinesBuilder):
     """Flashback given by an effect, and the sacrifices offered for a flashback."""
 
     def granted_flashbacks(self) -> None:
-        """The casts of the cards an effect may give flashback to ("target instant or sorcery card in your graveyard gains
+        """The casts of the cards an effect lets be cast from the graveyard. Those it may give flashback to ("target instant or sorcery card in your graveyard gains
         flashback until end of turn. The flashback cost is equal to its mana cost"): from the graveyard, at the mana cost
-        and the timing of the card, once per card marked (`flash:side:card`), exiled after (CR 702.34a)."""
+        and the timing of the card, once per card marked (`flash:side:card`), exiled after (CR 702.34a). Those it only permits to cast ("you may
+        cast that card this turn"): the same, `mayCast:side:card`, and they go where they would."""
         from .cast_profile import cast_profile
 
         for side in self.net.players:
-            wheres = [where for d in self.definitions[side].values() for i, r in enumerate(d.get("rules") or [])
-                      for _, where, _ in _flashback_grants(d, i) or []]
-            for card, definition in sorted(self.definitions[side].items()) if wheres else ():
-                if card in self.pieces[side] or card in self.faces[side] or card in self.borrowed[side] or \
-                        not definition.get("manaCost") or not (_is_type(definition, "Instant") or _is_type(definition, "Sorcery")) or \
-                        not any(not w or self._matches(definition, w) for w in wheres):
-                    continue
-                mark = self.net.place(f"flash:{side}:{card}", "rule", side)
-                window = instant_window(side) if cast_profile(definition)["timing"] == "instant" else sorcery_window(side)
-                self.cast(side, card, definition, "@flashback:granted", [(window, const(1))], [(mark, const(1))],
-                          definition.get("manaCost"), zone="gy", after="exile")
+            given = [(where, mark) for d in self.definitions[side].values() for i, r in enumerate(d.get("rules") or [])
+                     for _, where, _, mark in _flashback_grants(d, i) or []]
+            for way, suffix, after in (("flash", "@flashback:granted", "exile"), ("mayCast", "@permitted", "graveyard")):
+                wheres = [where for where, mark in given if mark == way]
+                for card, definition in sorted(self.definitions[side].items()) if wheres else ():
+                    if card in self.pieces[side] or card in self.faces[side] or card in self.borrowed[side] or \
+                            not definition.get("manaCost") or _is_type(definition, "Land") or \
+                            way == "flash" and not (_is_type(definition, "Instant") or _is_type(definition, "Sorcery")) or \
+                            not any(not w or self._matches(definition, w) for w in wheres):
+                        continue
+                    mark = self.net.place(f"{way}:{side}:{card}", "rule", side)
+                    window = instant_window(side) if cast_profile(definition)["timing"] == "instant" else sorcery_window(side)
+                    self.cast(side, card, definition, suffix, [(window, const(1))], [(mark, const(1))],
+                              definition.get("manaCost"), zone="gy", after=after)
 
     def flashback_targets(self) -> None:
-        """Which card gains flashback (`flashReq:`): one variant of the move per card of the graveyard it may name, and one
-        with none there. All of them: each card there as the effect resolves. Run once every move is built."""
-        for request, (side, where, each) in sorted(self.flash_requests.items()):
+        """Which card gains flashback, or may be cast (`flashReq:`): one variant of the move per card of the graveyard it may
+        name, and one with none there (but an ability a player activates: it must have its target, CR 602.2b). All of them: each card there as the effect resolves. Run once every move is built."""
+        for request, (side, where, each, mark) in sorted(self.flash_requests.items()):
             cards = [c for c, d in sorted(self.definitions[side].items())
-                     if f"flash:{side}:{c}" in self.net.places and (not where or self._matches(d, where))]
+                     if f"{mark}:{side}:{c}" in self.net.places and (not where or self._matches(d, where))]
             for t in list(self.net.transitions.values()):
                 asked = next((w for p, w in t.outputs if p == request), None)
                 if asked is None:
                     continue
                 kept = [(p, w) for p, w in t.outputs if p != request]
                 if each:
-                    t.outputs = [*kept, *((f"flash:{side}:{c}", tokens(f"gy:{side}:{c}")) for c in cards)]
+                    t.outputs = [*kept, *((f"{mark}:{side}:{c}", tokens(f"gy:{side}:{c}")) for c in cards)]
                     continue
                 del self.net.transitions[t.id]
                 for c in cards:
                     self.net.add(replace(
-                        t, id=f"{t.id}>{c}", label=f"{t.label}, {c} gains flashback", inputs=list(t.inputs),
-                        reads=[*t.reads, (f"gy:{side}:{c}", const(1))], outputs=[*kept, (f"flash:{side}:{c}", asked)],
+                        t, id=f"{t.id}>{c}", label=f"{t.label}, {c} {'gains flashback' if mark == 'flash' else 'may be cast'}", inputs=list(t.inputs),
+                        reads=[*t.reads, (f"gy:{side}:{c}", const(1))], outputs=[*kept, (f"{mark}:{side}:{c}", asked)],
                         guards=list(t.guards), resets=list(t.resets), transfers=list(t.transfers),
                         provenance={**t.provenance, "flashback": c, **({} if t.provenance.get("picks") else {"picks": c})}))
-                self.net.add(replace(t, outputs=kept, guards=[
-                    *t.guards, *(Guard(f"gy:{side}:{c}", "<=", const(0), ORDER) for c in cards)]))
+                if t.kind != "activate":
+                    self.net.add(replace(t, outputs=kept, guards=[
+                        *t.guards, *(Guard(f"gy:{side}:{c}", "<=", const(0), ORDER) for c in cards)]))
             self.net.places.pop(request, None)
 
     def offered_sacrifices(self) -> None:
