@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 from typing import Any
 
+from deepdeck_examples.effect_graph.mover import Mover
 from deepdeck_examples.effect_graph.petri import build_petri_net, initial_marking
 
 SELF = {"kind": "self"}
@@ -27,8 +28,9 @@ BARGAIN: dict[str, Any] = {
             "where": {"kind": "or", "operands": [typed("Artifact"), typed("Enchantment"), {"kind": "isToken"}]}}}],
         "additionalCosts": [{"kind": "conditional", "condition": PAYS, "else": [], "then": [
             {"kind": "sacrificePermanent", "permanent": {"id": "additionalCostPermanent", "kind": "chosenObject"}}]}]}}
-BESEECH: dict[str, Any] = json.loads(
-    (Path(__file__).parent / "fixtures" / "optional_cost_ir.json").read_text(encoding="utf-8"))["cards"]["Beseech the Mirror"]
+COMPILED: dict[str, dict[str, Any]] = json.loads(
+    (Path(__file__).parent / "fixtures" / "optional_cost_ir.json").read_text(encoding="utf-8"))["cards"]
+BESEECH = COMPILED["Beseech the Mirror"]
 MIRROR = {**BESEECH, "name": "Mirror", "manaCost": "{B}"}  # its rules as the Engine compiles them, at a smaller cost
 PETAL = {"name": "Petal", "typeLine": "Artifact", "manaCost": "{0}", "rules": []}
 BLOOM = {"name": "Bloom", "typeLine": "Artifact", "manaCost": None, "rules": [  # no mana cost: cast for free, or suspended
@@ -122,3 +124,17 @@ def test_mana_value_four_is_cast_and_five_goes_to_the_hand() -> None:
     assert resolved(net, marking, f"cast:me:{name}@kicked:Five~Petal")["hand:me:Five"] == 1
     assert resolved(net, marking, f"cast:me:{name}:Four")["hand:me:Four"] == 1  # not bargained
     assert not any(name in str(card) for card in net.unread)
+
+
+def test_a_permanent_used_up_for_mana_is_not_sacrificed_again() -> None:
+    """Three black mana and one artifact that makes the fourth: a Lotus Petal is gone once it did, a tapped Mox Jet is not."""
+    name = "Beseech the Mirror"
+    for artifact, bargains in (("Lotus Petal", False), ("Mox Jet", True)):
+        net = build_petri_net([BESEECH, COMPILED[artifact], WURM, SWAMP] * 4, DECK)
+        marking = initial_marking(net, active="me", step="main1")
+        marking.update({f"hand:me:{name}": 1, "hand:me": 1, "mana:me": 3, "mana:me:B": 3, f"bf:me:{artifact}": 1, "perms:me": 1,
+                        "artifacts:me": 1, "lib:me:Wurm": 4})
+        assert not any(t.card == name and t.kind == "cast" for t in net.enabled_transitions(marking))
+        moves = Mover(net, "me", relevant=None, own_turn_moves=True, likely_only=True).moves(marking)
+        cast = {steps[-1].transition for steps, _ in moves if net.transitions[steps[-1].transition].card == name}
+        assert cast and any("@kicked" in t for t in cast) is bargains, artifact
