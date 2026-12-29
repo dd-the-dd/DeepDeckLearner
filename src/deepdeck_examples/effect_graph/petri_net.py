@@ -370,6 +370,9 @@ class PetriNet:
         """The casts of a spell that must have a target (CR 601.2c) which name none: a spell or an ability
         on the stack, or a permanent the net has no variant for (`CastsBuilder.cast`). They stay moves
         of the net; a reader that lists the plays of a position with an empty stack leaves them out."""
+        self.needs_stack: set[str] = set()
+        """Those of `aimless` whose target is on the stack: no player's choice there (`Mover`). A reader of the stack
+        pays for one by naming it."""
         self.arrivals: dict[tuple[str, str], list[tuple[str, Expr, str | None]]] = {}
         """Per card put into a graveyard, (player, name): the trigger places it feeds, with how many tokens, and the
         zone it must come from (`graveyard_arrivals`). The moves that name the card feed them already."""

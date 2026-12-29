@@ -1188,7 +1188,8 @@ class AbilitiesBuilder(CastsBuilder):
 
     def amasses(self) -> None:
         """Amass (CR 701.47): the Army a player controls gets the +1/+1 counters, one created first if there is
-        none; one counter at a time, at once (`amassReq:side:Army`)."""
+        none; one counter at a time, at once (`amassReq:side:Army`). A 0/0 is a kind of toughness 1 (`register_kind`):
+        its first counter is that toughness, each further one adds to it."""
         for place in sorted(p for p in self.net.places if p.startswith("amassReq:")):
             _, side, army = place.split(":", 2)
             zones = in_play_places(self.net, side, army)
@@ -1197,7 +1198,8 @@ class AbilitiesBuilder(CastsBuilder):
             prov = {"card": army, "request": place}
             self.net.add(Transition(
                 f"amass:{side}:{army}:new", "trigger", side, army, f"{side} creates {army}", urgent=True, inputs=[(place, const(1))],
-                outputs=[(f"creatures:{side}", const(1)), (f"perms:{side}", const(1)), (f"new:{side}:{army}", const(1)), *grown,
+                outputs=[(f"creatures:{side}", const(1)), (f"perms:{side}", const(1)), (f"new:{side}:{army}", const(1)),
+                         *(arc for arc in grown if not arc[0].startswith("tough:")),
                          *self._tokens_enter(side, army, const(1), {"Creature"})],
                 guards=[Guard(z, "<=", const(0)) for z in zones], provenance=dict(prov)))
             self._count_guards.append((there := Guard(zones[0], ">=", const(1)), side, army, 1.0))
@@ -1219,13 +1221,15 @@ class AbilitiesBuilder(CastsBuilder):
                 kind = land + EARTH
                 grown = [(f"boost:{side}:{kind}", tokens(size)), (f"tough:{side}:{kind}", tokens(size)),
                          (self.net.place(f"ctr:{side}:{kind}", "rule", side), tokens(size))]
+                # a 0/0 is a kind of toughness 1 (`register_kind`): the first of its first counters is that one
+                first = [(p, Lin(-1.0, ((1.0, size, False),)) if p.startswith("tough:") else w) for p, w in grown]
                 for zone in ("bf", "tapped"):
                     here = f"{zone}:{side}:{land}"
                     held.append(here)
                     self.net.add(Transition(
                         f"earthbend:{side}:{land}{'' if zone == 'bf' else '@' + zone}", "trigger", side, None, f"{land} is earthbent",
                         inputs=[(request, const(1)), (here, const(1))], resets=[size],
-                        outputs=[(f"{zone}:{side}:{kind}", const(1)), (f"creatures:{side}", const(1)), *grown],
+                        outputs=[(f"{zone}:{side}:{kind}", const(1)), (f"creatures:{side}", const(1)), *first],
                         provenance={"target": land, "request": request}))
                 self._count_guards.append((there := Guard(f"bf:{side}:{kind}", ">=", const(1)), side, kind, 1.0))
                 held.append(f"bf:{side}:{kind}")
