@@ -1,0 +1,739 @@
+{
+ "cards": {
+  "Boromir, Warden of the Tower": {
+   "name": "Boromir, Warden of the Tower",
+   "typeLine": "Legendary Creature — Human Soldier",
+   "manaCost": "{2}{W}",
+   "power": "3",
+   "toughness": "3",
+   "rules": [
+    {
+     "ability": {
+      "kind": "vigilance"
+     },
+     "kind": "keywordAbility",
+     "source": {
+      "kind": "self"
+     }
+    },
+    {
+     "condition": {
+      "kind": "compare",
+      "left": {
+       "kind": "manaSpentToCast",
+       "spell": {
+        "kind": "triggeringSpell"
+       }
+      },
+      "operator": "==",
+      "right": {
+       "kind": "integer",
+       "value": 0
+      }
+     },
+     "effects": [
+      {
+       "kind": "counterSpell",
+       "spell": {
+        "kind": "triggeringStackObject"
+       }
+      }
+     ],
+     "event": {
+      "kind": "spellCast",
+      "opponentOfSourceController": true,
+      "where": null
+     },
+     "kind": "triggeredAbility",
+     "source": {
+      "kind": "self"
+     }
+    },
+    {
+     "costs": [
+      {
+       "kind": "sacrificePermanent",
+       "permanent": {
+        "kind": "self"
+       }
+      }
+     ],
+     "declaration": {
+      "decisions": [],
+      "kind": "castingDeclaration"
+     },
+     "effects": [
+      {
+       "duration": {
+        "kind": "untilEndOfCurrentTurn"
+       },
+       "keyword": "indestructible",
+       "kind": "grantKeyword",
+       "object": {
+        "kind": "eachPermanent",
+        "player": {
+         "kind": "controllerOf",
+         "object": {
+          "kind": "self"
+         }
+        },
+        "where": {
+         "kind": "cardTypeContains",
+         "value": "Creature"
+        }
+       }
+      },
+      {
+       "kind": "temptWithRing",
+       "player": {
+        "kind": "controllerOf",
+        "object": {
+         "kind": "self"
+        }
+       }
+      }
+     ],
+     "kind": "activatedAbility",
+     "source": {
+      "kind": "self"
+     }
+    }
+   ]
+  },
+  "Lavinia, Azorius Renegade": {
+   "name": "Lavinia, Azorius Renegade",
+   "typeLine": "Legendary Creature — Human Soldier",
+   "manaCost": "{W}{U}",
+   "power": "2",
+   "toughness": "2",
+   "rules": [
+    {
+     "activeWhile": {
+      "kind": "inZone",
+      "object": {
+       "kind": "self"
+      },
+      "zone": {
+       "kind": "battlefield"
+      }
+     },
+     "kind": "staticAbility",
+     "modifiers": [
+      {
+       "kind": "prohibitCast",
+       "players": {
+        "kind": "opponentsOf",
+        "player": {
+         "kind": "controllerOf",
+         "object": {
+          "kind": "self"
+         }
+        }
+       },
+       "where": {
+        "kind": "and",
+        "operands": [
+         {
+          "kind": "not",
+          "operand": {
+           "kind": "cardTypeContains",
+           "value": "Creature"
+          }
+         },
+         {
+          "kind": "compare",
+          "left": {
+           "kind": "manaValueOf",
+           "object": {
+            "kind": "candidate"
+           }
+          },
+          "operator": ">",
+          "right": {
+           "kind": "countPermanents",
+           "player": {
+            "kind": "castingPlayer"
+           },
+           "where": {
+            "kind": "cardTypeContains",
+            "value": "Land"
+           }
+          }
+         }
+        ]
+       }
+      }
+     ],
+     "source": {
+      "kind": "self"
+     }
+    },
+    {
+     "condition": {
+      "kind": "compare",
+      "left": {
+       "kind": "manaSpentToCast",
+       "spell": {
+        "kind": "triggeringSpell"
+       }
+      },
+      "operator": "==",
+      "right": {
+       "kind": "integer",
+       "value": 0
+      }
+     },
+     "effects": [
+      {
+       "kind": "counterSpell",
+       "spell": {
+        "kind": "triggeringStackObject"
+       }
+      }
+     ],
+     "event": {
+      "kind": "spellCast",
+      "opponentOfSourceController": true,
+      "where": null
+     },
+     "kind": "triggeredAbility",
+     "source": {
+      "kind": "self"
+     }
+    }
+   ]
+  },
+  "Vexing Bauble": {
+   "name": "Vexing Bauble",
+   "typeLine": "Artifact",
+   "manaCost": "{1}",
+   "rules": [
+    {
+     "condition": {
+      "kind": "compare",
+      "left": {
+       "kind": "manaSpentToCast",
+       "spell": {
+        "kind": "triggeringSpell"
+       }
+      },
+      "operator": "==",
+      "right": {
+       "kind": "integer",
+       "value": 0
+      }
+     },
+     "effects": [
+      {
+       "kind": "counterSpell",
+       "spell": {
+        "kind": "triggeringStackObject"
+       }
+      }
+     ],
+     "event": {
+      "anyPlayer": true,
+      "kind": "spellCast",
+      "where": null
+     },
+     "kind": "triggeredAbility",
+     "source": {
+      "kind": "self"
+     }
+    },
+    {
+     "costs": [
+      {
+       "kind": "payMana",
+       "manaCost": "{1}"
+      },
+      {
+       "kind": "tap",
+       "object": {
+        "kind": "self"
+       }
+      },
+      {
+       "kind": "sacrificePermanent",
+       "permanent": {
+        "kind": "self"
+       }
+      }
+     ],
+     "declaration": {
+      "decisions": [],
+      "kind": "castingDeclaration"
+     },
+     "effects": [
+      {
+       "count": {
+        "kind": "integer",
+        "value": 1
+       },
+       "kind": "drawCards",
+       "player": {
+        "kind": "controllerOf",
+        "object": {
+         "kind": "self"
+        }
+       }
+      }
+     ],
+     "kind": "activatedAbility",
+     "source": {
+      "kind": "self"
+     }
+    }
+   ]
+  },
+  "Void Mirror": {
+   "name": "Void Mirror",
+   "typeLine": "Artifact",
+   "manaCost": "{2}",
+   "rules": [
+    {
+     "condition": {
+      "kind": "compare",
+      "left": {
+       "kind": "add",
+       "left": {
+        "kind": "add",
+        "left": {
+         "kind": "add",
+         "left": {
+          "kind": "add",
+          "left": {
+           "kind": "manaSpentToCast",
+           "spell": {
+            "kind": "triggeringSpell"
+           },
+           "symbol": "W"
+          },
+          "right": {
+           "kind": "manaSpentToCast",
+           "spell": {
+            "kind": "triggeringSpell"
+           },
+           "symbol": "U"
+          }
+         },
+         "right": {
+          "kind": "manaSpentToCast",
+          "spell": {
+           "kind": "triggeringSpell"
+          },
+          "symbol": "B"
+         }
+        },
+        "right": {
+         "kind": "manaSpentToCast",
+         "spell": {
+          "kind": "triggeringSpell"
+         },
+         "symbol": "R"
+        }
+       },
+       "right": {
+        "kind": "manaSpentToCast",
+        "spell": {
+         "kind": "triggeringSpell"
+        },
+        "symbol": "G"
+       }
+      },
+      "operator": "<=",
+      "right": {
+       "kind": "integer",
+       "value": 0
+      }
+     },
+     "effects": [
+      {
+       "kind": "counterSpell",
+       "spell": {
+        "kind": "triggeringStackObject"
+       }
+      }
+     ],
+     "event": {
+      "anyPlayer": true,
+      "kind": "spellCast",
+      "where": null
+     },
+     "kind": "triggeredAbility",
+     "source": {
+      "kind": "self"
+     }
+    }
+   ]
+  },
+  "Force of Will": {
+   "name": "Force of Will",
+   "typeLine": "Instant",
+   "manaCost": "{3}{U}{U}",
+   "rules": [
+    {
+     "ability": {
+      "costs": [
+       {
+        "amount": {
+         "kind": "integer",
+         "value": 1
+        },
+        "kind": "payLife",
+        "player": {
+         "kind": "controllerOf",
+         "object": {
+          "kind": "self"
+         }
+        }
+       },
+       {
+        "kind": "exileCard",
+        "where": {
+         "kind": "colorContains",
+         "value": "Blue"
+        },
+        "zone": {
+         "kind": "hand",
+         "player": {
+          "kind": "controllerOf",
+          "object": {
+           "kind": "self"
+          }
+         }
+        }
+       }
+      ],
+      "kind": "alternativeCost"
+     },
+     "kind": "keywordAbility",
+     "source": {
+      "kind": "self"
+     }
+    },
+    {
+     "declaration": {
+      "decisions": [
+       {
+        "candidates": {
+         "kind": "spells"
+        },
+        "id": "targetSpell",
+        "kind": "chooseTargets",
+        "maximum": 1,
+        "minimum": 1
+       }
+      ],
+      "kind": "castingDeclaration"
+     },
+     "effects": [
+      {
+       "kind": "counterSpell",
+       "spell": {
+        "id": "targetSpell",
+        "kind": "chosenTarget"
+       }
+      }
+     ],
+     "kind": "spellAbility",
+     "source": {
+      "kind": "self"
+     }
+    }
+   ]
+  },
+  "Lotus Petal": {
+   "name": "Lotus Petal",
+   "typeLine": "Artifact",
+   "manaCost": "{0}",
+   "rules": [
+    {
+     "costs": [
+      {
+       "kind": "tap",
+       "object": {
+        "kind": "self"
+       }
+      },
+      {
+       "kind": "sacrificePermanent",
+       "permanent": {
+        "kind": "self"
+       }
+      }
+     ],
+     "effects": [
+      {
+       "kind": "addMana",
+       "mana": {
+        "amount": 1,
+        "kind": "chooseColor"
+       },
+       "player": {
+        "kind": "controllerOf",
+        "object": {
+         "kind": "self"
+        }
+       }
+      }
+     ],
+     "kind": "manaAbility",
+     "source": {
+      "kind": "self"
+     }
+    }
+   ]
+  },
+  "Ornithopter": {
+   "name": "Ornithopter",
+   "typeLine": "Artifact Creature — Thopter",
+   "manaCost": "{0}",
+   "power": "0",
+   "toughness": "2",
+   "rules": [
+    {
+     "ability": {
+      "kind": "flying"
+     },
+     "kind": "keywordAbility",
+     "source": {
+      "kind": "self"
+     }
+    }
+   ]
+  },
+  "Dark Ritual": {
+   "name": "Dark Ritual",
+   "typeLine": "Instant",
+   "manaCost": "{B}",
+   "rules": [
+    {
+     "effects": [
+      {
+       "kind": "addMana",
+       "mana": "{B}{B}{B}",
+       "player": {
+        "kind": "controllerOf",
+        "object": {
+         "kind": "self"
+        }
+       }
+      }
+     ],
+     "kind": "spellAbility",
+     "source": {
+      "kind": "self"
+     }
+    }
+   ]
+  },
+  "Sol Ring": {
+   "name": "Sol Ring",
+   "typeLine": "Artifact",
+   "manaCost": "{1}",
+   "rules": [
+    {
+     "costs": [
+      {
+       "kind": "tap",
+       "object": {
+        "kind": "self"
+       }
+      }
+     ],
+     "effects": [
+      {
+       "kind": "addMana",
+       "mana": "{C}{C}",
+       "player": {
+        "kind": "controllerOf",
+        "object": {
+         "kind": "self"
+        }
+       }
+      }
+     ],
+     "kind": "manaAbility",
+     "source": {
+      "kind": "self"
+     }
+    }
+   ]
+  },
+  "Frogmite": {
+   "name": "Frogmite",
+   "typeLine": "Artifact Creature — Frog",
+   "manaCost": "{4}",
+   "power": "2",
+   "toughness": "2",
+   "rules": [
+    {
+     "activeWhile": {
+      "kind": "inZone",
+      "object": {
+       "kind": "self"
+      },
+      "zone": {
+       "kind": "stackOrCast"
+      }
+     },
+     "kind": "staticAbility",
+     "modifiers": [
+      {
+       "amount": {
+        "kind": "countPermanents",
+        "player": {
+         "kind": "controllerOf",
+         "object": {
+          "kind": "self"
+         }
+        },
+        "where": {
+         "kind": "cardTypeContains",
+         "value": "Artifact"
+        }
+       },
+       "kind": "reduceOwnGenericCastingCost"
+      }
+     ],
+     "source": {
+      "kind": "self"
+     }
+    }
+   ]
+  },
+  "Gitaxian Probe": {
+   "name": "Gitaxian Probe",
+   "typeLine": "Sorcery",
+   "manaCost": "{U/P}",
+   "rules": [
+    {
+     "kind": "rulesMarker",
+     "source": {
+      "kind": "self"
+     },
+     "text": "({U/P} can be paid with either {U} or 2 life.)"
+    },
+    {
+     "declaration": {
+      "decisions": [
+       {
+        "candidates": {
+         "kind": "players"
+        },
+        "id": "targetZonePlayer",
+        "kind": "chooseTargets",
+        "maximum": 1,
+        "minimum": 1
+       }
+      ],
+      "kind": "castingDeclaration"
+     },
+     "effects": [
+      {
+       "kind": "lookAtHand",
+       "player": {
+        "id": "targetZonePlayer",
+        "kind": "chosenTarget"
+       },
+       "viewer": {
+        "kind": "controllerOf",
+        "object": {
+         "kind": "self"
+        }
+       }
+      },
+      {
+       "id": "lookedHand",
+       "kind": "bind",
+       "value": {
+        "kind": "cardsInZone",
+        "zone": {
+         "kind": "hand",
+         "player": {
+          "id": "targetZonePlayer",
+          "kind": "chosenTarget"
+         }
+        }
+       }
+      }
+     ],
+     "kind": "spellAbility",
+     "source": {
+      "kind": "self"
+     }
+    },
+    {
+     "effects": [
+      {
+       "count": {
+        "kind": "integer",
+        "value": 1
+       },
+       "kind": "drawCards",
+       "player": {
+        "kind": "controllerOf",
+        "object": {
+         "kind": "self"
+        }
+       }
+      }
+     ],
+     "kind": "spellAbility",
+     "source": {
+      "kind": "self"
+     }
+    }
+   ]
+  },
+  "Supreme Verdict": {
+   "name": "Supreme Verdict",
+   "typeLine": "Sorcery",
+   "manaCost": "{1}{W}{W}{U}",
+   "rules": [
+    {
+     "activeWhile": {
+      "kind": "inZone",
+      "object": {
+       "kind": "self"
+      },
+      "zone": {
+       "kind": "stack"
+      }
+     },
+     "kind": "staticAbility",
+     "modifiers": [
+      {
+       "kind": "cantBeCountered",
+       "object": {
+        "kind": "self"
+       }
+      }
+     ],
+     "source": {
+      "kind": "self"
+     }
+    },
+    {
+     "effects": [
+      {
+       "kind": "destroyPermanent",
+       "permanent": {
+        "kind": "eachPermanent",
+        "where": {
+         "kind": "cardTypeContains",
+         "value": "Creature"
+        }
+       }
+      }
+     ],
+     "kind": "spellAbility",
+     "source": {
+      "kind": "self"
+     }
+    }
+   ]
+  }
+ }
+}

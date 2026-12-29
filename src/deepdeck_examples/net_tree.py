@@ -89,7 +89,7 @@ from .net_planner import PASSES, _acting_card, _fold, _names
 from .net_playouts import PRIOR, Score, scores
 from .net_stack import LEAST_GAIN, Act, nothing_new, play_out, read_stack, seen_on, weigh
 from .net_store import NetStore, store_here
-from .net_value import NetValueAgent, _NoNet, _Ready, _Seat
+from .net_value import AT_HAND, NetValueAgent, _NoNet, _Ready, _Seat
 from .pending_stack import until_resolved
 
 V5 = "turn-tree-v5"
@@ -957,7 +957,11 @@ class TurnTreeAgent(NetValueAgent):
         planner = self.planner
         used = self._at[1].net if self._at is not None else None
         size = dropped = 0
-        for back, key in enumerate(reversed(list(planner._nets))):
+        whole = [k for k in reversed(planner._nets) if AT_HAND not in k]
+        small = [k for k in reversed(planner._nets) if AT_HAND in k]
+        # (a net of the cards at hand never takes the place of a whole one: the last is enough beside it)
+        ranked = [*enumerate(whole), *((i if not whole or not i else KEPT_NETS, k) for i, k in enumerate(small))]
+        for back, key in ranked:
             full = planner._nets[key][0]
             size += len(full.transitions)
             if not back or back < KEPT_NETS and size <= KEPT_TRANSITIONS:
@@ -1700,7 +1704,7 @@ class TurnTreeAgent(NetValueAgent):
             return None
         raw = decision.game.raw
         bare = Decision(decision.request_id, decision.player_id, decision.raw,
-                        type(decision.game)({**raw, "stack": []}, decision.player_id))
+                        type(decision.game)({**raw, "stack": [], "answered": raw["stack"] if _may_answer(decision) else []}, decision.player_id))
         try:
             seat = self._seat(bare)
             tree = self._tree(seat, decision)
@@ -1796,7 +1800,8 @@ class TurnTreeAgent(NetValueAgent):
                 below is not None and (str(below.get("controller")) != decision.player_id or below.get("abilityKind")):
             return None
         bare = Decision(decision.request_id, decision.player_id, decision.raw,
-                        type(decision.game)({**decision.game.raw, "stack": []}, decision.player_id))
+                        type(decision.game)({**decision.game.raw, "stack": [], "answered": stack if _may_answer(decision) else []},
+                                            decision.player_id))
         seat = self._seat(bare)
         tree = self._tree(seat, decision)
         root = dict(seat.marking)
@@ -1929,6 +1934,30 @@ def _aims(action: Action, item: Mapping[str, Any]) -> bool:
     """Whether the option targets that stack item, when it names one."""
     said = str(action.raw.get("targets") or "") + str(action.raw.get("decisions") or "")
     return "stackId" not in said or f"'{item.get('id')}'" in said
+
+
+def _may_answer(decision: Decision) -> bool:
+    """Whether I may have something to answer a spell with; with nothing, it is not worth a net. A card of my hand at
+    instant speed, with an untapped source of mana or another cost to pay, or an ability of a permanent (a land's answers no
+    spell). Generous: what is really legal is asked later."""
+    if not decision.deferred:
+        return any(a.kind != "passPriority" and not (a.raw.get("decisions") or {}).get("manaAbility") for a in decision.actions)
+    raw = decision.game.raw
+    me: Mapping[str, Any] = next((p for p in raw.get("players") or [] if str(p.get("id")) == decision.player_id), {})
+    mana = False
+    for held in me.get("battlefield") or []:
+        card = _definition(held)
+        kinds, line = {r.get("kind") for r in card.get("rules") or []}, str(card.get("typeLine") or "")
+        if "activatedAbility" in kinds and "Land" not in line and "Planeswalker" not in line:
+            return True
+        mana = mana or not held.get("tapped") and ("Land" in line or "manaAbility" in kinds)
+    for held in me.get("hand") or []:
+        card = _definition(held)
+        abilities = {(r.get("ability") or {}).get("kind") for r in card.get("rules") or []}
+        if ("Instant" in str(card.get("typeLine") or "") or "flash" in abilities) and \
+                (mana or "alternativeCost" in abilities or (card.get("manaCost") or "{0}") == "{0}"):
+            return True
+    return False
 
 
 def _same(a: DeckList, b: DeckList) -> bool:

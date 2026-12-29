@@ -16,9 +16,21 @@ from typing import Any
 from .graph import other
 from .petri_build_statics import IN_PLAY, READY
 from .petri_build_wards import WardsBuilder
-from .petri_ir import _is_type, _mana_value
+from .petri_ir import _free_lock, _is_type, _mana_value
 from .petri_kinds import in_play_places
-from .petri_net import BIG_GUARD, ORDER, Expr, Guard, Least, Lin, Transition, Unless, const, tokens
+from .petri_net import (
+    BIG_GUARD,
+    ORDER,
+    Expr,
+    Guard,
+    Least,
+    Lin,
+    Transition,
+    Unless,
+    const,
+    paid_first,
+    tokens,
+)
 from .petri_zones import PRIORITY_MOVES, STEPS, phase_place, sorcery_window
 
 FAMILY = "prohibition"
@@ -35,6 +47,50 @@ class LocksBuilder(WardsBuilder):
             for t in list(self.net.transitions.values()):
                 if t.side in sides or kind.startswith(("prohibitEnter", "prohibitUncast")):
                     self._lock(t, kind, there, side, modifier)
+
+    def free_locks(self) -> None:
+        """"If no mana was spent to cast it, counter that spell" (`_free_lock`): a cast that spends none is not made while
+        such a permanent is there. It would only be lost: the casts made for what they trigger are left out, as under
+        Chalice (`counter_locks`). Run once each cast has its cost, taxes included."""
+        for side in self.net.players:
+            for name, definition in sorted(self.definitions[side].items()):
+                for rule in definition.get("rules") or []:
+                    asked = _free_lock(rule) if isinstance(rule, Mapping) else None
+                    if asked is None:
+                        continue
+                    self.net.families[f"counter:{asked}ManaSpent"] += 1
+                    casters = [other(side)] if rule["event"].get("opponentOfSourceController") else \
+                        list(self.net.players) if rule["event"].get("anyPlayer") else self.event_sides(rule["event"], side)
+                    for t in list(self.net.transitions.values()):
+                        if t.side in casters:
+                            self._counter_free(t, f"{IN_PLAY}:{side}:{name}", asked)
+
+    def _counter_free(self, t: Transition, there: str, asked: str) -> None:
+        if t.kind != "cast":
+            if any(p == f"storm:{t.side}" for p, _ in t.outputs):  # a spell cast by what another one does
+                self.net.unclassified["counter:manaSpent:castByAnEffect"] += 1
+            return
+        spell = self.definitions[str(t.side)].get(str(t.card))
+        if spell is None or _is_type(spell, "Land") or "cantBeCountered" in repr(spell.get("rules")):
+            return
+        paid = {f"mana:{t.side}:{c}" for c in "WUBRG"} if asked == "colored" else {f"mana:{t.side}"}
+        pips = [w for p, w in t.inputs if p in paid]
+        cost = t.generic[1] if t.generic is not None else const(0)
+        if any((w.constant() or 0.0) > 0 for w in pips) or asked == "any" and (cost.constant() or 0.0) > 0:
+            return
+        none = Guard(there, "<=", const(0), FAMILY)
+        if any(w.constant() is None for w in pips) or not isinstance(cost, Lin) or asked == "colored" and cost.constant() is None:
+            self.net.unclassified["counter:manaSpent:amount"] += 1
+            return
+        if asked == "any":  # a cost that depends on the board counts as it is
+            least = float(BIG_GUARD)
+            t.guards = [*t.guards, none if cost.constant() is not None else Guard(there, "<=", Lin(
+                cost.const * least, tuple((k * least, p, False) for k, p, _ in cost.terms), floor=cost.floor * least), FAMILY)]
+            return
+        for color in "WUBRG" if (cost.constant() or 0.0) > 0 else "":  # a generic cost, paid with a colour
+            if (way := paid_first(t, color)) is not None:
+                self.net.add(replace(way, id=f"{t.id}@with{color}", guards=[*way.guards, Guard(there, ">=", const(1))]))
+        t.guards = [*t.guards, none]
 
     def _whose(self, side: str, modifier: Mapping[str, Any]) -> list[str]:
         """The players a static of `side`'s names, every one when it names none."""
