@@ -493,6 +493,548 @@
      }
     }
    ]
+  },
+  "Gisa, the Hellraiser": {
+   "name": "Gisa, the Hellraiser",
+   "typeLine": "Legendary Creature — Human Warlock",
+   "manaCost": "{3}{B}{B}",
+   "power": "4",
+   "toughness": "4",
+   "rules": [
+    {
+     "ability": {
+      "cost": {
+       "costs": [
+        {
+         "kind": "payMana",
+         "manaCost": "{2}"
+        },
+        {
+         "amount": {
+          "kind": "integer",
+          "value": 2
+         },
+         "kind": "payLife"
+        }
+       ],
+       "kind": "costSequence"
+      },
+      "kind": "ward"
+     },
+     "kind": "keywordAbility",
+     "source": {
+      "kind": "self"
+     }
+    },
+    {
+     "activeWhile": {
+      "kind": "inZone",
+      "object": {
+       "kind": "self"
+      },
+      "zone": {
+       "kind": "battlefield"
+      }
+     },
+     "kind": "staticAbility",
+     "modifiers": [
+      {
+       "kind": "modifyPowerToughness",
+       "objects": {
+        "controller": {
+         "kind": "controllerOf",
+         "object": {
+          "kind": "self"
+         }
+        },
+        "kind": "permanents",
+        "where": {
+         "kind": "or",
+         "operands": [
+          {
+           "kind": "subtypeContains",
+           "value": "Skeleton"
+          },
+          {
+           "kind": "subtypeContains",
+           "value": "Zombie"
+          }
+         ]
+        }
+       },
+       "power": {
+        "kind": "integer",
+        "value": 1
+       },
+       "toughness": {
+        "kind": "integer",
+        "value": 1
+       }
+      },
+      {
+       "keyword": "menace",
+       "kind": "grantKeyword",
+       "objects": {
+        "controller": {
+         "kind": "controllerOf",
+         "object": {
+          "kind": "self"
+         }
+        },
+        "kind": "permanents",
+        "where": {
+         "kind": "or",
+         "operands": [
+          {
+           "kind": "subtypeContains",
+           "value": "Skeleton"
+          },
+          {
+           "kind": "subtypeContains",
+           "value": "Zombie"
+          }
+         ]
+        }
+       }
+      }
+     ],
+     "source": {
+      "kind": "self"
+     }
+    },
+    {
+     "effects": [
+      {
+       "controller": {
+        "kind": "controllerOf",
+        "object": {
+         "kind": "self"
+        }
+       },
+       "kind": "createTokens",
+       "quantity": {
+        "kind": "integer",
+        "value": 2
+       },
+       "tapped": true,
+       "token": {
+        "abilities": [],
+        "colors": [
+         "Blue",
+         "Black"
+        ],
+        "power": {
+         "kind": "integer",
+         "value": 2
+        },
+        "subtypes": [
+         "Zombie",
+         "Rogue"
+        ],
+        "toughness": {
+         "kind": "integer",
+         "value": 2
+        },
+        "types": [
+         "Creature"
+        ]
+       }
+      }
+     ],
+     "event": {
+      "kind": "crimeCommitted",
+      "player": {
+       "kind": "controllerOf",
+       "object": {
+        "kind": "self"
+       }
+      }
+     },
+     "kind": "triggeredAbility",
+     "source": {
+      "kind": "self"
+     },
+     "triggerLimit": {
+      "id": "onceEachTurn:2",
+      "kind": "onceEachTurn"
+     }
+    }
+   ]
+  },
+  "Vein Ripper": {
+   "name": "Vein Ripper",
+   "typeLine": "Creature — Vampire Assassin",
+   "manaCost": "{3}{B}{B}{B}",
+   "power": "6",
+   "toughness": "5",
+   "rules": [
+    {
+     "ability": {
+      "kind": "flying"
+     },
+     "kind": "keywordAbility",
+     "source": {
+      "kind": "self"
+     }
+    },
+    {
+     "ability": {
+      "cost": {
+       "kind": "sacrificePermanent",
+       "where": {
+        "kind": "cardTypeContains",
+        "value": "Creature"
+       }
+      },
+      "kind": "ward"
+     },
+     "kind": "keywordAbility",
+     "source": {
+      "kind": "self"
+     }
+    },
+    {
+     "declaration": {
+      "decisions": [
+       {
+        "candidates": {
+         "kind": "players",
+         "where": {
+          "kind": "isOpponentOf",
+          "player": {
+           "kind": "controllerOf",
+           "object": {
+            "kind": "self"
+           }
+          }
+         }
+        },
+        "id": "targetPlayer",
+        "kind": "chooseTargets",
+        "maximum": 1,
+        "minimum": 1
+       }
+      ],
+      "kind": "castingDeclaration"
+     },
+     "effects": [
+      {
+       "amount": {
+        "kind": "integer",
+        "value": 2
+       },
+       "kind": "loseLife",
+       "player": {
+        "id": "targetPlayer",
+        "kind": "chosenTarget"
+       }
+      },
+      {
+       "amount": {
+        "kind": "integer",
+        "value": 2
+       },
+       "kind": "gainLife",
+       "player": {
+        "kind": "controllerOf",
+        "object": {
+         "kind": "self"
+        }
+       }
+      }
+     ],
+     "event": {
+      "kind": "permanentDied",
+      "where": {
+       "kind": "cardTypeContains",
+       "value": "Creature"
+      }
+     },
+     "kind": "triggeredAbility",
+     "source": {
+      "kind": "self"
+     }
+    }
+   ]
+  },
+  "Sheltered by Ghosts": {
+   "name": "Sheltered by Ghosts",
+   "typeLine": "Enchantment — Aura",
+   "manaCost": "{1}{W}",
+   "rules": [
+    {
+     "ability": {
+      "controller": {
+       "kind": "controllerOf",
+       "object": {
+        "kind": "self"
+       }
+      },
+      "kind": "enchant",
+      "where": {
+       "kind": "cardTypeContains",
+       "value": "Creature"
+      }
+     },
+     "kind": "keywordAbility",
+     "source": {
+      "kind": "self"
+     }
+    },
+    {
+     "declaration": {
+      "decisions": [
+       {
+        "candidates": {
+         "controller": {
+          "kind": "opponentsOf",
+          "player": {
+           "kind": "controllerOf",
+           "object": {
+            "kind": "self"
+           }
+          }
+         },
+         "kind": "permanents",
+         "where": {
+          "kind": "not",
+          "operand": {
+           "kind": "cardTypeContains",
+           "value": "Land"
+          }
+         }
+        },
+        "id": "targetPermanent",
+        "kind": "chooseTargets",
+        "maximum": 1,
+        "minimum": 1
+       }
+      ],
+      "kind": "castingDeclaration"
+     },
+     "effects": [
+      {
+       "kind": "exilePermanent",
+       "permanent": {
+        "id": "targetPermanent",
+        "kind": "chosenTarget"
+       },
+       "until": {
+        "kind": "sourceLeavesBattlefield"
+       }
+      }
+     ],
+     "event": {
+      "kind": "enterBattlefield",
+      "object": {
+       "kind": "self"
+      }
+     },
+     "kind": "triggeredAbility",
+     "source": {
+      "kind": "self"
+     }
+    },
+    {
+     "activeWhile": {
+      "kind": "inZone",
+      "object": {
+       "kind": "self"
+      },
+      "zone": {
+       "kind": "battlefield"
+      }
+     },
+     "kind": "staticAbility",
+     "modifiers": [
+      {
+       "kind": "modifyPowerToughness",
+       "objects": {
+        "attachment": {
+         "kind": "self"
+        },
+        "kind": "attachedPermanent"
+       },
+       "power": {
+        "kind": "integer",
+        "value": 1
+       },
+       "toughness": {
+        "kind": "integer",
+        "value": 0
+       }
+      },
+      {
+       "keyword": "lifelink",
+       "kind": "grantKeyword",
+       "objects": {
+        "attachment": {
+         "kind": "self"
+        },
+        "kind": "attachedPermanent"
+       }
+      },
+      {
+       "cost": {
+        "kind": "payMana",
+        "manaCost": "{2}"
+       },
+       "kind": "grantWard",
+       "objects": {
+        "attachment": {
+         "kind": "self"
+        },
+        "kind": "attachedPermanent"
+       }
+      }
+     ],
+     "source": {
+      "kind": "self"
+     }
+    }
+   ]
+  },
+  "Paladin's Arms": {
+   "name": "Paladin's Arms",
+   "typeLine": "Artifact — Equipment",
+   "manaCost": "{2}{W}",
+   "rules": [
+    {
+     "effects": [
+      {
+       "bind": "createdTokens",
+       "controller": {
+        "kind": "controllerOf",
+        "object": {
+         "kind": "self"
+        }
+       },
+       "kind": "createTokens",
+       "quantity": {
+        "kind": "integer",
+        "value": 1
+       },
+       "token": {
+        "abilities": [],
+        "colors": [],
+        "power": {
+         "kind": "integer",
+         "value": 1
+        },
+        "subtypes": [
+         "Hero"
+        ],
+        "toughness": {
+         "kind": "integer",
+         "value": 1
+        },
+        "types": [
+         "Creature"
+        ]
+       }
+      },
+      {
+       "attachment": {
+        "kind": "self"
+       },
+       "kind": "attachPermanent",
+       "to": {
+        "binding": "createdTokens",
+        "kind": "boundObjects"
+       }
+      }
+     ],
+     "event": {
+      "kind": "enterBattlefield",
+      "object": {
+       "kind": "self"
+      }
+     },
+     "keywordProvenance": {
+      "keyword": "job-select",
+      "parameters": {},
+      "part": 0,
+      "rulesSection": "702.182a",
+      "templateVersion": 1
+     },
+     "kind": "triggeredAbility",
+     "source": {
+      "kind": "self"
+     }
+    },
+    {
+     "activeWhile": {
+      "kind": "inZone",
+      "object": {
+       "kind": "self"
+      },
+      "zone": {
+       "kind": "battlefield"
+      }
+     },
+     "kind": "staticAbility",
+     "modifiers": [
+      {
+       "kind": "modifyPowerToughness",
+       "objects": {
+        "attachment": {
+         "kind": "self"
+        },
+        "kind": "attachedPermanent"
+       },
+       "power": {
+        "kind": "integer",
+        "value": 2
+       },
+       "toughness": {
+        "kind": "integer",
+        "value": 1
+       }
+      },
+      {
+       "cost": {
+        "kind": "payMana",
+        "manaCost": "{1}"
+       },
+       "kind": "grantWard",
+       "objects": {
+        "attachment": {
+         "kind": "self"
+        },
+        "kind": "attachedPermanent"
+       }
+      },
+      {
+       "kind": "addSubtype",
+       "objects": {
+        "attachment": {
+         "kind": "self"
+        },
+        "kind": "attachedPermanent"
+       },
+       "subtype": "Knight"
+      }
+     ],
+     "source": {
+      "kind": "self"
+     }
+    },
+    {
+     "ability": {
+      "costs": [
+       {
+        "kind": "payMana",
+        "manaCost": "{4}"
+       }
+      ],
+      "kind": "equip"
+     },
+     "kind": "keywordAbility",
+     "source": {
+      "kind": "self"
+     }
+    }
+   ]
   }
  }
 }

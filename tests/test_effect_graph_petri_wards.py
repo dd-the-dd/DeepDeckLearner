@@ -74,3 +74,31 @@ def test_its_controller_pays_nothing() -> None:
     net = build_petri_net([CARDS["Kappa Cannoneer"], CARDS["Lightning Bolt"], MOUNTAIN] * 6, [MOUNTAIN] * 20)
     aimed = [t for t in net.transitions.values() if t.side == "me" and t.provenance.get("target") == "Kappa Cannoneer"]
     assert not [t for t in aimed if "warded" in t.provenance]
+
+
+def test_mana_and_life_together() -> None:
+    net, marking = position("Gisa, the Hellraiser", mana=2)
+    assert not ways(net, marking, "Gisa, the Hellraiser")
+    net, marking = position("Gisa, the Hellraiser", mana=3)
+    after = net.fire(marking, ways(net, marking, "Gisa, the Hellraiser")[0])
+    assert after.get("lifeLost:me") == 2 and not after.get("mana:me")
+
+
+def test_a_payment_the_net_does_not_read_is_never_free() -> None:
+    net, marking = position("Vein Ripper", "Bear", mana=9)
+    assert net.unclassified["ward:sacrificePermanent"] and not ways(net, marking, "Vein Ripper")
+    assert ways(net, marking, "Bear")  # the other creature is still a target
+
+
+def test_a_ward_given_by_an_aura_or_an_equipment() -> None:
+    for name, link, kind, owed in (("Sheltered by Ghosts", "enchants:opponent:Sheltered by Ghosts:opponent:Bear+lifelink", "Bear+lifelink", 2),
+                                   ("Paladin's Arms", "carry:opponent:Paladin's Arms:Bear", "Bear", 1)):
+        for mana in (owed, owed + 1):
+            listed = {**CARDS, "Bear": BEAR}
+            net = build_petri_net([CARDS["Lightning Bolt"], MOUNTAIN] * 10, [listed[n] for n in (name, "Bear") for _ in range(4)] + [MOUNTAIN] * 12)
+            marking = initial_marking(net, active="me", step="main1", life=20)
+            marking |= {"mana:me": mana, "mana:me:R": mana, "hand:me": 1, "hand:me:Lightning Bolt": 1, "creatures:opponent": 1,
+                        "perms:opponent": 2, f"bf:opponent:{name}": 1, f"bf:opponent:{kind}": 1, link: 1}
+            assert bool(ways(net, marking, kind)) == (mana > owed)
+            assert ways(net, marking | {link: 0}, kind)  # worn by nothing: no ward
+        assert not any(k.startswith("ward:") for k in net.unclassified)

@@ -2634,7 +2634,7 @@ def _holder(card: Any) -> str:
 
 def _warded(net: PetriNet, step: Step | None) -> bool:
     """Whether the move pays mana or life for the ward of what it targets (a discard is one of `_plan_discards`)."""
-    return step is not None and net.transitions[step.transition].provenance.get("warded") in {"payMana", "payLife"}
+    return step is not None and net.transitions[step.transition].provenance.get("warded") in {"payMana", "payLife", "costSequence"}
 
 
 def _plan_discards(net: PetriNet, plan: Sequence[Step], step: Step | None) -> list[tuple[str | None, str, bool]]:
