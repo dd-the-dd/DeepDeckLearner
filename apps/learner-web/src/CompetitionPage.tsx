@@ -243,7 +243,7 @@ export default function CompetitionPage({ id, preview, english, onEnglish, onBac
       </section>}
     </header>
     {problems}
-    {overview.error && <Notice tone="error">Competition paused: {overview.error} Completed matches are preserved. Resume retries only an unfinished match.</Notice>}
+    {overview.error && <Notice tone="error">Competition paused: {overview.error} Completed matches are preserved.{!(errors.length && errors.every(m => m.attempts?.at(-1)?.error?.includes('ran out of memory'))) && ' Resume retries only an unfinished match.'}</Notice>}
     <PartError what="players" error={entrants.error} stale={!!entrants.value} retry={entrants.retry} />
     {over && bracket}
     <div className={`competition-now ${expanded || over ? 'is-stacked' : ''}`}>

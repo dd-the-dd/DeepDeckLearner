@@ -49,7 +49,7 @@ def _counted_entry(definition: Mapping[str, Any]) -> list[tuple[Mapping[str, Any
         for effect in rule.get("replacement") or []:
             if isinstance(effect, Mapping) and effect.get("kind") == "putEnteringCounters" and \
                     effect.get("counter") in {"+1/+1", "-1/-1"} and \
-                    any(k in repr(effect.get("count")) for k in ("'countCards'", "'countPermanents'")):
+                    any(k in repr(effect.get("count")) for k in ("'countCards'", "'countPermanents'", "'lifeGainedThisTurn'", "'lifeLostThisTurn'")):
                 out.append((effect["count"], 1 if effect["counter"] == "+1/+1" else -1))
     return out
 
@@ -62,7 +62,7 @@ def _reads_places(count: Any) -> bool:
         left, right = count.get("left"), count.get("right")
         return _reads_places(left) and _reads_places(right) and \
             (count["kind"] != "multiply" or "integer" in {(left or {}).get("kind"), (right or {}).get("kind")})
-    return count.get("kind") == "integer" or count.get("kind") in {"countCards", "countPermanents"} and _of_types(count.get("where"))
+    return count.get("kind") in {"integer", "lifeGainedThisTurn", "lifeLostThisTurn"} or count.get("kind") in {"countCards", "countPermanents"} and _of_types(count.get("where"))
 
 
 def _of_types(where: Any) -> bool:

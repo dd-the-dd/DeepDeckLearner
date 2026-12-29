@@ -268,7 +268,7 @@ def _hand_at_most(condition: Any) -> float | None:
 
 
 COUNTED = frozenset({"integer", "sumPowers", "countDistinctCardTypes", "countCards", "countPermanents", "countEventsThisTurn", "spellsCastThisTurn", "devotion", "boundValue",
-                     "countOpponentCounters", "countPlayerCounters", "add", "subtract", "multiply"})
+                     "countOpponentCounters", "countPlayerCounters", "lifeGainedThisTurn", "lifeLostThisTurn", "add", "subtract", "multiply"})
 """The quantities a condition may compare: what the net counts, and numbers."""
 
 
@@ -1043,6 +1043,10 @@ class StaticsBuilder(NamesBuilder):
             since = ((1.0, f"lostAtTurn:{q}", False),)
             return (Guard(f"lifeLost:{q}", ">=", Lin(n, since, floor=-1e9)),
                     Guard(f"lifeLost:{q}", "<=", Lin(n - 1, since, floor=-1e9)))
+        if left.get("kind") == "lifeGainedThisTurn":
+            since = ((1.0, self.net.place(f"gainedAtTurn:{q}", "rule", q, conserved=False), False),)
+            return (Guard(f"lifeGained:{q}", ">=", Lin(n, since, floor=-1e9)),
+                    Guard(f"lifeGained:{q}", "<=", Lin(n - 1, since, floor=-1e9)))
         if left.get("kind") == "countDistinctCardTypes" and (left.get("zone") or {}).get("kind") == "graveyard" \
                 and not left.get("where"):
             self.graveyard_type_counts.add(q)
