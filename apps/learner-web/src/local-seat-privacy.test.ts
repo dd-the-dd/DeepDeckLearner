@@ -56,6 +56,25 @@ test('a search grant shows this viewer the searched zone, and nobody else',()=>{
   expect(JSON.stringify(other.state!.ruleModifiers)).not.toContain('cardVisibility');
 });
 
+test('a seat that controls another answers for it and sees its hand, not its sideboard',()=>{
+  const raw=fixture();
+  raw.decision={...raw.decision!,playerId:'b',decidedByPlayerId:'a'};
+  raw.state!.ruleModifiers=[
+    {kind:'playerControl',controllerId:'a',playerId:'b',window:'nextTurn',pending:false,createdAt:1},
+    {kind:'cardVisibility',viewerId:'b',playerId:'b',zone:'library',cardInstanceIds:['b-library']},
+  ];
+  const controller=viewForLocalSeat(raw,'a');
+  expect(controller.decision?.id).toBe('choose-a');
+  expect(JSON.stringify(controller.state!.players![1].hand)).toContain('Private b-hand');
+  expect(JSON.stringify(controller.state!.players![1].library)).toContain('Private b-library');
+  expect(JSON.stringify(controller.state!.players![1].sideboard)).not.toContain('Private');
+  const controlled=viewForLocalSeat(raw,'b');
+  expect(controlled.decision).toBeNull();
+  expect(JSON.stringify(controlled.state!.players![1].hand)).toContain('Private b-hand');
+  expect(JSON.stringify(controlled.state!.players![0].hand)).not.toContain('Private');
+  expect(JSON.stringify(viewForLocalSeat(raw,'c').state!.players![1].hand)).not.toContain('Private');
+});
+
 test('the cast costs of a pending decision reach only the seat that decides',()=>{
   const raw={...fixture(),castCosts:{'cast:a-hand':'{1}{R}'}};
   expect(viewForLocalSeat(raw,'a').castCosts).toEqual({'cast:a-hand':'{1}{R}'});

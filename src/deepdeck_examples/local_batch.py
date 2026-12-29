@@ -211,7 +211,9 @@ class RecordingAgent(Agent):
                 "decision": {
                     "id": decision.request_id,
                     "kind": decision.kind,
-                    "playerId": decision.player_id,
+                    # Its own seat, unless the agent answers for a player it controls.
+                    "playerId": decision.raw.get("playerId") or decision.player_id,
+                    "decidedByPlayerId": decision.raw.get("decidedByPlayerId"),
                 },
             }
         )
@@ -638,7 +640,14 @@ def compact_view(view: dict[str, Any]) -> dict[str, Any]:
     if isinstance(decision, dict):
         compact_decision = {
             key: deepcopy(decision.get(key))
-            for key in ("id", "kind", "playerId", "choice", "sourceCardInstanceId")
+            for key in (
+                "id",
+                "kind",
+                "playerId",
+                "decidedByPlayerId",
+                "choice",
+                "sourceCardInstanceId",
+            )
             if decision.get(key) is not None
         }
     return {
@@ -781,7 +790,9 @@ HUMAN_DECISION_OBSERVATION_SECONDS = 0.25
 def _observation_interval(view: dict[str, Any], human_ids: Sequence[str]) -> float:
     if not human_ids:
         return AI_TABLE_OBSERVATION_SECONDS
-    if (view.get("decision") or {}).get("playerId") in human_ids:
+    decision = view.get("decision") or {}
+    # Under a control (Mindslaver), the controller answers, not the player asked.
+    if (decision.get("decidedByPlayerId") or decision.get("playerId")) in human_ids:
         return HUMAN_DECISION_OBSERVATION_SECONDS
     return HUMAN_TABLE_OBSERVATION_SECONDS
 

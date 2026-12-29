@@ -17,6 +17,7 @@ import { viewForLocalSeat } from './local-seat-privacy';
 import type { TargetPrompts } from './pixiInteraction';
 import { PositionBanner } from './PositionLoader';
 import type { PositionSummary } from './api';
+import { decidingPlayerId } from './playerControl';
 import { useLiveProgress, useWaitingSeconds } from './liveTable';
 import './local-seat-privacy.css';
 
@@ -43,6 +44,7 @@ export type EngineView = {
       id: string;
       name?: string;
       life?: number;
+      hasLost?: boolean;
       hand?: unknown[];
       library?: unknown[];
       graveyard?: unknown[];
@@ -65,7 +67,10 @@ export type EngineView = {
   decision?: {
     id: string;
     kind?: string;
+    /** The player it is made for. */
     playerId?: string;
+    /** The one who answers it, present only while they control that player. */
+    decidedByPlayerId?: string;
     prompt?: string;
     options?: EngineAction[];
     choice?: Record<string, unknown>;
@@ -213,7 +218,7 @@ export default function LocalPixiTable({ flags, deckVersionIds = [], humanPlayer
   const humans = humanPlayerIds ?? currentView?.state?.players?.filter(player => /^local-human(?:-\d+)?$/.test(player.id)).map(player => player.id) ?? [];
   const hotSeat = humans.length > 1;
   const viewerId = acknowledgedSeat?.sessionId === sessionId ? acknowledgedSeat.playerId : null;
-  const pendingPlayer = currentView?.decision?.playerId;
+  const pendingPlayer = decidingPlayerId(currentView?.decision);
   const nextHuman = pendingPlayer && humans.includes(pendingPlayer) ? pendingPlayer : null;
   const handover = hotSeat && (!viewerId || Boolean(error) || Boolean(nextHuman && nextHuman !== viewerId));
   // What the last click asked for, shown until the Engine answers it.
@@ -264,7 +269,7 @@ export default function LocalPixiTable({ flags, deckVersionIds = [], humanPlayer
     extra: Record<string, unknown> = {},
   ) => {
     if (busy) setNudge(count => count + 1);
-    if (!view || busy || handover || hotSeat && view.decision?.playerId !== viewerId) return;
+    if (!view || busy || handover || hotSeat && decidingPlayerId(view.decision) !== viewerId) return;
     setBusy(true);
     setSent(view.decision?.options?.find(option => option.id === actionId)?.label ?? "");
     setError("");
@@ -310,7 +315,7 @@ export default function LocalPixiTable({ flags, deckVersionIds = [], humanPlayer
 
   // "Attack all" / "Clear attackers": one Engine step per id, busy throughout.
   const submitSequence = useCallback(async (actionIds: string[]) => {
-    if (!view || busy || handover || hotSeat && view.decision?.playerId !== viewerId) return;
+    if (!view || busy || handover || hotSeat && decidingPlayerId(view.decision) !== viewerId) return;
     setBusy(true);
     setSent("Declaring attackers…");
     setError("");

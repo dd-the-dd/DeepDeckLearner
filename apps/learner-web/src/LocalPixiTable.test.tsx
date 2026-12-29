@@ -222,6 +222,23 @@ test('two humans explicitly hand over, remount the viewer, and never render the 
   expect(fetchMock.mock.calls.filter(([,init])=>init?.method==='POST')).toHaveLength(1);
 });
 
+test('a controlled decision goes to the seat that answers it',async()=>{
+  const seats=[
+    {id:'local-human',name:'Player 1',life:20,hand:[],library:[]},
+    {id:'local-human-2',name:'Player 2',life:20,hand:[],library:[]},
+  ];
+  const controlled={...view,state:{...view.state,players:seats},decision:{id:'priority:9',kind:'priority',playerId:'local-human-2',
+    decidedByPlayerId:'local-human',options:[{id:'pass:9',kind:'passPriority',label:'Pass priority'}]}};
+  const fetchMock=vi.fn((_input:RequestInfo|URL,_init?:RequestInit)=>response(controlled));
+  vi.stubGlobal('fetch',fetchMock);
+  render(<LocalPixiTable engineUrl="http://127.0.0.1:8897" sessionId={view.sessionId} humanPlayerIds={['local-human','local-human-2']} matchup="Shared-screen match" onClose={vi.fn()}/>);
+  await screen.findByRole('heading',{name:'Pass the screen to Player 1'});
+  fireEvent.click(screen.getByRole('button',{name:/I’m ready/}));
+  expect(await screen.findByTestId('controlled-seat')).toHaveTextContent('local-human');
+  fireEvent.click(screen.getByRole('button',{name:'Pass priority'}));
+  await waitFor(()=>expect(fetchMock.mock.calls.filter(([,init])=>init?.method==='POST')).toHaveLength(1));
+});
+
 test('a connection failure hides the hand and requires a new ready gesture after reconnecting',async()=>{
   let offline=false;
   const snapshot={...view,state:{...view.state,players:[...view.state.players,{id:'local-human-2',name:'Player 2',life:20,hand:[],library:[]}]}};

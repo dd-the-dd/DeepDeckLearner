@@ -1228,6 +1228,18 @@ def test_ai_only_tables_poll_the_session_view_less_often() -> None:
         )
         == local_batch.HUMAN_DECISION_OBSERVATION_SECONDS
     )
+    # A person who controls the agent answers for it, and an agent for the person.
+    controlled = {"decision": {"playerId": "batch-seat-1", "decidedByPlayerId": "batch-seat-2"}}
+    assert (
+        local_batch._observation_interval(controlled, ["batch-seat-2"])
+        == local_batch.HUMAN_DECISION_OBSERVATION_SECONDS
+    )
+    assert (
+        local_batch._observation_interval(controlled, ["batch-seat-1"])
+        == local_batch.HUMAN_TABLE_OBSERVATION_SECONDS
+    )
+    recorded = compact_view({"state": {"players": []}, **controlled})["decision"]
+    assert recorded == {"playerId": "batch-seat-1", "decidedByPlayerId": "batch-seat-2"}
     # The Engine keeps 512 spectator frames and one pass pages up to 4 x 128,
     # so the slower AI-only cadence cannot skip recorded frames.
     assert local_batch.AI_TABLE_OBSERVATION_SECONDS <= 0.5
