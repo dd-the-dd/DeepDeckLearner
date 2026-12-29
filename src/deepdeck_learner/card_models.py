@@ -114,7 +114,38 @@ def oracle_request(card: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _card_faces(card: dict[str, Any]) -> list[dict[str, Any]]:
+    faces = card.get("faces")
+    return [face for face in faces if isinstance(face, dict)] if isinstance(faces, list) else []
+
+
+def _has_power_toughness(face: dict[str, Any]) -> bool:
+    return face.get("power") is not None and face.get("toughness") is not None
+
+
+def _prints_power_toughness(type_line: object) -> bool:
+    line = str(type_line or "").casefold()
+    return "creature" in line or "vehicle" in line
+
+
+def _faces_without_stats(faces: list[dict[str, Any]]) -> bool:
+    """Whether a face lacks what its type prints. A planeswalker that transforms where it is
+    (Garruk Relentless) keeps its counters: its other face prints no loyalty."""
+
+    def walker(face: dict[str, Any]) -> bool:
+        return "planeswalker" in str(face.get("typeLine", "")).casefold()
+
+    front_loyalty = bool(faces) and walker(faces[0]) and faces[0].get("loyalty") is not None
+    return any(
+        (_prints_power_toughness(face.get("typeLine")) and not _has_power_toughness(face))
+        or (walker(face) and face.get("loyalty") is None and not front_loyalty)
+        for face in faces
+    )
+
+
 def requires_power_toughness(card: dict[str, Any]) -> bool:
+    """A card whose front face prints them. Those of a creature on the back only (a Saga that
+    becomes one) are its face's own, and the card has none."""
     type_line = str(card.get("typeLine", "")).casefold()
     if (
         bool(card.get("isToken"))
@@ -122,7 +153,7 @@ def requires_power_toughness(card: dict[str, Any]) -> bool:
         or type_line.startswith(("token ", "emblem", "dungeon"))
     ):
         return False
-    return "creature" in type_line or "vehicle" in type_line
+    return _prints_power_toughness(type_line.split("//")[0])
 
 
 def requires_loyalty(card: dict[str, Any]) -> bool:
@@ -145,17 +176,9 @@ def _two_faced(card: dict[str, Any]) -> bool:
 
 
 def requires_face_characteristics(card: dict[str, Any]) -> bool:
-    faces = card.get("faces")
+    faces = _card_faces(card)
     faces_are_complete = (
-        isinstance(faces, list)
-        and len(faces) >= 2
-        and bool(card.get("layout"))
-        and all(
-            not isinstance(face, dict)
-            or "planeswalker" not in str(face.get("typeLine", "")).casefold()
-            or face.get("loyalty") is not None
-            for face in faces
-        )
+        len(faces) >= 2 and bool(card.get("layout")) and not _faces_without_stats(faces)
     )
     return _two_faced(card) and not faces_are_complete
 
@@ -231,14 +254,8 @@ def enrich_card_characteristics(root: Path, cards: list[dict[str, Any]]) -> list
         )
         cached_has_faces = isinstance(cached, dict) and (
             bool(cached.get("layout"))
-            and isinstance(cached.get("faces"), list)
-            and len(cached["faces"]) >= 2
-            and all(
-                not isinstance(face, dict)
-                or "planeswalker" not in str(face.get("typeLine", "")).casefold()
-                or face.get("loyalty") is not None
-                for face in cached["faces"]
-            )
+            and len(_card_faces(cached)) >= 2
+            and not _faces_without_stats(_card_faces(cached))
         )
         if _recently_unavailable(cached):
             continue  # Neither the site nor Scryfall knew it lately: do not ask every match.
@@ -382,7 +399,11 @@ def enrich_card_characteristics(root: Path, cards: list[dict[str, Any]]) -> list
                 current["layout"] = facts["layout"]
             if isinstance(facts.get("faces"), list) and len(facts["faces"]) >= 2:
                 current["faces"] = facts["faces"]
+        faces = _card_faces(current)
         if requires_power_toughness(current):
+            if faces and not _has_power_toughness(current) and _has_power_toughness(faces[0]):
+                current["power"] = faces[0]["power"]
+                current["toughness"] = faces[0]["toughness"]
             if isinstance(facts, dict):
                 if current.get("power") is None and facts.get("power") is not None:
                     current["power"] = facts["power"]
