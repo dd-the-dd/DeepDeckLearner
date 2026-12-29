@@ -129,6 +129,10 @@ class Resources:
         self._ways: dict[tuple[object, ...], Way] = {}
         """Each way to cast a card, by all that tells it from the others but the cards it takes."""
         self.lands: dict[str, set[str]] = {q: set() for q in net.players}
+        self.enters: dict[str, dict[str, list[tuple[str, float]]]] = {q: {} for q in net.players}
+        """Per side, what each land comes into play with (a Saga's first lore counter)."""
+        self.finds: dict[str, dict[str, set[str]]] = {q: defaultdict(set) for q in net.players}
+        """Per side, the permanents that leave play to put a land of the library there, and the lands they can take."""
         untapped = {a for t in net.transitions.values() if t.kind == "pass" for a, b in t.transfers
                     if a.startswith("tapped:") and b.startswith("bf:")}
         for t in net.transitions.values():
@@ -137,6 +141,8 @@ class Resources:
                 continue
             if t.kind == "mana":
                 self._source(q, t, untapped)
+            elif t.kind == "activate":
+                self._finder(q, t)
             elif t.kind in ("cast", "land"):
                 prefix = f"hand:{q}:"
                 card = next((p[len(prefix):] for p, w in t.inputs if p.startswith(prefix) and w.constant() == 1), None)
@@ -144,6 +150,8 @@ class Resources:
                     continue
                 if t.kind == "land":
                     self.lands[q].add(card)
+                    self.enters[q].setdefault(card, [(p, n) for p, w in t.outputs if (n := w.constant()) and not p.startswith(
+                        (f"bf:{q}", f"tapped:{q}", "trig:"))])
                     continue
                 self._way(q, card, t)
                 self._burst(q, card, t)
@@ -165,7 +173,9 @@ class Resources:
         cast = [s for kinds in self.bursts.values() for sources in kinds.values() for s in sources]
         self._read = sorted({*self._read, *(p for s in (*cast, *(s for _, s in found)) for _, w in s.counted
                                             for _, p, _ in getattr(w, "terms", ())),
-                             *(g.place for s in cast for g in s.move.guards if g.family != "order")})
+                             *(g.place for s in cast for g in s.move.guards if g.family != "order"),
+                             *(p for _, s in found for g in s.move.guards if g.family != "order"
+                               for p in (g.place, *(x for _, x, _ in getattr(g.rhs, "terms", ()))))})
         self._raises = {q: {p.split(":", 2)[2] for side, s in found if side == q
                             for place in (*(p for _, w in s.counted for _, p, _ in getattr(w, "terms", ())),
                                           *(p for g in s.move.guards for p in (g.place, *(x for _, x, _ in getattr(g.rhs, "terms", ())))))
@@ -207,6 +217,17 @@ class Resources:
                         t.kind != "mana" or any(out == f"tapped:{q}:{kind}" for out, _ in t.outputs)):
                     once.discard(kind)
         return once
+
+    def _finder(self, q: str, t: Transition) -> None:
+        """A move that uses up a permanent and puts a card of the library in play: the permanent is worth the mana of
+        what it finds, so a land that makes none itself is as good a land for the turn as another."""
+        took = [p for p, w in t.inputs if (w.constant() or 0.0) >= 1]
+        came = {p.split(":", 2)[2] for p, _ in t.outputs if p.startswith((f"bf:{q}:", f"tapped:{q}:"))}
+        found = {p[len(f"lib:{q}:"):] for p in took if p.startswith(f"lib:{q}:")} & came
+        if found and not any(p == f"mana:{q}" for p in took):
+            for p in took:
+                if p.startswith(f"bf:{q}:") and (kind := p[len(f"bf:{q}:"):]) not in came:
+                    self.finds[q][kind] |= found
 
     def _source(self, q: str, t: Transition, untapped: set[str]) -> None:
         made = sum(w.constant() or 0.0 for p, w in t.outputs if p == f"mana:{q}") \
@@ -252,11 +273,18 @@ class Resources:
         return min(open_) if open_ else (self._printed(q, card) if self.costs[q].get(card) else self._means[q][2], 0)
 
     def _made(self, q: str, kind: str, marking: Mapping[str, float], lasting: bool) -> float:
-        """The most mana one permanent of `kind` makes at once, its conditions read at `marking`."""
-        return max((s.at(marking) for s in self.sources[q].get(kind, ()) if s.lasts == lasting
+        """The most mana one permanent of `kind` makes at once, its conditions read at `marking`; for one that leaves
+        play to find a land, what the best land still in the library makes (any it names, with a library not known)."""
+        own = max((s.at(marking) for s in self.sources[q].get(kind, ()) if s.lasts == lasting
                     and all(g.holds(marking) for g in s.move.guards if g.family != "order")
                     and all(marking.get(p, 0.0) >= w.value(marking) for p, w in s.move.reads
                             if not p.startswith(("phase:", "window:")))), default=0.0)
+        if not lasting or not (finds := self.finds[q].get(kind)):
+            return own
+        here = [c for c in finds if marking.get(f"lib:{q}:{c}", 0.0) >= 1]
+        if not here and any(p.startswith(f"lib:{q}:") and n > 0 for p, n in marking.items()):
+            return own
+        return max(own, *(self._made(q, c, marking, True) for c in here or finds if c not in self.finds[q]), 0.0)
 
     def cards(self, marking: Mapping[str, float], q: str) -> float:
         """The cards `q` has played, or will within the turns read, each by the time it counts."""
@@ -302,7 +330,8 @@ class Resources:
         if (n := marking.get(f"playable:{q}", 0.0) + sum(asked)) > 0:
             brief[""] = (n, marking.get(f"playableNext:{q}", 0.0) + asked[1])
         key = (q, mine, keeps, pool, drops, total, to_come, tuple(sorted(play.items())), tuple(sorted(ready.items())) if mine else (),
-               tuple(sorted(hand.items())), tuple(sorted(brief.items())), marking.get(f"lands:{q}", 0.0), self._taxes(marking))
+               tuple(sorted(hand.items())), tuple(sorted(brief.items())), marking.get(f"lands:{q}", 0.0), self._taxes(marking),
+               frozenset(c for kind in (*play, *hand) for c in self.finds[q].get(kind, ()) if c in library))
         found = self._memo.get(key)
         if found is None:
             if len(self._memo) >= 50_000:
@@ -402,6 +431,8 @@ class Resources:
                     lands_left -= 1.0
             elif card in self.lands[q]:
                 with_it = {**board, f"bf:{q}:{card}": board.get(f"bf:{q}:{card}", 0.0) + 1}
+                for place, k in self.enters[q].get(card, ()):
+                    with_it[place] = with_it.get(place, 0.0) + k
                 made = self._made(q, card, with_it, True)
                 if card in self._raises[q]:  # (a Locus more, the last Urza land: the others make more too)
                     made += sum(k * (self._made(q, kind, with_it, True) - self._made(q, kind, board, True))

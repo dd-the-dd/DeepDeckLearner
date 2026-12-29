@@ -95,7 +95,7 @@ damage count for less when the deck wins sooner another way.
 pieces, and the lands that pay for them, are among the next n cards" is a multivariate
 hypergeometric sum, with no sampling. A tutor in play (an activated ability, a Saga chapter) makes
 the piece certain at the turn it finds it, while a copy is left. A tutor in hand or in the library
-is another way to get the piece, at its own cost.
+is another way to get the piece, at its own cost, while the library holds a copy.
 
 Two kinds of line win without developing anything, so only their odds speak for them
 (`effect_graph/line_combos.py`, read from the cards, never from their names):
@@ -132,6 +132,11 @@ a fit. Colours are left out, an X is 0, and every card played counts the same.
 A card asks for more than mana, and the flow reads all of it: Force of Will takes a blue card of the hand with it,
 Daze needs an Island in play and puts it back in the hand, Archive Trap waits for a search, delve for a graveyard.
 The cards still to come are the library's own tokens.
+
+A land is worth the mana the net says it makes from the turn it is played. One that leaves play to find a land is
+worth the best land left for it to find, and one whose ability comes with a Saga's chapter makes its mana from that
+chapter on. A land drop not used is lost with the turn, so keeping a land must be worth something by itself: a land
+that costs another one (City of Traitors), a card that is also a spell, an attack that wins first.
 
 **What does not last** has no worth of its own: floating mana, cards that may be played from exile until a set
 time. It counts for what it can still do before its own deadline, with the mana there is until then, and nothing
@@ -352,8 +357,9 @@ known than the net keeps. One thread of the agent (`net_ahead.Ahead`) makes them
 - **A decision that needs a net still being made** waits for it when, judging by the last build, it will
   be ready within half the time left (`WAITING`); with a budget long enough it always is.
 - **`stale`.** Otherwise the position is weighed on the net made so far that knows most of the cards
-  seen, where the new card is one the net does not know: a creature counts with its body, anything else is not seen. Off, or with no earlier net,
-  Playbook v2 decides (`fallback.noNet`).
+  seen, where the new card is one the net does not know: a creature counts with its body, anything else is not seen. With no earlier net,
+  the net of the cards at hand is made at once: mine in every zone but the library, my deck's lands, and what the
+  opponent showed (`net.atHand`). When that is late too, or with `stale` off, `fallback.noNet`.
 - **`ponder`.** After the answer, a reading the clock cut goes on for up to two seconds, until the next
   decision. It changes no answer already given: the positions it reads are in the tables when a later
   decision meets them.

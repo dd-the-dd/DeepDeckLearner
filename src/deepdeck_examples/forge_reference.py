@@ -24,7 +24,7 @@ from .equity import (
     DeckPlan,
     ZoneValuer,
 )
-from .loop_shortcut import loop_shortcut_response
+from .loop_shortcut import CastPile, LoopMeter, loop_shortcut_response
 from .repeat_guard import RepeatGuard
 from .rule_language import normalize_card_roles
 from .strategic_graph import (
@@ -334,6 +334,9 @@ class ForgeReferenceAgent(Agent):
         self.last_decision_explanation: dict[str, object] | None = None
         # Drops actions that only bring the game back to a state already met.
         self._repeat_guard = RepeatGuard()
+        # What one cycle of a loop brings: how many cycles win, or are affordable.
+        self._loop_meter = LoopMeter()
+        self._cast_pile = CastPile()
         # The matchup playbook (`deepdeck_examples.playbook`): None plays the reference alone.
         self._playbook: PlaybookLibrary | None = None
         self._playbook_states: dict[str, PlaybookState] = {}
@@ -440,9 +443,12 @@ class ForgeReferenceAgent(Agent):
     async def _make_decision(self, decision: Decision) -> DecisionResponse:
         # Every decision records its own explanation; never leave the previous one.
         self.last_decision_explanation = None
-        if (loop_answer := loop_shortcut_response(decision)) is not None:
-            # The Engine found a repeating loop: shortcut it with the maximum
-            # count, or accept the opponent's count with every breakpoint.
+        self._loop_meter.observe(decision)
+        self._cast_pile.observe(decision)
+        loop_answer = loop_shortcut_response(decision, self._loop_meter, self._cast_pile)
+        if loop_answer is not None:
+            # The Engine found a repeating loop: shortcut it with the count that wins (the
+            # maximum when unknown), or accept the opponent's count with every breakpoint.
             self.last_decision_explanation = {
                 "kind": decision.kind,
                 "choice": loop_answer.action_id,
@@ -740,7 +746,11 @@ class ForgeReferenceAgent(Agent):
             for action in self._strategic_actions(decision)
             if action.kind != PROPOSE_LOOP_SHORTCUT
         ]
-        actions = self._repeat_guard.allowed(decision, offered)
+        if ruinous := self._loop_meter.too_long(decision):
+            offered = [a for a in offered if a.label not in ruinous] or offered
+        actions = self._cast_pile.choices(decision) or self._repeat_guard.allowed(
+            decision, offered, one_at_a_time=self._cast_pile.one_at_a_time(decision)
+        )
         valuer = (
             self._valuer(decision)
             if self._cast_equity or any(action.kind == "activateAbility" for action in actions)
@@ -771,6 +781,7 @@ class ForgeReferenceAgent(Agent):
             return self._safe_default(decision)
         selected = self._choose_scored(decision, scores, kind="priority")
         self._repeat_guard.record(decision, selected)
+        self._cast_pile.record(decision, selected)
         if cast_scores and valuer is not None and self.last_decision_explanation is not None:
             # Same unit as surveil and blocks: each cast, the land drop and passing.
             self.last_decision_explanation["valueModel"] = "equity/v1"

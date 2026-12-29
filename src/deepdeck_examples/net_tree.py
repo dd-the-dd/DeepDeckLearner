@@ -53,6 +53,8 @@ from typing import Any
 
 from deepdeck_agent import Action, Agent, Decision, DecisionResponse, Game
 
+from oracle_ai.decision_choices import LOOP_SHORTCUT_ITERATIONS, PROPOSE_LOOP_SHORTCUT
+
 from .effect_graph.holdings import Holdings
 from .effect_graph.petri_ir import _dig, _wished
 from .effect_graph.petri_marking import ONCE_PER_TURN_FLAGS
@@ -63,6 +65,7 @@ from .effect_graph.scenarios import PLAYS, Choice, Line
 from .effect_graph.search import Step, marking_key
 from .effect_graph.turn_tree import Bras, Depense, Partie, Suivie, TurnTree
 from .effect_graph.win_share import EPS, OutOfTime
+from .loop_shortcut import LoopMeter, loop_shortcut_response
 from .net_adversary import AdversarialPlannerAgent, _card_name
 from .net_ahead import Job
 from .net_mulligan import HAND, SMALLEST, OpeningHands, clearly_worse
@@ -377,6 +380,8 @@ class TurnTreeAgent(NetValueAgent):
         """The opponent's cards seen in this game: by front name, the most copies at once and the card."""
         self._earlier: dict[str, tuple[int, Mapping[str, Any]]] = {}
         """The same for the earlier games against this opponent ("discover")."""
+        self._meter = LoopMeter()
+        """What one cycle of the loop I play brings (the Engine may replay it)."""
         self.tree: dict[str, Any] | None = None
         """What the last decision's playouts said."""
         self._looked: tuple[int, str] | None = None
@@ -515,6 +520,7 @@ class TurnTreeAgent(NetValueAgent):
         asked = Decision("opening", "me", {"id": "opening", "kind": "priority", "playerId": "me", "options": []}, Game(raw, "me"))
         self._started, self._budget = time.perf_counter(), 1000 * MULLIGAN_SECONDS
         assumed, planner.assumed = planner.assumed, []  # (the net of my deck alone)
+        self.parts = False  # (and all of it: the draws are weighed)
         try:
             with self.ahead.held():
                 seat = self._seat(asked)
@@ -528,11 +534,16 @@ class TurnTreeAgent(NetValueAgent):
         except _NoNet:
             self.value_counters["mulligan.noNet"] += 1
         finally:
+            self.parts = True
             planner.assumed = assumed
 
     async def _answer(self, decision: Decision) -> DecisionResponse:
         if decision.deferred and not self.planner._deck:
             await decision.list_all()  # (Playbook v2 decides)
+        if (decision.choice or {}).get("decisionId") == LOOP_SHORTCUT_ITERATIONS and self.planner._line is None:
+            counted = loop_shortcut_response(decision, self._meter)
+            if counted is not None:
+                return counted
         planned = self.planner.counters["planned.spellColours"]
         response = await super()._answer(decision)
         if (decision.choice or {}).get("kind") == "cardSelection":
@@ -915,6 +926,7 @@ class TurnTreeAgent(NetValueAgent):
     async def make_decision(self, decision: Decision) -> DecisionResponse:
         self.tree = self._at = None
         began = time.perf_counter()
+        self._meter.observe(decision)
         try:
             self._learn(decision.game.raw, decision.player_id)
         except Exception as error:  # noqa: BLE001 - the cards seen are enough to play
@@ -1175,13 +1187,14 @@ class TurnTreeAgent(NetValueAgent):
                               {k: tuple(moves[k].steps) for k in kept})
         if means is None:
             self.value_counters["tree.short"] += 1
-            return self._gone_for(choice, list(moves.values()), all_in, tree, root, decision)  # (the scores so far)
+            return self._gone_for(replace(choice, best=self._first(choice.lines, root, self._drops(seat.net, choice.lines))),
+                                  list(moves.values()), all_in, tree, root, decision)  # (the scores so far)
         # a move that was not followed keeps its first score, on the playouts' scale
         moved = statistics.mean(means.values()) - statistics.mean(moves[k].value for k in kept)
         lines = [replace(li, value=means[k], weighed=True) if k in means else replace(li, value=li.value + moved)
                  for k, li in moves.items()]
-        drops = {id(li) for li in lines if any(seat.net.transitions[x.transition].kind == "land" for x in li.steps)}
-        return self._gone_for(replace(choice, lines=lines, best=self._first(lines, root, drops)), lines, all_in, tree, root, decision)
+        return self._gone_for(replace(choice, lines=lines, best=self._first(lines, root, self._drops(seat.net, lines))),
+                              lines, all_in, tree, root, decision)
 
     def _gone_for(self, choice: Choice, lines: list[Line], all_in: _AllIn | None, tree: TurnTree, root: dict[str, float],
                   decision: Decision) -> Choice:
@@ -1213,7 +1226,7 @@ class TurnTreeAgent(NetValueAgent):
             return choice
         self.value_counters["allIn.scored"] += 1
         new = [weighed.get(id(li), li) for li in lines]
-        return replace(choice, lines=new, best=self._first(new, root))
+        return replace(choice, lines=new, best=self._first(new, root, self._drops(tree.net, new)))
 
     def _all_in(self, tree: TurnTree, decision: Decision, root: dict[str, float]) -> _AllIn | None:
         """This turn played to its end, everything played: the mana first, then what draws (`TurnTree.fougue`), each game
@@ -1303,6 +1316,11 @@ class TurnTreeAgent(NetValueAgent):
                                    steps=game.steps[skip:] if game.steps else None))
         return out
 
+    @staticmethod
+    def _drops(net: PetriNet, lines: Sequence[Line]) -> set[int]:
+        """The ids of the lines that play a land."""
+        return {id(li) for li in lines if any(net.transitions[x.transition].kind == "land" for x in li.steps)}
+
     def _postponed(self, tree: TurnTree, seat: _Seat, lines: list[Line]) -> set[int]:
         """The ids of the lines whose chosen number only sits between two that matter (`relevant`)."""
         taxes = {int(x["taxe"]) for x in tree.contres["opponent"].values() if x["taxe"]}
@@ -1321,12 +1339,13 @@ class TurnTreeAgent(NetValueAgent):
         """`choice` with the best way found to go on from each of my first moves: the turn is searched as a whole (a
         land, then the creature it pays for), the most promising position first, until its share of the clock is spent.
         A position is worth what it is once my turn is over: a land kept in hand and mana not spent are lost. The moves
-        are scored one by one, so whatever is read when the time is up counts: one way to play each card first, which
-        may take more than the search's share of the clock, then the others. The playouts refine the scores."""
+        are scored one by one, so whatever is read when the time is up counts: one way to play each card first, however
+        little time is left (a few milliseconds each: with none of them read, all there is to do is to pass and lose the
+        turn's land), then the others. The playouts refine the scores."""
         net, e = seat.net, tree.e
         held = [li for li in choice.lines if self._waits(net, li)]
         began = time.perf_counter()
-        until, end = began + self._left() * TURN_SHARE, began + max(0.0, self._left())
+        until = began + self._left() * TURN_SHARE
         tree.compte(root)
         over = tree.acquis(root, root, "me")
         idle = max((li.value for li in held), default=over)
@@ -1341,12 +1360,12 @@ class TurnTreeAgent(NetValueAgent):
         seen = {marking_key(root)}
         count = itertools.count()
         ahead: list[tuple[float, int, Line, float]] = [(0.0, next(count), Line((), root, "", value=idle), over)]
-        e.deadline = end
+        e.deadline = None
         try:
             while ahead:
                 _, _, line, worth = heapq.heappop(ahead)
                 for reached, new in tree.au_fur(e.seat("me"), line.position, "me", root):
-                    e.deadline = end if new and not line.steps else until
+                    e.deadline = None if new and not line.steps else until
                     for gain, _, steps, after, hope in reached:
                         moves = (*line.steps, *steps)
                         known = read.get(names := played(moves))
@@ -1536,6 +1555,14 @@ class TurnTreeAgent(NetValueAgent):
 
     async def _priority(self, decision: Decision) -> DecisionResponse:
         stack = decision.game.raw.get("stack") or []
+        offer = decision.first(PROPOSE_LOOP_SHORTCUT)
+        if offer is not None and not stack and (cycles := self._meter.lethal(decision)):
+            # the cycles just played, played on, take their last life: nothing is left to search
+            self._plan = self.planner._line = None
+            self.value_counters["loop.lethal"] += 1
+            self._explanation = {"kind": decision.kind, "choice": offer.label,
+                                 "reason": f"{offer.label}: {cycles} more cycles win.", "netPlan": {"model": V5}}
+            return decision.choose(offer)
         if stack and str(stack[-1].get("controller")) != decision.player_id:
             answer = await self._answered(decision, stack)
             if answer is not None:
