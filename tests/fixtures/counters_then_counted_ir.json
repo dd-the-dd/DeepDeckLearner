@@ -1,0 +1,408 @@
+{
+ "cards": {
+  "The One Ring": {
+   "name": "The One Ring",
+   "typeLine": "Legendary Artifact",
+   "manaCost": "{4}",
+   "rules": [
+    {
+     "ability": {
+      "kind": "indestructible"
+     },
+     "kind": "keywordAbility",
+     "source": {
+      "kind": "self"
+     }
+    },
+    {
+     "condition": {
+      "kind": "wasCast",
+      "object": {
+       "kind": "self"
+      }
+     },
+     "effects": [
+      {
+       "duration": {
+        "kind": "untilNextTurn",
+        "player": {
+         "kind": "controllerOf",
+         "object": {
+          "kind": "self"
+         }
+        }
+       },
+       "from": [
+        "everything"
+       ],
+       "kind": "grantPlayerProtection",
+       "player": {
+        "kind": "controllerOf",
+        "object": {
+         "kind": "self"
+        }
+       }
+      }
+     ],
+     "event": {
+      "kind": "enterBattlefield",
+      "object": {
+       "kind": "self"
+      }
+     },
+     "kind": "triggeredAbility",
+     "source": {
+      "kind": "self"
+     }
+    },
+    {
+     "effects": [
+      {
+       "amount": {
+        "counter": "burden",
+        "kind": "countCounters",
+        "object": {
+         "kind": "self"
+        }
+       },
+       "kind": "loseLife",
+       "player": {
+        "kind": "controllerOf",
+        "object": {
+         "kind": "self"
+        }
+       }
+      }
+     ],
+     "event": {
+      "kind": "stepBegan",
+      "player": {
+       "kind": "controllerOf",
+       "object": {
+        "kind": "self"
+       }
+      },
+      "step": "upkeep"
+     },
+     "kind": "triggeredAbility",
+     "source": {
+      "kind": "self"
+     }
+    },
+    {
+     "costs": [
+      {
+       "kind": "tap",
+       "object": {
+        "kind": "self"
+       }
+      }
+     ],
+     "declaration": {
+      "decisions": [],
+      "kind": "castingDeclaration"
+     },
+     "effects": [
+      {
+       "count": {
+        "kind": "integer",
+        "value": 1
+       },
+       "counter": "burden",
+       "kind": "putCounters",
+       "permanent": {
+        "kind": "self"
+       }
+      },
+      {
+       "count": {
+        "counter": "burden",
+        "kind": "countCounters",
+        "object": {
+         "kind": "self"
+        }
+       },
+       "kind": "drawCards",
+       "player": {
+        "kind": "controllerOf",
+        "object": {
+         "kind": "self"
+        }
+       }
+      }
+     ],
+     "kind": "activatedAbility",
+     "source": {
+      "kind": "self"
+     }
+    }
+   ]
+  },
+  "Aria of Flame": {
+   "name": "Aria of Flame",
+   "typeLine": "Enchantment",
+   "manaCost": "{2}{R}",
+   "rules": [
+    {
+     "effects": [
+      {
+       "bind": "quantifiedPlayer",
+       "effects": [
+        {
+         "amount": {
+          "kind": "integer",
+          "value": 10
+         },
+         "kind": "gainLife",
+         "player": {
+          "id": "quantifiedPlayer",
+          "kind": "boundValue"
+         }
+        }
+       ],
+       "kind": "forEachPlayer",
+       "players": {
+        "kind": "opponentsOf",
+        "player": {
+         "kind": "controllerOf",
+         "object": {
+          "kind": "self"
+         }
+        }
+       }
+      }
+     ],
+     "event": {
+      "kind": "enterBattlefield",
+      "object": {
+       "kind": "self"
+      }
+     },
+     "kind": "triggeredAbility",
+     "source": {
+      "kind": "self"
+     }
+    },
+    {
+     "declaration": {
+      "decisions": [
+       {
+        "candidates": {
+         "kind": "union",
+         "sets": [
+          {
+           "kind": "players"
+          },
+          {
+           "kind": "permanents",
+           "where": {
+            "kind": "cardTypeContains",
+            "value": "Planeswalker"
+           }
+          }
+         ]
+        },
+        "id": "targetDamageable",
+        "kind": "chooseTargets",
+        "maximum": 1,
+        "minimum": 1
+       }
+      ],
+      "kind": "castingDeclaration"
+     },
+     "effects": [
+      {
+       "count": {
+        "kind": "integer",
+        "value": 1
+       },
+       "counter": "verse",
+       "kind": "putCounters",
+       "permanent": {
+        "kind": "self"
+       }
+      },
+      {
+       "amount": {
+        "counter": "verse",
+        "kind": "countCounters",
+        "object": {
+         "kind": "self"
+        }
+       },
+       "kind": "dealDamage",
+       "recipient": {
+        "id": "targetDamageable",
+        "kind": "chosenTarget"
+       },
+       "source": {
+        "kind": "self"
+       }
+      }
+     ],
+     "event": {
+      "kind": "spellCast",
+      "player": {
+       "kind": "controllerOf",
+       "object": {
+        "kind": "self"
+       }
+      },
+      "where": {
+       "kind": "or",
+       "operands": [
+        {
+         "kind": "cardTypeContains",
+         "value": "Instant"
+        },
+        {
+         "kind": "cardTypeContains",
+         "value": "Sorcery"
+        }
+       ]
+      }
+     },
+     "kind": "triggeredAbility",
+     "source": {
+      "kind": "self"
+     }
+    }
+   ]
+  },
+  "Insight Engine": {
+   "name": "Insight Engine",
+   "typeLine": "Artifact",
+   "manaCost": "{2}{U}",
+   "rules": [
+    {
+     "costs": [
+      {
+       "kind": "payMana",
+       "manaCost": "{2}"
+      },
+      {
+       "kind": "tap",
+       "object": {
+        "kind": "self"
+       }
+      }
+     ],
+     "declaration": {
+      "decisions": [],
+      "kind": "castingDeclaration"
+     },
+     "effects": [
+      {
+       "count": {
+        "kind": "integer",
+        "value": 1
+       },
+       "counter": "charge",
+       "kind": "putCounters",
+       "permanent": {
+        "kind": "self"
+       }
+      },
+      {
+       "count": {
+        "counter": "charge",
+        "kind": "countCounters",
+        "object": {
+         "kind": "self"
+        }
+       },
+       "kind": "drawCards",
+       "player": {
+        "kind": "controllerOf",
+        "object": {
+         "kind": "self"
+        }
+       }
+      }
+     ],
+     "kind": "activatedAbility",
+     "source": {
+      "kind": "self"
+     }
+    }
+   ]
+  },
+  "Assemble the Legion": {
+   "name": "Assemble the Legion",
+   "typeLine": "Enchantment",
+   "manaCost": "{3}{R}{W}",
+   "rules": [
+    {
+     "effects": [
+      {
+       "count": {
+        "kind": "integer",
+        "value": 1
+       },
+       "counter": "muster",
+       "kind": "putCounters",
+       "permanent": {
+        "kind": "self"
+       }
+      },
+      {
+       "controller": {
+        "kind": "controllerOf",
+        "object": {
+         "kind": "self"
+        }
+       },
+       "kind": "createTokens",
+       "quantity": {
+        "counter": "muster",
+        "kind": "countCounters",
+        "object": {
+         "kind": "self"
+        }
+       },
+       "token": {
+        "abilities": [
+         {
+          "kind": "haste"
+         }
+        ],
+        "colors": [
+         "Red",
+         "White"
+        ],
+        "power": {
+         "kind": "integer",
+         "value": 1
+        },
+        "subtypes": [
+         "Soldier"
+        ],
+        "toughness": {
+         "kind": "integer",
+         "value": 1
+        },
+        "types": [
+         "Creature"
+        ]
+       }
+      }
+     ],
+     "event": {
+      "kind": "stepBegan",
+      "player": {
+       "kind": "controllerOf",
+       "object": {
+        "kind": "self"
+       }
+      },
+      "step": "upkeep"
+     },
+     "kind": "triggeredAbility",
+     "source": {
+      "kind": "self"
+     }
+    }
+   ]
+  }
+ }
+}

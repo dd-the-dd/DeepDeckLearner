@@ -26,6 +26,7 @@ from .petri_ir import (
     _bends_earth,
     _copied_keywords,
     _counter_unless,
+    _counters_put_before,
     _dig,
     _earthbent,
     _effect_paths,
@@ -372,7 +373,7 @@ class EffectsBuilder(StaticsBuilder):
         try:
             return self._effect_arcs(side, name, index)
         finally:
-            self._scope = None
+            self._scope, self._put_before = None, {}
 
     def _unless_controls(self, amount: Expr, owner: str, where: Any) -> Expr:
         """A player's loss for "each opponent who controls no <permanent>" (a `filterPlayers`
@@ -465,6 +466,7 @@ class EffectsBuilder(StaticsBuilder):
                 at = str(edge.get("provenance", {}).get("path", ""))
                 gate = _x_gate(ability_card, at) or self._branch_taken(ability_card, at, side)
                 n_in, n_out = len(inputs), len(outputs)
+                self._put_before = _counters_put_before(ability_card.get("rules"), at)
                 yield edge
                 if gate is not None:
                     inputs[n_in:] = [(p, Least(w, gate)) for p, w in inputs[n_in:]]
