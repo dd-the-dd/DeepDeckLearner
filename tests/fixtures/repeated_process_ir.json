@@ -1,0 +1,768 @@
+{
+ "cards": {
+  "Grindstone": {
+   "name": "Grindstone",
+   "typeLine": "Artifact",
+   "manaCost": "{1}",
+   "rules": [
+    {
+     "costs": [
+      {
+       "kind": "payMana",
+       "manaCost": "{3}"
+      },
+      {
+       "kind": "tap",
+       "object": {
+        "kind": "self"
+       }
+      }
+     ],
+     "declaration": {
+      "decisions": [
+       {
+        "candidates": {
+         "kind": "players"
+        },
+        "id": "targetPlayer",
+        "kind": "chooseTargets",
+        "maximum": 1,
+        "minimum": 1
+       }
+      ],
+      "kind": "castingDeclaration"
+     },
+     "effects": [
+      {
+       "effects": [
+        {
+         "bind": "actionResult:0",
+         "count": {
+          "kind": "integer",
+          "value": 2
+         },
+         "kind": "mill",
+         "player": {
+          "id": "targetPlayer",
+          "kind": "chosenTarget"
+         }
+        },
+        {
+         "condition": {
+          "kind": "compare",
+          "left": {
+           "function": "mostCommon",
+           "kind": "aggregateObjects",
+           "objects": {
+            "binding": "actionResult:0",
+            "kind": "boundObjects"
+           },
+           "property": "colors"
+          },
+          "operator": ">=",
+          "right": {
+           "kind": "integer",
+           "value": 2
+          }
+         },
+         "else": [],
+         "kind": "conditional",
+         "then": [
+          {
+           "kind": "repeatProcess",
+           "process": "repeatedProcess"
+          }
+         ]
+        }
+       ],
+       "kind": "repeatableProcess",
+       "process": "repeatedProcess"
+      }
+     ],
+     "kind": "activatedAbility",
+     "source": {
+      "kind": "self"
+     }
+    }
+   ]
+  },
+  "Grist, the Hunger Tide": {
+   "name": "Grist, the Hunger Tide",
+   "typeLine": "Legendary Planeswalker — Grist",
+   "manaCost": "{1}{B}{G}",
+   "rules": [
+    {
+     "activationCondition": {
+      "kind": "sorceryTiming"
+     },
+     "activationLimit": {
+      "id": "loyaltyAbility",
+      "kind": "oncePerTurn"
+     },
+     "costs": [
+      {
+       "amount": {
+        "kind": "integer",
+        "value": 1
+       },
+       "kind": "payLoyalty",
+       "object": {
+        "kind": "self"
+       }
+      }
+     ],
+     "declaration": {
+      "decisions": [],
+      "kind": "castingDeclaration"
+     },
+     "effects": [
+      {
+       "effects": [
+        {
+         "controller": {
+          "kind": "controllerOf",
+          "object": {
+           "kind": "self"
+          }
+         },
+         "kind": "createTokens",
+         "quantity": {
+          "kind": "integer",
+          "value": 1
+         },
+         "token": {
+          "abilities": [],
+          "colors": [
+           "Black",
+           "Green"
+          ],
+          "power": {
+           "kind": "integer",
+           "value": 1
+          },
+          "subtypes": [
+           "Insect"
+          ],
+          "toughness": {
+           "kind": "integer",
+           "value": 1
+          },
+          "types": [
+           "Creature"
+          ]
+         }
+        },
+        {
+         "bind": "actionResult:1",
+         "count": {
+          "kind": "integer",
+          "value": 1
+         },
+         "kind": "mill",
+         "player": {
+          "kind": "controllerOf",
+          "object": {
+           "kind": "self"
+          }
+         }
+        },
+        {
+         "condition": {
+          "kind": "compare",
+          "left": {
+           "kind": "countObjects",
+           "objects": {
+            "kind": "filterObjects",
+            "objects": {
+             "binding": "actionResult:1",
+             "kind": "boundObjects"
+            },
+            "where": {
+             "kind": "subtypeContains",
+             "value": "Insect"
+            }
+           }
+          },
+          "operator": ">=",
+          "right": {
+           "kind": "integer",
+           "value": 1
+          }
+         },
+         "else": [],
+         "kind": "conditional",
+         "then": [
+          {
+           "count": {
+            "kind": "integer",
+            "value": 1
+           },
+           "counter": "loyalty",
+           "kind": "putCounters",
+           "permanent": {
+            "kind": "self"
+           }
+          },
+          {
+           "kind": "repeatProcess",
+           "process": "repeatedProcess"
+          }
+         ]
+        }
+       ],
+       "kind": "repeatableProcess",
+       "process": "repeatedProcess"
+      }
+     ],
+     "kind": "activatedAbility",
+     "source": {
+      "kind": "self"
+     }
+    },
+    {
+     "activationCondition": {
+      "kind": "sorceryTiming"
+     },
+     "activationLimit": {
+      "id": "loyaltyAbility",
+      "kind": "oncePerTurn"
+     },
+     "costs": [
+      {
+       "amount": {
+        "kind": "integer",
+        "value": -2
+       },
+       "kind": "payLoyalty",
+       "object": {
+        "kind": "self"
+       }
+      }
+     ],
+     "declaration": {
+      "decisions": [],
+      "kind": "castingDeclaration"
+     },
+     "effects": [
+      {
+       "cost": {
+        "kind": "sacrificePermanent",
+        "where": {
+         "kind": "cardTypeContains",
+         "value": "Creature"
+        }
+       },
+       "declineEffects": [],
+       "effects": [
+        {
+         "ability": {
+          "declaration": {
+           "decisions": [
+            {
+             "candidates": {
+              "kind": "permanents",
+              "where": {
+               "kind": "or",
+               "operands": [
+                {
+                 "kind": "cardTypeContains",
+                 "value": "Creature"
+                },
+                {
+                 "kind": "cardTypeContains",
+                 "value": "Planeswalker"
+                }
+               ]
+              }
+             },
+             "id": "targetPermanent",
+             "kind": "chooseTargets",
+             "maximum": 1,
+             "minimum": 1
+            }
+           ],
+           "kind": "castingDeclaration"
+          },
+          "effects": [
+           {
+            "kind": "destroyPermanent",
+            "permanent": {
+             "id": "targetPermanent",
+             "kind": "chosenTarget"
+            }
+           }
+          ],
+          "event": {
+           "kind": "reflexiveTriggerCreated",
+           "object": {
+            "kind": "self"
+           }
+          },
+          "kind": "triggeredAbility",
+          "source": {
+           "kind": "self"
+          }
+         },
+         "controller": {
+          "kind": "controllerOf",
+          "object": {
+           "kind": "self"
+          }
+         },
+         "kind": "createReflexiveTrigger",
+         "source": {
+          "kind": "self"
+         }
+        }
+       ],
+       "kind": "optionalPayCostPerformEffects",
+       "player": {
+        "kind": "controllerOf",
+        "object": {
+         "kind": "self"
+        }
+       }
+      }
+     ],
+     "kind": "activatedAbility",
+     "source": {
+      "kind": "self"
+     }
+    },
+    {
+     "activationCondition": {
+      "kind": "sorceryTiming"
+     },
+     "activationLimit": {
+      "id": "loyaltyAbility",
+      "kind": "oncePerTurn"
+     },
+     "costs": [
+      {
+       "amount": {
+        "kind": "integer",
+        "value": -5
+       },
+       "kind": "payLoyalty",
+       "object": {
+        "kind": "self"
+       }
+      }
+     ],
+     "declaration": {
+      "decisions": [],
+      "kind": "castingDeclaration"
+     },
+     "effects": [
+      {
+       "amount": {
+        "kind": "countCards",
+        "where": {
+         "kind": "cardTypeContains",
+         "value": "Creature"
+        },
+        "zone": {
+         "kind": "graveyard",
+         "player": {
+          "kind": "controllerOf",
+          "object": {
+           "kind": "self"
+          }
+         }
+        }
+       },
+       "kind": "loseLife",
+       "player": {
+        "kind": "opponentsOf",
+        "player": {
+         "kind": "controllerOf",
+         "object": {
+          "kind": "self"
+         }
+        }
+       }
+      }
+     ],
+     "kind": "activatedAbility",
+     "source": {
+      "kind": "self"
+     }
+    }
+   ]
+  },
+  "Sphinx's Tutelage": {
+   "name": "Sphinx's Tutelage",
+   "typeLine": "Enchantment",
+   "manaCost": "{2}{U}",
+   "rules": [
+    {
+     "declaration": {
+      "decisions": [
+       {
+        "candidates": {
+         "kind": "players",
+         "where": {
+          "kind": "isOpponentOf",
+          "player": {
+           "kind": "controllerOf",
+           "object": {
+            "kind": "self"
+           }
+          }
+         }
+        },
+        "id": "targetPlayer",
+        "kind": "chooseTargets",
+        "maximum": 1,
+        "minimum": 1
+       }
+      ],
+      "kind": "castingDeclaration"
+     },
+     "effects": [
+      {
+       "effects": [
+        {
+         "bind": "actionResult:0",
+         "count": {
+          "kind": "integer",
+          "value": 2
+         },
+         "kind": "mill",
+         "player": {
+          "id": "targetPlayer",
+          "kind": "chosenTarget"
+         }
+        },
+        {
+         "condition": {
+          "kind": "compare",
+          "left": {
+           "function": "mostCommon",
+           "kind": "aggregateObjects",
+           "objects": {
+            "kind": "filterObjects",
+            "objects": {
+             "binding": "actionResult:0",
+             "kind": "boundObjects"
+            },
+            "where": {
+             "kind": "not",
+             "operand": {
+              "kind": "cardTypeContains",
+              "value": "Land"
+             }
+            }
+           },
+           "property": "colors"
+          },
+          "operator": ">=",
+          "right": {
+           "kind": "integer",
+           "value": 2
+          }
+         },
+         "else": [],
+         "kind": "conditional",
+         "then": [
+          {
+           "kind": "repeatProcess",
+           "process": "repeatedProcess"
+          }
+         ]
+        }
+       ],
+       "kind": "repeatableProcess",
+       "process": "repeatedProcess"
+      }
+     ],
+     "event": {
+      "kind": "cardDrawn",
+      "player": {
+       "kind": "controllerOf",
+       "object": {
+        "kind": "self"
+       }
+      }
+     },
+     "kind": "triggeredAbility",
+     "source": {
+      "kind": "self"
+     }
+    },
+    {
+     "costs": [
+      {
+       "kind": "payMana",
+       "manaCost": "{5}{U}"
+      }
+     ],
+     "declaration": {
+      "decisions": [],
+      "kind": "castingDeclaration"
+     },
+     "effects": [
+      {
+       "count": {
+        "kind": "integer",
+        "value": 1
+       },
+       "kind": "drawCards",
+       "player": {
+        "kind": "controllerOf",
+        "object": {
+         "kind": "self"
+        }
+       }
+      },
+      {
+       "count": {
+        "kind": "integer",
+        "value": 1
+       },
+       "kind": "discardCards",
+       "player": {
+        "kind": "controllerOf",
+        "object": {
+         "kind": "self"
+        }
+       }
+      }
+     ],
+     "kind": "activatedAbility",
+     "source": {
+      "kind": "self"
+     }
+    }
+   ]
+  },
+  "Painter's Servant": {
+   "name": "Painter's Servant",
+   "typeLine": "Artifact Creature — Scarecrow",
+   "manaCost": "{2}",
+   "power": "1",
+   "toughness": "3",
+   "rules": [
+    {
+     "decisions": [
+      {
+       "id": "chosenColor",
+       "kind": "chooseColor",
+       "options": [
+        "W",
+        "U",
+        "B",
+        "R",
+        "G"
+       ],
+       "player": {
+        "kind": "controllerOf",
+        "object": {
+         "kind": "self"
+        }
+       }
+      }
+     ],
+     "event": {
+      "kind": "wouldEnterBattlefield",
+      "object": {
+       "kind": "self"
+      }
+     },
+     "kind": "replacementEffect",
+     "replacement": [
+      {
+       "decisionId": "chosenColor",
+       "kind": "storeDecision"
+      }
+     ],
+     "source": {
+      "kind": "self"
+     }
+    },
+    {
+     "activeWhile": {
+      "kind": "inZone",
+      "object": {
+       "kind": "self"
+      },
+      "zone": {
+       "kind": "battlefield"
+      }
+     },
+     "kind": "staticAbility",
+     "modifiers": [
+      {
+       "cards": {
+        "kind": "union",
+        "sets": [
+         {
+          "kind": "cardsOutsideBattlefield"
+         },
+         {
+          "kind": "spellsOnStack"
+         }
+        ]
+       },
+       "colors": {
+        "decisionId": "chosenColor",
+        "kind": "storedColor"
+       },
+       "kind": "addCardColors"
+      },
+      {
+       "colors": {
+        "decisionId": "chosenColor",
+        "kind": "storedColor"
+       },
+       "kind": "addColor",
+       "objects": {
+        "kind": "permanents",
+        "where": null
+       }
+      }
+     ],
+     "source": {
+      "kind": "self"
+     }
+    }
+   ]
+  },
+  "Countryside Crusher": {
+   "name": "Countryside Crusher",
+   "typeLine": "Creature — Giant Warrior",
+   "manaCost": "{1}{R}{R}",
+   "power": "3",
+   "toughness": "3",
+   "rules": [
+    {
+     "effects": [
+      {
+       "effects": [
+        {
+         "id": "topCards",
+         "kind": "bind",
+         "value": {
+          "count": {
+           "kind": "integer",
+           "value": 1
+          },
+          "kind": "libraryTopCards",
+          "zone": {
+           "kind": "library",
+           "player": {
+            "kind": "controllerOf",
+            "object": {
+             "kind": "self"
+            }
+           }
+          }
+         }
+        },
+        {
+         "cards": {
+          "binding": "topCards",
+          "kind": "boundObjects"
+         },
+         "kind": "revealCards"
+        },
+        {
+         "condition": {
+          "kind": "objectMatchesFilter",
+          "object": {
+           "binding": "topCards",
+           "kind": "boundObjects"
+          },
+          "where": {
+           "kind": "cardTypeContains",
+           "value": "Land"
+          }
+         },
+         "else": [],
+         "kind": "conditional",
+         "then": [
+          {
+           "cards": {
+            "binding": "topCards",
+            "kind": "boundObjects"
+           },
+           "kind": "moveCards",
+           "to": {
+            "kind": "graveyard",
+            "player": {
+             "kind": "controllerOf",
+             "object": {
+              "kind": "self"
+             }
+            }
+           }
+          },
+          {
+           "kind": "repeatProcess",
+           "process": "repeatedProcess"
+          }
+         ]
+        }
+       ],
+       "kind": "repeatableProcess",
+       "process": "repeatedProcess"
+      }
+     ],
+     "event": {
+      "kind": "stepBegan",
+      "player": {
+       "kind": "controllerOf",
+       "object": {
+        "kind": "self"
+       }
+      },
+      "step": "upkeep"
+     },
+     "kind": "triggeredAbility",
+     "source": {
+      "kind": "self"
+     }
+    },
+    {
+     "effects": [
+      {
+       "count": {
+        "kind": "integer",
+        "value": 1
+       },
+       "counter": "+1/+1",
+       "kind": "putCounters",
+       "permanent": {
+        "kind": "self"
+       }
+      }
+     ],
+     "event": {
+      "kind": "eventPattern",
+      "lemma": "move",
+      "subject": {
+       "object": {
+        "kind": "cards",
+        "owner": {
+         "kind": "controllerOf",
+         "object": {
+          "kind": "self"
+         }
+        },
+        "where": {
+         "kind": "cardTypeContains",
+         "value": "Land"
+        }
+       }
+      },
+      "to": "graveyard"
+     },
+     "kind": "triggeredAbility",
+     "source": {
+      "kind": "self"
+     }
+    }
+   ]
+  }
+ }
+}

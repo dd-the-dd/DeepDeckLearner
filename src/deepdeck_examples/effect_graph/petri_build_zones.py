@@ -1188,7 +1188,7 @@ class ZonesBuilder(TargetsBuilder):
                 taken = [w for p, w in t.inputs if p == library]
                 if not taken or any(p == library for p, _ in t.outputs):
                     continue
-                if t.kind == "draw" and not {"digs", "gives"} & set(t.provenance):
+                if t.kind == "draw" and not {"digs", "gives", "again"} & set(t.provenance):
                     t.guards.append(Guard(known, "<=", const(0), ORDER))  # the chance: nothing known on top
                     name = next((p.split(":", 2)[2] for p, _ in t.inputs if p.startswith(f"{library}:")), None)
                     if name is None:
