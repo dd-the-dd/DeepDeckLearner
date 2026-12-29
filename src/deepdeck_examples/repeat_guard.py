@@ -21,6 +21,11 @@ and each copy looks new. An activation that cost nothing (it changed nothing
 but the stack) is therefore dropped while one from the same source waits with
 no opponent's object above it: passing resolves it, and the source can be
 activated again after that.
+
+A spell cast again from the same card in one window is a loop too (the permanent comes back
+to the hand each time). ``loop_shortcut.CastPile`` counts such loops; when it cannot
+(``one_at_a_time``), no copy of that card is cast until what the last cast put on the stack
+has resolved: a pile that always rises again would never bring what it holds.
 """
 
 from __future__ import annotations
@@ -30,8 +35,11 @@ from typing import Any
 
 from deepdeck_agent import Action, Decision
 
+from .loop_shortcut import card_of
+
 _PASS = "passPriority"
 _ACTIVATE = "activateAbility"
+_CAST = "castSpell"
 _ZONES = ("hand", "library", "graveyard", "exile", "commandZone")
 _PERMANENT_FIELDS = (
     "instanceId",
@@ -123,6 +131,16 @@ def _source(action: Action) -> str:
     return str(action.raw.get("cardInstanceId") or "")
 
 
+def _own_top(decision: Decision) -> set[str]:
+    """The player's objects above the opponents' last one on the stack, if any."""
+    top: set[str] = set()
+    for item in reversed(decision.game.raw.get("stack") or []):
+        if not isinstance(item, dict) or str(item.get("controller")) != decision.player_id:
+            break
+        top.add(str(item.get("id", "")))
+    return top
+
+
 class RepeatGuard:
     def __init__(self) -> None:
         self._windows: dict[str, tuple[str, dict[str, set[str]]]] = {}
@@ -130,6 +148,9 @@ class RepeatGuard:
         # sources whose activation left that state as it was: they cost nothing.
         self._activated: dict[str, tuple[str, str]] = {}
         self._free: dict[str, set[str]] = {}
+        # The cards each player cast in the window: the instances, and per card what the
+        # player had on top of the stack when it was last cast.
+        self._cast: dict[str, dict[str, tuple[set[str], set[str]]]] = {}
 
     def _window(self, decision: Decision) -> dict[str, set[str]]:
         raw = decision.game.raw
@@ -140,18 +161,23 @@ class RepeatGuard:
             self._windows[decision.player_id] = current
             self._activated.pop(decision.player_id, None)
             self._free.pop(decision.player_id, None)
+            self._cast.pop(decision.player_id, None)
         return current[1]
 
-    def allowed(self, decision: Decision, actions: list[Action]) -> list[Action]:
+    def allowed(
+        self, decision: Decision, actions: list[Action], *, one_at_a_time: bool = False
+    ) -> list[Action]:
         """``actions`` without those that repeat a loop; never empty if ``actions`` is not."""
         taken = self._window(decision).get(state_signature(decision), set())
         waiting = self._waiting_free(decision)
+        unresolved = self._unresolved_casts(decision, actions) if one_at_a_time else set()
         kept = [
             action
             for action in actions
             if action.kind == _PASS
             or action_key(action) not in taken
             and not (action.kind == _ACTIVATE and _source(action) in waiting)
+            and not (action.kind == _CAST and card_of(action) in unresolved)
         ]
         return kept or actions
 
@@ -164,11 +190,27 @@ class RepeatGuard:
             free.add(source)
         return free & waiting
 
+    def _unresolved_casts(self, decision: Decision, actions: list[Action]) -> set[str]:
+        """The cards cast in a loop whose last cast still has something of its own to resolve."""
+        cast = self._cast.get(decision.player_id, {})
+        top = _own_top(decision)
+        out = set()
+        for action in actions:
+            source = _source(action)
+            instances, below = cast.get(card_of(action), (set(), set()))
+            if action.kind == _CAST and source in instances and top - below:
+                out.add(card_of(action))
+        return out
+
     def record(self, decision: Decision, action: Action) -> None:
         """Remember that ``action`` was played from this decision's state."""
         if action.kind == _PASS:
             return
         self._window(decision).setdefault(state_signature(decision), set()).add(action_key(action))
+        if action.kind == _CAST and (source := _source(action)):
+            cast = self._cast.setdefault(decision.player_id, {})
+            instances = cast.get(card_of(action), (set(), set()))[0]
+            cast[card_of(action)] = (instances | {source}, _own_top(decision))
         if action.kind == _ACTIVATE:
             state = state_signature(decision, with_stack=False)
             self._activated[decision.player_id] = (_source(action), state)

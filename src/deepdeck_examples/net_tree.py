@@ -53,6 +53,8 @@ from typing import Any
 
 from deepdeck_agent import Action, Agent, Decision, DecisionResponse, Game
 
+from oracle_ai.decision_choices import LOOP_SHORTCUT_ITERATIONS, PROPOSE_LOOP_SHORTCUT
+
 from .effect_graph.combat_search import CombatSearch
 from .effect_graph.holdings import Holdings
 from .effect_graph.petri_ir import _dig, _wished
@@ -64,6 +66,7 @@ from .effect_graph.scenarios import OWN, PLAYS, Choice, Line, ScenarioSearch
 from .effect_graph.search import Step, marking_key
 from .effect_graph.turn_tree import Depense, Partie, Suivie, TurnTree
 from .effect_graph.win_share import EPS, OutOfTime
+from .loop_shortcut import LoopMeter, loop_shortcut_response
 from .net_adversary import AdversarialPlannerAgent, _card_name
 from .net_ahead import Job
 from .net_mulligan import HAND, SMALLEST, OpeningHands, clearly_worse
@@ -330,6 +333,8 @@ class TurnTreeAgent(NetValueAgent):
         """The opponent's cards seen in this game: by front name, the most copies at once and the card."""
         self._earlier: dict[str, tuple[int, Mapping[str, Any]]] = {}
         """The same for the earlier games against this opponent ("discover")."""
+        self._meter = LoopMeter()
+        """What one cycle of the loop I play brings (the Engine may replay it)."""
         self.tree: dict[str, Any] | None = None
         """What the last decision's playouts said."""
         self._looked: tuple[int, str] | None = None
@@ -484,6 +489,10 @@ class TurnTreeAgent(NetValueAgent):
     async def _answer(self, decision: Decision) -> DecisionResponse:
         if decision.deferred and not self.planner._deck:
             await decision.list_all()  # (Playbook v2 decides)
+        if (decision.choice or {}).get("decisionId") == LOOP_SHORTCUT_ITERATIONS and self.planner._line is None:
+            counted = loop_shortcut_response(decision, self._meter)
+            if counted is not None:
+                return counted
         planned = self.planner.counters["planned.spellColours"]
         response = await super()._answer(decision)
         if (decision.choice or {}).get("kind") == "cardSelection":
@@ -866,6 +875,7 @@ class TurnTreeAgent(NetValueAgent):
     async def make_decision(self, decision: Decision) -> DecisionResponse:
         self.tree = self._at = None
         began = time.perf_counter()
+        self._meter.observe(decision)
         try:
             self._learn(decision.game.raw, decision.player_id)
         except Exception as error:  # noqa: BLE001 - the cards seen are enough to play
@@ -1382,6 +1392,14 @@ class TurnTreeAgent(NetValueAgent):
 
     async def _priority(self, decision: Decision) -> DecisionResponse:
         stack = decision.game.raw.get("stack") or []
+        offer = decision.first(PROPOSE_LOOP_SHORTCUT)
+        if offer is not None and not stack and (cycles := self._meter.lethal(decision)):
+            # the cycles just played, played on, take their last life: nothing is left to search
+            self._plan = self.planner._line = None
+            self.value_counters["loop.lethal"] += 1
+            self._explanation = {"kind": decision.kind, "choice": offer.label,
+                                 "reason": f"{offer.label}: {cycles} more cycles win.", "netPlan": {"model": V5}}
+            return decision.choose(offer)
         if stack and str(stack[-1].get("controller")) != decision.player_id:
             answer = await self._answered(decision, stack)
             if answer is not None:
