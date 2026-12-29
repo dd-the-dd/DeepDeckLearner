@@ -64,7 +64,7 @@ test('everything can be unfolded, and what was opened is remembered for this com
   fireEvent.click(await screen.findByRole('button', { name: 'Show all 100' }));
   expect(region('Standings').getAllByRole('row')).toHaveLength(1 + 100 + 1);
   fireEvent.click(screen.getByRole('button', { name: /Swiss round 2/ }));
-  expect(await screen.findAllByRole('button', { name: 'Show all 50 matches' })).toHaveLength(2);
+  await waitFor(() => expect(screen.getAllByRole('button', { name: 'Show all 50 matches' })).toHaveLength(2));
   expect(screen.getByRole('button', { name: /Swiss round 2/ })).toHaveAttribute('aria-expanded', 'true');
   page.unmount();
   const again = show();
@@ -77,6 +77,7 @@ test('everything can be unfolded, and what was opened is remembered for this com
 
 test('a player or a deck is found without unfolding the standings', async () => {
   show();
+  await screen.findByText('Swiss round 6 of 7');
   await region('Standings').findByText('Playoff cut · top 8');
   const search = screen.getByRole('searchbox', { name: 'Find a player or a deck' });
   fireEvent.change(search, { target: { value: 'demo deck 93' } });

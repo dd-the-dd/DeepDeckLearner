@@ -711,7 +711,7 @@ test('a bracket line leaves each match at the rule between its players and ends 
   ]} as unknown as LocalCompetition;
   whole.mockResolvedValue(four);
   const {container} = render(<CompetitionHistory initialId="c1" onCreate={vi.fn()} onWatch={vi.fn()} onReplays={vi.fn()} />);
-  await screen.findByText('Winners bracket');
+  await screen.findByRole('region', {name: 'Winners bracket'});
   const slot = (id: string) => container.querySelector(`.bracket-slot[data-match="${id}"]`) as HTMLElement;
   expect(slot('m1').style.gridRow).toBe('2 / 3');
   expect(slot('m2').style.gridRow).toBe('3 / 4');
@@ -735,7 +735,7 @@ test('a bracket draws no box for a bye: its side stays empty so the fed seat lin
   ]} as unknown as LocalCompetition;
   whole.mockResolvedValue(three);
   const {container} = render(<CompetitionHistory initialId="c1" onCreate={vi.fn()} onWatch={vi.fn()} onReplays={vi.fn()} />);
-  await screen.findByText('Winners bracket');
+  await screen.findByRole('region', {name: 'Winners bracket'});
   const slot = (id: string) => container.querySelector(`.bracket-slot[data-match="${id}"]`) as HTMLElement | null;
   expect(slot('m1')).toBeNull();
   expect(screen.queryByText('Bye')).not.toBeInTheDocument();
@@ -785,7 +785,7 @@ test('a reseeded playoff pairs best against worst, leaves byes out and keeps eac
   const onReplays = vi.fn();
   whole.mockResolvedValue(reseed);
   const {container} = render(<CompetitionHistory initialId="c1" onCreate={vi.fn()} onWatch={vi.fn()} onReplays={onReplays} />);
-  await screen.findByText('Winners bracket');
+  await screen.findByRole('region', {name: 'Winners bracket'});
   expect(screen.getByText(/the best surviving seed plays the worst, the 2nd best plays the 2nd worst/)).toBeInTheDocument();
   const slot = (id: string) => container.querySelector(`.bracket-slot[data-match="${id}"]`) as HTMLElement | null;
   expect(slot('b1')).toBeNull();
@@ -1011,7 +1011,9 @@ test('a Swiss match can end without a result', async () => {
   whole.mockResolvedValue({...competition, type: 'swiss', matches: [{...competition.matches[0], stage: 'swiss'}]});
   vi.mocked(api.endCompetitionMatch).mockImplementation(answers({...competition, type: 'swiss', matches: [{...competition.matches[0], stage: 'swiss', status: 'done', cancelled: true}]}));
   render(<CompetitionHistory initialId="c1" onCreate={vi.fn()} onWatch={vi.fn()} onReplays={vi.fn()}/>);
-  fireEvent.click(await screen.findByRole('button', {name: 'End match…'}));
+  const now = within(await screen.findByRole('region', {name: 'Now playing'}));
+  fireEvent.click(now.getByRole('button', {name: 'Options for Tempo pilot vs Combo pilot'}));
+  fireEvent.click(now.getByRole('button', {name: 'End match…'}));
   fireEvent.click(screen.getByLabelText(/No result/));
   fireEvent.click(screen.getByRole('button', {name: 'End match'}));
   expect(await screen.findByText('no result')).toBeInTheDocument();
