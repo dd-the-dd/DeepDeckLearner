@@ -132,7 +132,8 @@ def test_each_storm_copy_asks_for_its_own_payment(before: int, theirs: int, pays
     assert asked(tree, root, "Flurry") == (1 + before, pays)
 
 
-@pytest.mark.parametrize(("mine", "theirs", "copies", "pays"), [(5, 0, 0, False), (5, 1, 1, False), (5, 2, 2, False), (3, 2, 1, True)])
+@pytest.mark.parametrize(("mine", "theirs", "copies", "pays"), [(5, 0, 0, False), (5, 1, 1, False), (5, 2, 2, False), (3, 2, 1, True),
+                                                               (27, 12, 12, False), (27, 14, 13, True)])
 def test_replicate_pays_for_as_many_copies_as_it_takes(mine: int, theirs: int, copies: int, pays: bool) -> None:
     tree, root, _ = answer(mine, theirs)
     assert asked(tree, root, "Again") == (1 + copies, pays)
