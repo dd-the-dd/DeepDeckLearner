@@ -134,7 +134,7 @@ class LinesBuilder(FlagsBuilder):
                             inputs=[(request, const(1))], guards=[t.guards[0], Guard(hunt, ">=", const(1))],
                             resets=[hunt]))
                         t.guards.append(Guard(hunt, "<=", const(0)))
-                if t.kind != "draw" or t.side != q or {"digs", "gives", "exiles"} & set(t.provenance):
+                if t.kind != "draw" or t.side != q or {"digs", "gives", "exiles", "again"} & set(t.provenance):
                     continue
                 definition = self.definitions[q].get(str(t.card))
                 for hunt, stop in places.items():

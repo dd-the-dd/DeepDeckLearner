@@ -13,8 +13,8 @@ from typing import Any
 from . import numbers
 from .graph import other
 from .petri_build_core import _counters_entered_with
-from .petri_build_graveyard_casts import GraveyardCastsBuilder
 from .petri_build_legends import LegendsBuilder
+from .petri_build_processes import ProcessesBuilder
 from .petri_ir import (
     _animation,
     _counter_lock,
@@ -44,7 +44,7 @@ from .petri_turn import add_control_net
 from .petri_zones import COMBAT_ZONES
 
 
-class NetBuilder(GraveyardCastsBuilder, LegendsBuilder):
+class NetBuilder(ProcessesBuilder, LegendsBuilder):
     """Compiles two decklists (with their Engine `rules`) into a `PetriNet`, through the v1 graph."""
 
     def graveyards_exiled(self) -> None:
@@ -187,6 +187,7 @@ class NetBuilder(GraveyardCastsBuilder, LegendsBuilder):
                                       *(ability.get("costs") or [])]})
                 if _is_type(definition, "Land"):
                     self.basic_mana(side, name, definition, rules)
+        self.given_land_types()
         self.casts()
         self.granted_flashbacks()
         self.given_casts()
@@ -299,6 +300,7 @@ class NetBuilder(GraveyardCastsBuilder, LegendsBuilder):
         self.combat_signals()
         self.life_gain_bonuses()
         self.player_signals()
+        self.repeated_processes()
         self.library_seen_leaves()
         self.milled_names()
         self.known_library_order()
@@ -420,7 +422,13 @@ def build_petri_net(deck_a: Sequence[Mapping[str, Any]], deck_b: Sequence[Mappin
                            known_depth=known_depth, graph=builder.graph)
         again.net.most = most
         net = again.build()
+    from .petri_unread import answers, text_gaps, unmapped
+
     net.most = None
+    net.unread = text_gaps([*deck_a, *deck_b])
+    for told in (unmapped(builder.graph), answers([*deck_a, *deck_b])[0]):
+        for name, parts in told.items():
+            net.unread[name] = [*net.unread.get(name, []), *(part for part in parts if part not in net.unread.get(name, []))]
     return net
 
 
