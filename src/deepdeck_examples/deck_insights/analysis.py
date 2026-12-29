@@ -35,7 +35,7 @@ def merged(items: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
     piece, the cards of a slot replacing each other."""
     out: list[dict[str, Any]] = []
     for item in items:
-        if item["missing"]:
+        if item["missing"] or item.get("sideboard"):
             continue
         cards, gain = frozenset(item["cards"]), frozenset(item["evidence"].get("gain_per_loop") or ())
         need = Counter(item["evidence"].get("copies") or dict.fromkeys(cards, 1))
@@ -76,7 +76,12 @@ def combo_plans(found: Sequence[Mapping[str, Any]], cards: Mapping[str, Mapping[
     out = []
     for combo in found:
         item = combo["items"][0]
-        pieces = [{"cards": sorted(slot), "need": max(combo["need"].get(c, 1) for c in slot),
+        uses: dict[str, set[str]] = {}
+        for each in combo["items"]:
+            if "uses" in each["evidence"]:
+                for name in each["cards"]:
+                    uses.setdefault(name, set()).update(each["evidence"]["uses"].get(name, ()))
+        pieces = [{"cards": sorted(slot), "uses": {n: sorted(uses[n]) for n in sorted(slot) if n in uses}, "need": max(combo["need"].get(c, 1) for c in slot),
                    "zones": _zones(sorted(slot)[0], next(i for i in combo["items"] if sorted(slot)[0] in i["cards"]))}
                   for slot in combo["slots"]]
         if "selfMill" in combo["gain"]:
