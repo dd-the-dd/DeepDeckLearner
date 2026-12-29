@@ -308,14 +308,31 @@ GRAVEYARD_CASTS = {"flashback": "exile", "escape": "exile", "jumpStart": "exile"
 """Keywords that cast a card from its owner's graveyard, and where the spell goes after."""
 
 
-def _flashback_grants(definition: Mapping[str, Any], index: int) -> list[tuple[str, Any, bool]]:
-    """The effects of a rule that give flashback, at the card's mana cost, to cards of its controller's graveyard: (the
-    path, the filter, whether to every such card there instead of a chosen one)."""
-    found: list[tuple[str, Any, bool]] = []
+def _flashback_grants(definition: Mapping[str, Any], index: int) -> list[tuple[str, Any, bool, str]]:
+    """The effects of a rule that let its controller cast cards of their graveyard until end of turn, at the card's mana cost
+    and timing: (the path, the filter, whether every such card there instead of a chosen one, the mark they get). `flash`,
+    exiled as it leaves the stack: flashback given, or "you may cast target card ..., exile it instead"; `mayCast`: a
+    permission alone."""
+    found: list[tuple[str, Any, bool, str]] = []
     rules = definition.get("rules") or []
     rule = rules[index] if 0 <= index < len(rules) else None
     for path, effect in _effect_paths(rule.get("effects") if isinstance(rule, Mapping) else None, f"rules[{index}].effects"):
         ability = effect.get("ability") or {}
+        action = effect.get("action") if effect.get("kind") == "grantPermission" else None
+        if isinstance(action, Mapping) and isinstance(rule, Mapping):
+            named = (action.get("card") or {}).get("binding")
+            value = next((e.get("value") or {} for _, e in _effect_paths(rule.get("effects"), "") if e.get("kind") == "bind" and
+                          named is not None and e.get("id") == named), {})
+            aimed: Mapping[str, Any] = next((d.get("candidates") or {} for d in (rule.get("declaration") or {}).get("decisions") or []
+                                             if isinstance(d, Mapping) and value.get("kind") == "chosenTargets"
+                                             and d.get("id") == value.get("id") and not d.get("condition")
+                                             and _number(d.get("maximum", 1)) == 1), {})
+            zone = aimed.get("zone") or {}
+            if action.get("kind") == "cast" and action.get("normalCostsApply") and action.get("normalTimingApplies") and \
+                    not action.get("alternativeManaCost") and (effect.get("duration") or {}).get("kind") == "untilEndOfCurrentTurn" and \
+                    _controller_of_self(effect.get("player")) and zone.get("kind") == "graveyard" and _controller_of_self(zone.get("player")):
+                found.append((path, aimed.get("where"), False, "flash" if action.get("exileInsteadOfGraveyard") else "mayCast"))
+            continue
         if effect.get("kind") != "grantAbility" or ability.get("kind") != "flashback" or \
                 (ability.get("cost") or {}).get("kind") != "manaCostOf":
             continue
@@ -326,7 +343,7 @@ def _flashback_grants(definition: Mapping[str, Any], index: int) -> list[tuple[s
         zone = cards.get("zone") or {}
         player = zone.get("player") if isinstance(zone, Mapping) else None
         if isinstance(zone, Mapping) and zone.get("kind") == "graveyard" and (_controller_of_self(player) or (player or {}).get("kind") == "you"):
-            found.append((path, cards.get("where"), each))
+            found.append((path, cards.get("where"), each, "flash"))
     return found
 
 

@@ -473,8 +473,9 @@ class BuilderCore:
         self.ready_etb: dict[str, list[Any]] = defaultdict(list)
         """The enter triggers of a card that fire only when it enters untapped (`own_entries`)."""
         self.given_waits: list[Guard] = []
-        self.flash_requests: dict[str, tuple[str, Any, bool]] = {}
-        """What gives flashback (`flashReq:side:card:path`): whose, the cards it may name, all of them (`flashback_targets`)."""
+        self.flash_requests: dict[str, tuple[str, Any, bool, str]] = {}
+        """What lets cards of the graveyard be cast (`flashReq:side:card:path`): whose, the cards it may name, all of them,
+        the mark they get (`flashback_targets`)."""
         self.offered: dict[str, tuple[str, str, Any, int]] = {}
         """The permanents a cast sacrifices one by one (`offered:side:card`): whose, the spell, which, how many."""
         """What must be empty before anyone does anything else: the cards given to cast (`given_first`)."""

@@ -626,7 +626,7 @@ class TurnTree(_Base):
     # -- un sort en deux morceaux
     def coupe(s,t: Any) -> tuple[Any, Any]:
         if t.id not in s.coupes:
-            q=t.side; mien=lambda p:p.split(":")[1:2]==[q] and p.split(":")[0] in("hand","mana","gy","window","storm","once","fired","adventure","exile","landDrops","given","givenAway","givenKept","copied","playable","flash","offered")
+            q=t.side; mien=lambda p:p.split(":")[1:2]==[q] and p.split(":")[0] in("hand","mana","gy","window","storm","once","fired","adventure","exile","landDrops","given","givenAway","givenKept","copied","playable","flash","mayCast","offered")
             rend=t.provenance.get("returns") or (); terre={f"lands:{q}",f"perms:{q}",*(f"{z}:{q}:{c}" for z in("bf","tapped") for c in rend)} if rend else set()
             ci=[(p,w) for p,w in t.inputs if mien(p) or p in terre]; ei=[(p,w) for p,w in t.inputs if not mien(p) and p not in terre]
             if t.provenance.get("entryPaid"):                    # la carte defaussee pour entrer: a la resolution, pas au lancement
