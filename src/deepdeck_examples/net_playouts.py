@@ -98,7 +98,7 @@ def scores(ends: Mapping[str, Mapping[int, Sequence[float]]], over: Mapping[str,
            turns: int) -> dict[str, Score] | None:
     """Each move's score (`fitted`); None when fewer than two moves were played."""
     found = fitted(ends, over, prior, turns)
-    return found and found.scores
+    return found.scores if found is not None else None
 
 
 def fitted(ends: Mapping[str, Mapping[int, Sequence[float]]], over: Mapping[str, set[int]], prior: Mapping[str, float],

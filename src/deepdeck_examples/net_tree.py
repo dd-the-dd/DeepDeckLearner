@@ -7,7 +7,7 @@ At a decision of my main phases:
 2. The most promising first moves (`CANDIDATES`) are played out over `TURNS` turns, on hands and draws dealt at
    random among the cards not seen, the same deals for every move. The next playout goes to the move that looks
    best so far or was tried least. It stops with the clock, once one move is clearly ahead,
-   or, when `STAKE` is set, once little is left to win by going on.
+   or, for an opponent's spell when `STAKE` is set, once little is left to win by going on.
 3. Each turn of each playout refines the scores (`net_playouts`), the playouts the clock cut included; when the time
    is up the best score so far is played, however few they are. Those of the last decision still count when the game
    went as they had it (`_Tried`).
@@ -87,7 +87,7 @@ from .net_naming import (
     what_it_does,
     with_name,
 )
-from .net_planner import PASSES, _acting_card, _fold, _names
+from .net_planner import PASSES, _acting_card, _fold, _names, stacked_spells
 from .net_playouts import PRIOR, Score, fitted, scores
 from .net_stack import LEAST_GAIN, Act, nothing_new, play_out, read_stack, seen_on, weigh
 from .net_store import NetStore, store_here
@@ -133,8 +133,9 @@ TRACE = "DEEPDECK_AGENT_TRACE"
 PROPOSES = "DEEPDECK_AGENT_PROPOSES"
 """0: the agent receives every legal action. An Engine that does not know `prioritySubmissions` sends them anyway."""
 STAKE = "DEEPDECK_STOP_AT_STAKE"
-"""The playouts stop before the clock once doing so is expected to cost less than this chance of winning, in points
-out of a hundred (`net_playouts.Fit.at_stake`); 0, or not set: they have all their time."""
+"""With an opponent's spell to answer, the playouts stop before the clock once doing so is expected to cost less than this chance of winning, in points
+out of a hundred (`net_playouts.Fit.at_stake`); 0, or not set: they have all their time.
+A main phase always has it: few of its decisions could stop, and most lack playouts."""
 STAKE_PLAYOUTS = 5
 """The whole playouts each move has before that is asked: fewer say too little of how much they vary."""
 ZONES = {"hand": "hand", "gy": "graveyard", "exile": "exile"}
@@ -1482,7 +1483,8 @@ class TurnTreeAgent(NetValueAgent):
         got: dict[str, list[float]] = {k: [] for k in prior}
         far = {k: 0 for k in prior}
         ask = 0
-        least = max(LEAST, STAKE_PLAYOUTS) if self.stake else LEAST
+        stake = self.stake if stacked_spells(decision.game.raw, decision.player_id) else 0.0
+        least = max(LEAST, STAKE_PLAYOUTS) if stake else LEAST
 
         def read(key: str, n: int) -> None:
             game = games[key][n][1]
@@ -1517,10 +1519,10 @@ class TurnTreeAgent(NetValueAgent):
                 games[key][n][1].avance()
                 turns += 1
                 read(key, n)
-                if self.stake and (done := sum(map(len, over.values()))) >= ask and min(map(len, over.values())) >= STAKE_PLAYOUTS:
+                if stake and (done := sum(map(len, over.values()))) >= ask and min(map(len, over.values())) >= STAKE_PLAYOUTS:
                     ask = max(done + 1, math.ceil(done * 1.1))  # (reading them all takes longer the more there are)
                     fit = fitted(ends, over, prior, self.turns)
-                    if fit is not None and fit.varied and fit.at_stake() / 2 < self.stake:  # (values go from -1 to 1)
+                    if fit is not None and fit.varied and fit.at_stake() / 2 < stake:  # (values go from -1 to 1)
                         self.value_counters["tree.clear"] += 1
                         break
         except OutOfTime:
