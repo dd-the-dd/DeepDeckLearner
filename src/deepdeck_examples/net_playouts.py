@@ -61,8 +61,48 @@ def trust(got: Mapping[str, Sequence[float]], first: Mapping[str, float]) -> flo
     return PRIOR if found is None else found[0] / found[1]
 
 
+@dataclass(frozen=True)
+class Fit:
+    """The scores, and how they err together: two moves tried on the same deals err alike, their gap less than each."""
+
+    scores: dict[str, Score]
+    chance: float
+    """The variance of one whole playout, its deal's own worth left out; 0 when nothing varied, or nothing says it."""
+    varied: bool
+    """Whether two moves at least were played to the depth reached on two deals: else `chance` was not read."""
+    inverse: list[list[float]]
+
+    def apart(self, one: str, other: str) -> float:
+        """The standard error of the gap between two moves."""
+        keys = list(self.scores)
+        i, j = keys.index(one) + 1, keys.index(other) + 1
+        return math.sqrt(max(0.0, self.chance * (self.inverse[i][i] + self.inverse[j][j] - self.inverse[i][j] - self.inverse[j][i])))
+
+    def at_stake(self) -> float:
+        """What stopping here is expected to cost, on the values' scale: over the other moves, how far each may be above
+        the best one, times the odds of it, for the error left in their gap. 0 when they cannot be told apart at all
+        by more playouts (each deal said the same of them), or when one is far ahead."""
+        best = max(self.scores, key=lambda k: self.scores[k].mean)
+        return sum(_above(self.scores[best].mean - x.mean, self.apart(best, k)) for k, x in self.scores.items() if k != best)
+
+
+def _above(gap: float, error: float) -> float:
+    """The mean of what a normal of mean `-gap` and this error has above 0."""
+    if error <= 0:
+        return 0.0
+    z = gap / error
+    return error * (math.exp(-z * z / 2) / math.sqrt(2 * math.pi) - z * math.erfc(z / math.sqrt(2)) / 2)
+
+
 def scores(ends: Mapping[str, Mapping[int, Sequence[float]]], over: Mapping[str, set[int]], prior: Mapping[str, float],
            turns: int) -> dict[str, Score] | None:
+    """Each move's score (`fitted`); None when fewer than two moves were played."""
+    found = fitted(ends, over, prior, turns)
+    return found.scores if found is not None else None
+
+
+def fitted(ends: Mapping[str, Mapping[int, Sequence[float]]], over: Mapping[str, set[int]], prior: Mapping[str, float],
+           turns: int) -> Fit | None:
     """Each move's score. `ends`: by move and deal, the value read after each turn played; `over`: the deals played to
     the end; `prior`: the first scores (every move has one); `turns`: the length of a whole playout. None when fewer
     than two moves were played: nothing was compared, the first scores stand."""
@@ -126,8 +166,8 @@ def scores(ends: Mapping[str, Mapping[int, Sequence[float]]], over: Mapping[str,
         left[i][i] += draw
     inverse = _inverse(left)
     fit = [sum(a * b for a, b in zip(row, right, strict=True)) for row in inverse]
-    return {k: Score(fit[0] + prior[k] - centre + fit[i], math.sqrt(max(0.0, chance * inverse[i][i])), len(played[k]))
-            for i, k in enumerate(keys, 1)}
+    return Fit({k: Score(fit[0] + prior[k] - centre + fit[i], math.sqrt(max(0.0, chance * inverse[i][i])), len(played[k]))
+                for i, k in enumerate(keys, 1)}, chance, varied is not None, inverse)
 
 
 def _inverse(matrix: Sequence[Sequence[float]]) -> list[list[float]]:

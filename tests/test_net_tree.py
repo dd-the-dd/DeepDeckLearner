@@ -232,6 +232,12 @@ def tree_agent(stub: Stub, *deck: dict[str, Any], seconds: float = 2.0) -> TurnT
     return agent
 
 
+def net_ready(agent: TurnTreeAgent, asked: Any) -> None:
+    """Wait for the whole net of the position, however slow the machine: no smaller one stands in for it."""
+    job = agent._asked(asked.game.raw, asked.player_id)
+    assert job is None or agent.ahead.wait(job, 600)
+
+
 def test_the_best_score_is_played_and_playbook_v2_is_not_asked() -> None:
     # dead on the swing back unless the 2/2 is cast; Playbook v2 (the stub: the first action) would pass
     stub = Stub()
@@ -253,6 +259,18 @@ def test_a_slow_position_leaves_the_first_scores_and_the_next_one_is_played_out(
     monkeypatch.setattr(agent, "_explore", lambda *args: None)
     agent._plan = None
     assert asyncio.run(agent.make_decision(facing_the_wurm(resolved=False))).action_id == "cast"
+
+
+def test_a_setting_stops_the_playouts_once_little_is_at_stake_in_answering_a_spell(monkeypatch: pytest.MonkeyPatch) -> None:
+    spell = {"id": "s1", "controller": THEM, "card": {"definition": WURM}}
+    stopped = {}
+    for points, stack in (("", [spell]), ("2", []), ("2", [spell])):
+        monkeypatch.setenv("DEEPDECK_STOP_AT_STAKE", points)
+        agent, asked = tree_agent(Stub(), BEAR, MOUNTAIN), facing_the_wurm(resolved=False)
+        asked.game.raw["answered"] = stack
+        assert asyncio.run(agent.make_decision(asked)).action_id == "cast"
+        stopped[points, bool(stack)] = agent.value_counters["tree.clear"]
+    assert stopped == {("", True): 0, ("2", False): 0, ("2", True): 1}  # (a main phase has all its time)
 
 
 def test_a_stack_the_net_does_not_read_resolves() -> None:
