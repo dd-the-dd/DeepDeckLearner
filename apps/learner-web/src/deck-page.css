@@ -22,7 +22,25 @@
 .deck-page-preview,.deck-page-curve { display:grid;gap:6px;border:1px solid var(--dd-line);border-radius:6px;background:var(--dd-card);padding:10px;font-size:12px; }
 .deck-page-preview img,.deck-page-grid img { display:block;width:100%;aspect-ratio:5/7;border-radius:4.75%/3.5%; }.deck-page-preview strong { display:flex;flex-wrap:wrap;justify-content:space-between;gap:6px;font-size:14px; }.deck-page-preview p { margin:0;white-space:pre-line;line-height:1.45; }
 .deck-page-preview-empty { display:grid;aspect-ratio:5/7;place-items:center;border:1px dashed var(--dd-line);border-radius:8px;padding:12px;color:var(--dd-muted);text-align:center; }
-.deck-page-curve figure { display:grid;grid-template-columns:repeat(8,1fr);gap:4px;height:84px;margin:0; }.deck-page-curve figure div { display:grid;grid-template-rows:14px 1fr 16px;align-items:end;min-height:0;text-align:center; }.deck-page-curve figure span { display:block;min-height:2px;border-radius:2px 2px 0 0;background:var(--dd-slate); }.deck-page-curve small { color:var(--dd-muted); }
+/* One bar per mana value, stacked from white at the foot to colorless, in the site's colors. The dark
+   ground shows as a hairline around and between them, so white and black both stand out. */
+.deck-page-curve { --curve-edge:color-mix(in srgb,var(--dd-ink) 60%,var(--dd-paper)); }
+.deck-page-curve figure { min-width:0;margin:0; }
+.deck-page-curve-bars { display:grid;grid-template-columns:repeat(8,1fr);gap:4px;height:120px; }
+.deck-page-curve-bar { position:relative;display:grid;grid-template-rows:14px minmax(0,1fr) 16px;min-height:0;align-items:end;text-align:center; }
+.deck-page-curve-bar:focus-visible { outline:2px solid var(--dd-slate);outline-offset:1px; }
+.deck-page-curve-track { display:flex;align-items:flex-end;justify-content:center;height:100%;border-bottom:1px solid var(--dd-line); }
+.deck-page-curve-stack { display:flex;flex-direction:column-reverse;gap:1px;box-sizing:border-box;width:100%;max-width:24px;min-height:4px;padding:1px;border-radius:4px 4px 0 0;background:var(--curve-edge);overflow:hidden; }
+.deck-page-curve-stack i { flex:1 1 0;min-height:0; }
+.deck-page-curve [data-color=W] { background:#f6e7a8; }.deck-page-curve [data-color=U] { background:#2f7fc1; }.deck-page-curve [data-color=B] { background:#3a3340; }.deck-page-curve [data-color=R] { background:#e0604a; }.deck-page-curve [data-color=G] { background:#1a5c38; }.deck-page-curve [data-color=C] { background:#c2bbb3; }
+.deck-page-curve figcaption { display:flex;flex-wrap:wrap;gap:4px 12px;margin-top:8px;color:var(--dd-muted); }.deck-page-curve figcaption span { display:inline-flex;align-items:center;gap:5px; }
+.deck-page-curve figcaption i,.deck-page-curve-tip i { box-sizing:border-box;width:10px;height:10px;border:1px solid var(--curve-edge);border-radius:2px; }
+.deck-page-curve-tip { position:absolute;z-index:5;bottom:calc(100% + 4px);left:50%;display:none;gap:3px;min-width:112px;padding:7px 9px;transform:translateX(-50%);border:1px solid var(--dd-line);border-radius:4px;background:#fff;box-shadow:0 6px 18px rgba(28,24,21,.16);color:var(--dd-muted);text-align:left;pointer-events:none; }
+.deck-page-curve-bar:hover .deck-page-curve-tip,.deck-page-curve-bar:focus .deck-page-curve-tip { display:grid; }
+.deck-page-curve-bar:nth-child(-n+2) .deck-page-curve-tip { left:0;transform:none; }.deck-page-curve-bar:nth-last-child(-n+2) .deck-page-curve-tip { right:0;left:auto;transform:none; }
+.deck-page-curve-tip > span { display:flex;align-items:center;gap:6px; }.deck-page-curve-tip b { color:var(--dd-ink);font-variant-numeric:tabular-nums; }.deck-page-curve-tip > span b { margin-left:auto; }
+@media (forced-colors:active) { .deck-page-curve i,.deck-page-curve-stack { forced-color-adjust:none; } }
+.deck-page-curve small { color:var(--dd-muted); }
 .deck-page-curve dl { display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:0; }.deck-page-curve dt { color:var(--dd-muted); }.deck-page-curve dd { margin:0;font-size:15px; }
 .deck-page-cards { min-width:0;padding:12px; }
 .deck-page-cards > header { display:flex;flex-wrap:wrap;align-items:center;gap:8px 14px; }.deck-page-cards > header h2 { margin:0;font-size:18px; }.deck-page-cards > header label { display:flex;align-items:center;gap:6px;font-size:12px; }.deck-page-cards > header > span { margin-left:auto;font-size:12px; }

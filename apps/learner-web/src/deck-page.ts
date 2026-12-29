@@ -15,6 +15,10 @@ export const DECK_SECTIONS: Array<{ id: DeckSection; label: string }> = [
 const TYPES = ['Battle', 'Planeswalker', 'Creature', 'Instant', 'Sorcery', 'Artifact', 'Enchantment', 'Land'];
 const COLORS: Record<string, string> = { W: 'White', U: 'Blue', B: 'Black', R: 'Red', G: 'Green' };
 export const CURVE_BUCKETS = ['0', '1', '2', '3', '4', '5', '6', '7+'];
+/** The order of the colours in the mana curve, as on the site. */
+export const CURVE_COLORS = ['W', 'U', 'B', 'R', 'G', 'C'] as const;
+export type CurveColor = typeof CURVE_COLORS[number];
+export const curveColorName = (color: CurveColor) => COLORS[color] ?? 'Colorless';
 
 export const isGamePiece = (card: DeckWorkspaceCard) => Boolean(card.isToken || card.isGamePiece);
 export const copies = (cards: DeckWorkspaceCard[]) => cards.reduce((sum, card) => sum + card.quantity, 0);
@@ -56,14 +60,38 @@ export function landOdds(cards: number, lands: number, draws: number, low: numbe
   return odds / choose(cards, draws);
 }
 
+/**
+ * The colours a spell counts for: those of its front cost, a hybrid symbol giving both. A spell with
+ * no coloured symbol takes its printed colours (Ancestral Vision), and is colorless without any.
+ */
+export function spellColors(card: Pick<DeckWorkspaceCard, 'manaCost' | 'typeLine' | 'colors'>): CurveColor[] {
+  const symbols = [...(card.manaCost ?? '').split('//')[0].toUpperCase().matchAll(/\{([^}]+)\}/gu)].flatMap((match) => match[1].split('/'));
+  const colored = CURVE_COLORS.filter((color) => color !== 'C');
+  const inCost = colored.filter((color) => symbols.includes(color));
+  if (inCost.length) return inCost;
+  // The printed colours of a double-faced card may come from its back; without any cost they are all we have.
+  const printed = card.manaCost && card.typeLine?.includes('//') ? [] : colored.filter((color) => card.colors?.includes(color));
+  return printed.length ? printed : ['C'];
+}
+
+/** A number of cards, which a card of several colours can leave with a fraction: 4, 2.5, 1.33. */
+export const formatShare = (share: number) => String(Math.round(share * 100) / 100);
+
 export function deckCurve(cards: DeckWorkspaceCard[]) {
   const main = cards.filter((card) => card.section === 'main' && !isGamePiece(card));
   const lands = main.filter((card) => cardType(card) === 'Land');
   const spells = main.filter((card) => cardType(card) !== 'Land');
   const curve = CURVE_BUCKETS.map(() => 0);
-  for (const card of spells) curve[Math.min(7, Math.floor(card.manaValue ?? 0))] += card.quantity;
+  // Each bar shared between the colours of its spells; the shares add up to `curve`.
+  const curveColors = CURVE_BUCKETS.map(() => ({ W: 0, U: 0, B: 0, R: 0, G: 0, C: 0 }));
+  for (const card of spells) {
+    const bucket = Math.min(7, Math.floor(card.manaValue ?? 0));
+    curve[bucket] += card.quantity;
+    const colors = spellColors(card);
+    for (const color of colors) curveColors[bucket][color] += card.quantity / colors.length;
+  }
   const count = copies(spells);
-  return { cards: copies(main), lands: copies(lands), curve, average: count ? spells.reduce((sum, card) => sum + (card.manaValue ?? 0) * card.quantity, 0) / count : null };
+  return { cards: copies(main), lands: copies(lands), curve, curveColors, average: count ? spells.reduce((sum, card) => sum + (card.manaValue ?? 0) * card.quantity, 0) / count : null };
 }
 
 /** The list as text, which the site and other deck tools read back. */
