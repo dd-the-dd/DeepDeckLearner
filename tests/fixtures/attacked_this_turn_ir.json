@@ -1,0 +1,259 @@
+{
+ "cards": {
+  "Broadside Bombardiers": {
+   "name": "Broadside Bombardiers",
+   "typeLine": "Creature — Goblin Pirate",
+   "manaCost": "{2}{R}",
+   "power": "2",
+   "toughness": "2",
+   "rules": [
+    {
+     "abilities": [
+      {
+       "kind": "menace"
+      },
+      {
+       "kind": "haste"
+      }
+     ],
+     "kind": "keywordAbilityGroup",
+     "source": {
+      "kind": "self"
+     }
+    },
+    {
+     "abilityClass": "boast",
+     "activationCondition": {
+      "kind": "objectMatchesFilter",
+      "object": {
+       "kind": "self"
+      },
+      "where": {
+       "kind": "attackedThisTurn"
+      }
+     },
+     "activationLimit": {
+      "id": "boast",
+      "kind": "oncePerTurn"
+     },
+     "costs": [
+      {
+       "bindManaValueAs": "sacrificedPermanentManaValue",
+       "kind": "sacrificePermanent",
+       "permanent": {
+        "id": "activationCostPermanent0",
+        "kind": "chosenObject"
+       }
+      }
+     ],
+     "declaration": {
+      "decisions": [
+       {
+        "candidates": {
+         "controller": {
+          "kind": "controllerOf",
+          "object": {
+           "kind": "self"
+          }
+         },
+         "excludeSource": true,
+         "kind": "permanents",
+         "where": {
+          "kind": "or",
+          "operands": [
+           {
+            "kind": "cardTypeContains",
+            "value": "Creature"
+           },
+           {
+            "kind": "cardTypeContains",
+            "value": "Artifact"
+           }
+          ]
+         }
+        },
+        "id": "activationCostPermanent0",
+        "kind": "chooseObjects",
+        "quantity": {
+         "kind": "exactly",
+         "value": {
+          "kind": "integer",
+          "value": 1
+         }
+        }
+       },
+       {
+        "candidates": {
+         "kind": "anyTarget"
+        },
+        "id": "targetDamageable",
+        "kind": "chooseTargets",
+        "maximum": 1,
+        "minimum": 1
+       }
+      ],
+      "kind": "castingDeclaration"
+     },
+     "effects": [
+      {
+       "amount": {
+        "kind": "add",
+        "left": {
+         "kind": "integer",
+         "value": 2
+        },
+        "right": {
+         "decisionId": "sacrificedPermanentManaValue",
+         "kind": "decisionResult"
+        }
+       },
+       "kind": "dealDamage",
+       "recipient": {
+        "id": "targetDamageable",
+        "kind": "chosenTarget"
+       },
+       "source": {
+        "kind": "self"
+       }
+      }
+     ],
+     "kind": "activatedAbility",
+     "source": {
+      "kind": "self"
+     }
+    }
+   ]
+  },
+  "Cabal Pit": {
+   "name": "Cabal Pit",
+   "typeLine": "Land",
+   "rules": [
+    {
+     "costs": [
+      {
+       "kind": "tap",
+       "object": {
+        "kind": "self"
+       }
+      }
+     ],
+     "effects": [
+      {
+       "kind": "addMana",
+       "mana": "{B}",
+       "player": {
+        "kind": "controllerOf",
+        "object": {
+         "kind": "self"
+        }
+       }
+      },
+      {
+       "amount": {
+        "kind": "integer",
+        "value": 1
+       },
+       "kind": "dealDamage",
+       "recipient": {
+        "kind": "controllerOf",
+        "object": {
+         "kind": "self"
+        }
+       },
+       "source": {
+        "kind": "self"
+       }
+      }
+     ],
+     "kind": "manaAbility",
+     "source": {
+      "kind": "self"
+     }
+    },
+    {
+     "activationCondition": {
+      "kind": "compare",
+      "left": {
+       "kind": "countCards",
+       "where": null,
+       "zone": {
+        "kind": "graveyard",
+        "player": {
+         "kind": "controllerOf",
+         "object": {
+          "kind": "self"
+         }
+        }
+       }
+      },
+      "operator": ">=",
+      "right": {
+       "kind": "integer",
+       "value": 7
+      }
+     },
+     "costs": [
+      {
+       "kind": "payMana",
+       "manaCost": "{B}"
+      },
+      {
+       "kind": "tap",
+       "object": {
+        "kind": "self"
+       }
+      },
+      {
+       "kind": "sacrificePermanent",
+       "permanent": {
+        "kind": "self"
+       }
+      }
+     ],
+     "declaration": {
+      "decisions": [
+       {
+        "candidates": {
+         "kind": "permanents",
+         "where": {
+          "kind": "cardTypeContains",
+          "value": "Creature"
+         }
+        },
+        "id": "targetPermanent",
+        "kind": "chooseTargets",
+        "maximum": 1,
+        "minimum": 1
+       }
+      ],
+      "kind": "castingDeclaration"
+     },
+     "effects": [
+      {
+       "duration": {
+        "kind": "untilEndOfCurrentTurn"
+       },
+       "kind": "modifyPowerToughness",
+       "object": {
+        "id": "targetPermanent",
+        "kind": "chosenTarget"
+       },
+       "power": {
+        "kind": "integer",
+        "value": -2
+       },
+       "toughness": {
+        "kind": "integer",
+        "value": -2
+       }
+      }
+     ],
+     "kind": "activatedAbility",
+     "source": {
+      "kind": "self"
+     }
+    }
+   ]
+  }
+ }
+}

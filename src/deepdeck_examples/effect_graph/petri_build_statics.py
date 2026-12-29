@@ -387,6 +387,11 @@ class StaticsBuilder(NamesBuilder):
         if (found := self._controller_condition(condition, side)) is not None:
             return found
         where = condition.get("where") or {}
+        if condition.get("kind") == "objectMatchesFilter" and (condition.get("object") or {}).get("kind") == "self" and \
+                where == {"kind": "attackedThisTurn"}:
+            # "only if this creature attacked this turn" (boast): counted by card (`own_attacks_counted`)
+            place = self.net.place(f"attackedThisTurn:{side}:{name}", "counter", side, conserved=False)
+            return _threshold_guards(place, ">=", 1.0)
         left, right = condition.get("left") or {}, condition.get("right") or {}
         if condition.get("kind") == "compare" and left.get("kind") == "countCounters" and right.get("kind") == "integer" and \
                 (left.get("object") or {}).get("kind") == "self" and left.get("counter") not in OWN_COUNTERS_ELSEWHERE:
@@ -1518,10 +1523,11 @@ class StaticsBuilder(NamesBuilder):
                     guards += read
             if not guards:
                 continue
-            for t in self.net.transitions.values():
+            # the untargeted moves too: the activations with a target are held on the stack from them (`held_targets`)
+            for t in (*self.net.transitions.values(), *self.target_bases.values()):
                 if t.kind in {"activate", "mana"} and t.side == side and t.provenance.get("card") == name and \
                         t.provenance.get("ability") == index:
-                    t.guards.extend(guards)
+                    t.guards = [*t.guards, *guards]
 
     def _activation_gate(self, side: str, name: str, index: int, condition: Mapping[str, Any]) -> Guard | None:
         """The guard of one conjunct of an `activationCondition`, or None when the net cannot read it."""
