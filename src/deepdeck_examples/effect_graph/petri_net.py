@@ -356,6 +356,11 @@ class PetriNet:
         self.poison_keywords: dict[tuple[str, str], tuple[float, tuple[str, ...]]] = {}
         """Per side and creature card: the keywords it has while an opponent has at least n
         poison counters (`poison_grants`), for the reader to place it in their kind."""
+        self.asks: dict[str, list[tuple[list[tuple[Expr, str, Expr, bool]], Expr | None, Expr]]] = {}
+        """What the cast of a counterspell asks of the player it counters ("unless they pay ..."): each amount
+        with the comparisons it is asked under (whether each must hold); None for an amount the net does not read.
+        The last is how many times it is asked: once for the spell, once more for each copy.
+        No move reads it: a reader of the stack does (`TurnTree.contrer`)."""
         self.aimless: set[str] = set()
         """The casts of a spell that must have a target (CR 601.2c) which name none: a spell or an ability
         on the stack, or a permanent the net has no variant for (`CastsBuilder.cast`). They stay moves
