@@ -1723,7 +1723,7 @@ class AbilitiesBuilder(CastsBuilder):
         """Sagas (CR 714): `lore:side:Saga:n` counts the Sagas of a kind with n lore counters. One
         enters with a counter (its chapter 1 triggers); each precombat main phase of its
         controller adds one (the next chapter triggers); once its last chapter has triggered and
-        left the stack, it is sacrificed (CR 714.4)."""
+        left the stack, it is sacrificed (CR 714.4). An ability a chapter gave it is used from that chapter on."""
         for (side, name), chapters in sorted(self.saga_chapters.items()):
             definition = self.definitions.get(side, {}).get(name) or {}
             final = max([int(_number((rule.get("finalChapter") or {}).get("value")))
@@ -1753,13 +1753,24 @@ class AbilitiesBuilder(CastsBuilder):
             for t in self.net.transitions.values():
                 if t.card == name and t.side == side and t.provenance.get("turnsOver"):
                     t.inputs.append((lore[final], const(1)))  # its counters go with it
+                # an ability a chapter gave it asks for one that has come that far (`with_chapter_abilities`)
+                index = t.provenance.get("ability") if t.card == name and t.side == side and t.kind in ("mana", "activate") else None
+                rules = definition.get("rules") or []
+                since = rules[index].get("fromChapter") if isinstance(index, int) and index < len(rules) else None
+                if isinstance(since, int) and since <= final:
+                    t.guards = [*t.guards, Guard(lore[since], ">=", Lin(1.0, tuple((-1.0, p, False) for p in lore[since + 1:]),
+                                                                        floor=0.0))]
             last = [place for chapter, place in chapters if chapter == final]
-            self.net.add(Transition(
-                f"saga:{side}:{name}:sacrificed", "sacrifice", side, name, f"{name} is sacrificed (last chapter)",
-                urgent=True, guards=[Guard(place, "<=", const(0)) for place in last],
-                inputs=[(lore[final], const(1)), (f"bf:{side}:{name}", const(1)), (f"perms:{side}", const(1))],
-                outputs=[(f"gy:{side}:{name}", const(1)), (f"gy:{side}", const(1))],
-                provenance={"card": name, "saga": final}))
+            land = [(f"lands:{side}", const(1))] if _is_type(definition, "Land") else []
+            for place in sorted(here & set(self.net.places)):  # (tapped too, once a chapter gave it a use)
+                zone = place.split(":", 1)[0]
+                self.net.add(Transition(
+                    f"saga:{side}:{name}:sacrificed{'' if zone == 'bf' else ':' + zone}", "sacrifice", side, name,
+                    f"{name} is sacrificed (last chapter)", urgent=True,
+                    guards=[Guard(chapter, "<=", const(0)) for chapter in last],
+                    inputs=[(lore[final], const(1)), (place, const(1)), (f"perms:{side}", const(1)), *land],
+                    outputs=[(f"gy:{side}:{name}", const(1)), (f"gy:{side}", const(1))],
+                    provenance={"card": name, "saga": final}))
 
     def attached_death_signals(self) -> None:
         """"When the creature this is attached to dies": every move that puts a creature of a kind

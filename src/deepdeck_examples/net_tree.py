@@ -464,6 +464,7 @@ class TurnTreeAgent(NetValueAgent):
         asked = Decision("opening", "me", {"id": "opening", "kind": "priority", "playerId": "me", "options": []}, Game(raw, "me"))
         self._started, self._budget = time.perf_counter(), 1000 * MULLIGAN_SECONDS
         assumed, planner.assumed = planner.assumed, []  # (the net of my deck alone)
+        self.parts = False  # (and all of it: the draws are weighed)
         try:
             with self.ahead.held():
                 seat = self._seat(asked)
@@ -477,6 +478,7 @@ class TurnTreeAgent(NetValueAgent):
         except _NoNet:
             self.value_counters["mulligan.noNet"] += 1
         finally:
+            self.parts = True
             planner.assumed = assumed
 
     async def _answer(self, decision: Decision) -> DecisionResponse:
@@ -1133,13 +1135,18 @@ class TurnTreeAgent(NetValueAgent):
                               {k: tuple(moves[k].steps) for k in kept})
         if means is None:
             self.value_counters["tree.short"] += 1
-            return choice  # (the scores so far)
+            lines = choice.lines  # (the scores so far)
+            return replace(choice, best=self._first(lines, root, self._drops(seat.net, lines)))
         # a move that was not followed keeps its first score, on the playouts' scale
         moved = statistics.mean(means.values()) - statistics.mean(moves[k].value for k in kept)
         lines = [replace(li, value=means[k], weighed=True) if k in means else replace(li, value=li.value + moved)
                  for k, li in moves.items()]
-        drops = {id(li) for li in lines if any(seat.net.transitions[x.transition].kind == "land" for x in li.steps)}
-        return replace(choice, lines=lines, best=self._first(lines, root, drops))
+        return replace(choice, lines=lines, best=self._first(lines, root, self._drops(seat.net, lines)))
+
+    @staticmethod
+    def _drops(net: PetriNet, lines: Sequence[Line]) -> set[int]:
+        """The ids of the lines that play a land."""
+        return {id(li) for li in lines if any(net.transitions[x.transition].kind == "land" for x in li.steps)}
 
     def _postponed(self, tree: TurnTree, seat: _Seat, lines: list[Line]) -> set[int]:
         """The ids of the lines whose chosen number only sits between two that matter (`relevant`)."""
@@ -1159,12 +1166,13 @@ class TurnTreeAgent(NetValueAgent):
         """`choice` with the best way found to go on from each of my first moves: the turn is searched as a whole (a
         land, then the creature it pays for), the most promising position first, until its share of the clock is spent.
         A position is worth what it is once my turn is over: a land kept in hand and mana not spent are lost. The moves
-        are scored one by one, so whatever is read when the time is up counts: one way to play each card first, which
-        may take more than the search's share of the clock, then the others. The playouts refine the scores."""
+        are scored one by one, so whatever is read when the time is up counts: one way to play each card first, however
+        little time is left (a few milliseconds each: with none of them read, all there is to do is to pass and lose the
+        turn's land), then the others. The playouts refine the scores."""
         net, e = seat.net, tree.e
         held = [li for li in choice.lines if self._waits(net, li)]
         began = time.perf_counter()
-        until, end = began + self._left() * TURN_SHARE, began + max(0.0, self._left())
+        until = began + self._left() * TURN_SHARE
         tree.compte(root)
         over = tree.acquis(root, root, "me")
         idle = max((li.value for li in held), default=over)
@@ -1179,12 +1187,12 @@ class TurnTreeAgent(NetValueAgent):
         seen = {marking_key(root)}
         count = itertools.count()
         ahead: list[tuple[float, int, Line, float]] = [(0.0, next(count), Line((), root, "", value=idle), over)]
-        e.deadline = end
+        e.deadline = None
         try:
             while ahead:
                 _, _, line, worth = heapq.heappop(ahead)
                 for reached, new in tree.au_fur(e.seat("me"), line.position, "me", root):
-                    e.deadline = end if new and not line.steps else until
+                    e.deadline = None if new and not line.steps else until
                     for gain, _, steps, after, hope in reached:
                         moves = (*line.steps, *steps)
                         known = read.get(names := played(moves))

@@ -153,6 +153,29 @@ def named_tokens(rules: Any) -> list[tuple[str, Any]]:
     return out
 
 
+def with_chapter_abilities(definition: Mapping[str, Any]) -> Mapping[str, Any]:
+    """A Saga whose chapters give it abilities for good ("this Saga gains "{T}: Add {C}""), as a card that has them: each
+    is a rule of its own after the others, `fromChapter` saying the lore counters it asks for (the builder's `sagas`
+    holds it to them). Read inside the chapter it would be done once, as the chapter resolves."""
+    rules, gained = [], []
+    for rule in definition.get("rules") or []:
+        event = rule.get("event") if isinstance(rule, Mapping) else None
+        if not isinstance(event, Mapping) or event.get("kind") != "sagaChapterReached":
+            rules.append(rule)
+            continue
+        kept = []
+        for effect in rule.get("effects") or []:
+            ability = effect.get("ability") if isinstance(effect, Mapping) and effect.get("kind") == "grantAbility" and \
+                (effect.get("object") or {}).get("kind") == "self" and \
+                (effect.get("duration") or {}).get("kind") == "permanent" else None
+            if isinstance(ability, Mapping) and ability.get("kind") in {"manaAbility", "activatedAbility"}:
+                gained += [{**ability, "fromChapter": int(chapter["value"])} for chapter in event.get("chapters") or []]
+            else:
+                kept.append(effect)
+        rules.append({**rule, "effects": kept})
+    return {**definition, "rules": [*rules, *gained]} if gained else definition
+
+
 RULE_KINDS = frozenset({"keywordAbility", "triggeredAbility", "activatedAbility", "staticAbility", "manaAbility"})
 
 

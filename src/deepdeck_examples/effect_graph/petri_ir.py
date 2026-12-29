@@ -14,7 +14,7 @@ from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from typing import Any, NamedTuple
 
 from ..own_subtypes import with_own_subtypes
-from .game_pieces import paid_as_it_resolves, separate_modes
+from .game_pieces import paid_as_it_resolves, separate_modes, with_chapter_abilities
 from .petri_kinds import (
     BLOCKS_ONLY_FLYERS,
     COMBAT_KEYWORDS,
@@ -64,7 +64,7 @@ def _main_deck(deck: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
     for card in deck:
         if card.get("isSideboard") or str(card.get("section", "main")) in {"sideboard", "considering"}:
             continue
-        definition = paid_as_it_resolves(separate_modes(with_own_subtypes(_definition(card))))
+        definition = with_chapter_abilities(paid_as_it_resolves(separate_modes(with_own_subtypes(_definition(card)))))
         out += [definition] * max(1, int(card.get("quantity") or 1)) if "quantity" in card else [definition]
     return out
 
