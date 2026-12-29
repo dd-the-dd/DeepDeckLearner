@@ -162,6 +162,9 @@ def marking_from_decision(net: PetriNet, decision: Mapping[str, Any], *,
     # its card ("Front // Back") unless that face is a kind of its own
     faces = {face: name for name in (key.split(":", 1)[1] for key in net.cards) if " // " in name
              for face in name.split(" // ") if not any(f"bf:{s}:{face}" in net.places for s in net.players)}
+    # a token the net itself calls "Orc Army Token" (`amass`): `_card_name` leaves the last word out
+    faces |= {kind[: -len(" Token")]: kind for _, kind in net.kinds if kind.endswith(" Token")
+              and not any((s, kind[: -len(" Token")]) in net.kinds for s in net.players)}
     # an Aura that gives keywords holds its creature in a derived kind (`attach_variants`): the
     # Auras on each creature, and the kind each Aura's cast moves a creature of a kind to
     auras_on: dict[str, list[tuple[str, str]]] = defaultdict(list)
