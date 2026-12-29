@@ -151,6 +151,7 @@ h3.fold-heading .fold-title { font-size:17px; }
   .competition-page .competition-standings.is-compact th,.competition-page .competition-standings.is-compact td { padding:5px 4px; }
   .competition-standings.is-compact th:nth-child(3) { width:48px; }
   .competition-standings.is-compact th:nth-child(4) { width:42px; }
+  .competition-page .competition-standings.is-compact thead th { font-size:11px; white-space:nowrap; }
   .match-row.is-duel .match-line { grid-template-columns:minmax(0,1fr) 34px minmax(0,1fr); gap:4px 8px; }
   .match-row.is-stacked .match-line { grid-template-columns:minmax(0,1fr) auto; gap:2px 10px; }
   .is-stacked .match-table { grid-row:span 2; }

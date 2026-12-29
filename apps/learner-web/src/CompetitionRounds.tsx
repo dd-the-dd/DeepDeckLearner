@@ -51,7 +51,7 @@ export function MatchRow({ match: m, place, actions, context, lead = false }: { 
     <div className="match-line">
       {duel ? <>{seat(seats[0], 0)}<strong className="match-score">{m.status === 'bye' || (!isLive(m) && m.status !== 'done') ? 'vs' : <>{seatScore(m, 0)}–{seatScore(m, 1)}</>}</strong>{seat(seats[1], 1)}</>
         : <span className="match-table">{seats.map((p, i) => <span key={i}>{seat(p, i)}<strong>{seatScore(m, i)}</strong></span>)}</span>}
-      <span className="match-state">{context && <small>{context}</small>}{matchState(m)}{m.rematch && <small title="They already played each other: no other pairing was left">rematch</small>}</span>
+      <span className="match-state">{context && <small>{context}</small>}{matchState(m)}{m.seriesWins && m.liveScore && <small title="The large score counts the matches won in the series">this match {m.liveScore.wins.join('–')}</small>}{m.rematch && <small title="They already played each other: no other pairing was left">rematch</small>}</span>
       <span className="match-actions">
         {m.status === 'playing' && m.jobId && <button type="button" className={lead ? 'watch-live' : 'match-icon live'} aria-label={`${human ? 'Play match' : 'Watch live'}: ${title}`} title={human ? 'Play match' : 'Watch live'} onClick={() => actions.onWatch(m.jobId!)}>{lead ? human ? 'Play' : 'Watch' : '●'}</button>}
         {m.replayId && <button type="button" className="match-icon replay" aria-label={`Watch replay: ${title}`} title="Watch replay" onClick={() => actions.onReplays(m.replayId!)}><ReplayIcon />Replay</button>}
