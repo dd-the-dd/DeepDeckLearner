@@ -1,0 +1,618 @@
+{
+ "cards": {
+  "Withering Curse": {
+   "name": "Withering Curse",
+   "typeLine": "Sorcery",
+   "manaCost": "{1}{B}{B}",
+   "rules": [
+    {
+     "effects": [
+      {
+       "condition": {
+        "kind": "compare",
+        "left": {
+         "kind": "lifeGainedThisTurn",
+         "player": {
+          "kind": "controllerOf",
+          "object": {
+           "kind": "self"
+          }
+         }
+        },
+        "operator": ">=",
+        "right": {
+         "kind": "integer",
+         "value": 1
+        }
+       },
+       "else": [
+        {
+         "duration": {
+          "kind": "untilEndOfCurrentTurn"
+         },
+         "kind": "modifyPowerToughness",
+         "object": {
+          "kind": "eachPermanent",
+          "where": {
+           "kind": "cardTypeContains",
+           "value": "Creature"
+          }
+         },
+         "power": {
+          "kind": "integer",
+          "value": -2
+         },
+         "toughness": {
+          "kind": "integer",
+          "value": -2
+         }
+        }
+       ],
+       "kind": "conditional",
+       "then": [
+        {
+         "kind": "destroyPermanent",
+         "permanent": {
+          "kind": "eachPermanent",
+          "where": {
+           "kind": "cardTypeContains",
+           "value": "Creature"
+          }
+         }
+        }
+       ]
+      }
+     ],
+     "kind": "spellAbility",
+     "source": {
+      "kind": "self"
+     }
+    }
+   ]
+  },
+  "Haliya, Guided by Light": {
+   "name": "Haliya, Guided by Light",
+   "typeLine": "Legendary Creature — Human Soldier",
+   "manaCost": "{2}{W}",
+   "power": "3",
+   "toughness": "3",
+   "rules": [
+    {
+     "effects": [
+      {
+       "amount": {
+        "kind": "integer",
+        "value": 1
+       },
+       "kind": "gainLife",
+       "player": {
+        "kind": "controllerOf",
+        "object": {
+         "kind": "self"
+        }
+       }
+      }
+     ],
+     "event": {
+      "events": [
+       {
+        "kind": "enterBattlefield",
+        "object": {
+         "kind": "self"
+        }
+       },
+       {
+        "excludeSource": true,
+        "kind": "permanentEntered",
+        "player": {
+         "kind": "controllerOf",
+         "object": {
+          "kind": "self"
+         }
+        },
+        "where": {
+         "kind": "or",
+         "operands": [
+          {
+           "kind": "cardTypeContains",
+           "value": "Creature"
+          },
+          {
+           "kind": "cardTypeContains",
+           "value": "Artifact"
+          }
+         ]
+        }
+       }
+      ],
+      "kind": "oneOf"
+     },
+     "kind": "triggeredAbility",
+     "source": {
+      "kind": "self"
+     }
+    },
+    {
+     "effects": [
+      {
+       "condition": {
+        "kind": "compare",
+        "left": {
+         "kind": "lifeGainedThisTurn",
+         "player": {
+          "kind": "controllerOf",
+          "object": {
+           "kind": "self"
+          }
+         }
+        },
+        "operator": ">=",
+        "right": {
+         "kind": "integer",
+         "value": 3
+        }
+       },
+       "else": [],
+       "kind": "conditional",
+       "then": [
+        {
+         "count": {
+          "kind": "integer",
+          "value": 1
+         },
+         "kind": "drawCards",
+         "player": {
+          "kind": "controllerOf",
+          "object": {
+           "kind": "self"
+          }
+         }
+        }
+       ]
+      }
+     ],
+     "event": {
+      "kind": "stepBegan",
+      "player": {
+       "kind": "controllerOf",
+       "object": {
+        "kind": "self"
+       }
+      },
+      "step": "endStep"
+     },
+     "kind": "triggeredAbility",
+     "source": {
+      "kind": "self"
+     }
+    },
+    {
+     "ability": {
+      "cost": {
+       "kind": "payMana",
+       "manaCost": "{W}"
+      },
+      "kind": "warp"
+     },
+     "kind": "keywordAbility",
+     "source": {
+      "kind": "self"
+     }
+    }
+   ]
+  },
+  "Voracious Wurm": {
+   "name": "Voracious Wurm",
+   "typeLine": "Creature — Wurm",
+   "manaCost": "{1}{G}",
+   "power": "2",
+   "toughness": "2",
+   "rules": [
+    {
+     "event": {
+      "kind": "wouldEnterBattlefield",
+      "object": {
+       "kind": "self"
+      }
+     },
+     "kind": "replacementEffect",
+     "replacement": [
+      {
+       "count": {
+        "kind": "lifeGainedThisTurn",
+        "player": {
+         "kind": "controllerOf",
+         "object": {
+          "kind": "self"
+         }
+        }
+       },
+       "counter": "+1/+1",
+       "kind": "putEnteringCounters"
+      }
+     ],
+     "source": {
+      "kind": "self"
+     }
+    }
+   ]
+  },
+  "Accomplished Alchemist": {
+   "name": "Accomplished Alchemist",
+   "typeLine": "Creature — Elf Druid",
+   "manaCost": "{3}{G}",
+   "power": "2",
+   "toughness": "5",
+   "rules": [
+    {
+     "costs": [
+      {
+       "kind": "tap",
+       "object": {
+        "kind": "self"
+       }
+      }
+     ],
+     "effects": [
+      {
+       "kind": "addMana",
+       "mana": {
+        "amount": 1,
+        "kind": "chooseColor"
+       },
+       "player": {
+        "kind": "controllerOf",
+        "object": {
+         "kind": "self"
+        }
+       }
+      }
+     ],
+     "kind": "manaAbility",
+     "source": {
+      "kind": "self"
+     }
+    },
+    {
+     "costs": [
+      {
+       "kind": "tap",
+       "object": {
+        "kind": "self"
+       }
+      }
+     ],
+     "effects": [
+      {
+       "kind": "addMana",
+       "mana": {
+        "amount": {
+         "kind": "lifeGainedThisTurn",
+         "player": {
+          "kind": "controllerOf",
+          "object": {
+           "kind": "self"
+          }
+         }
+        },
+        "kind": "chooseColor"
+       },
+       "player": {
+        "kind": "controllerOf",
+        "object": {
+         "kind": "self"
+        }
+       }
+      }
+     ],
+     "kind": "manaAbility",
+     "source": {
+      "kind": "self"
+     }
+    }
+   ]
+  },
+  "Thornfist Striker": {
+   "name": "Thornfist Striker",
+   "typeLine": "Creature — Elf Druid",
+   "manaCost": "{2}{G}",
+   "power": "3",
+   "toughness": "3",
+   "rules": [
+    {
+     "ability": {
+      "cost": {
+       "kind": "payMana",
+       "manaCost": "{1}"
+      },
+      "kind": "ward"
+     },
+     "kind": "keywordAbility",
+     "source": {
+      "kind": "self"
+     }
+    },
+    {
+     "activeWhile": {
+      "kind": "inZone",
+      "object": {
+       "kind": "self"
+      },
+      "zone": {
+       "kind": "battlefield"
+      }
+     },
+     "condition": {
+      "kind": "compare",
+      "left": {
+       "kind": "lifeGainedThisTurn",
+       "player": {
+        "kind": "controllerOf",
+        "object": {
+         "kind": "self"
+        }
+       }
+      },
+      "operator": ">=",
+      "right": {
+       "kind": "integer",
+       "value": 1
+      }
+     },
+     "kind": "staticAbility",
+     "modifiers": [
+      {
+       "kind": "modifyPowerToughness",
+       "objects": {
+        "controller": {
+         "kind": "controllerOf",
+         "object": {
+          "kind": "self"
+         }
+        },
+        "kind": "permanents",
+        "where": {
+         "kind": "cardTypeContains",
+         "value": "Creature"
+        }
+       },
+       "power": {
+        "kind": "integer",
+        "value": 1
+       },
+       "toughness": {
+        "kind": "integer",
+        "value": 0
+       }
+      },
+      {
+       "keyword": "trample",
+       "kind": "grantKeyword",
+       "objects": {
+        "controller": {
+         "kind": "controllerOf",
+         "object": {
+          "kind": "self"
+         }
+        },
+        "kind": "permanents",
+        "where": {
+         "kind": "cardTypeContains",
+         "value": "Creature"
+        }
+       }
+      }
+     ],
+     "source": {
+      "kind": "self"
+     }
+    }
+   ]
+  },
+  "Rix Maadi Guildmage": {
+   "name": "Rix Maadi Guildmage",
+   "typeLine": "Creature — Human Shaman",
+   "manaCost": "{B}{R}",
+   "power": "2",
+   "toughness": "2",
+   "rules": [
+    {
+     "costs": [
+      {
+       "kind": "payMana",
+       "manaCost": "{B}{R}"
+      }
+     ],
+     "declaration": {
+      "decisions": [
+       {
+        "candidates": {
+         "kind": "permanents",
+         "where": {
+          "kind": "and",
+          "operands": [
+           {
+            "kind": "isBlocking"
+           },
+           {
+            "kind": "cardTypeContains",
+            "value": "Creature"
+           }
+          ]
+         }
+        },
+        "id": "targetPermanent",
+        "kind": "chooseTargets",
+        "maximum": 1,
+        "minimum": 1
+       }
+      ],
+      "kind": "castingDeclaration"
+     },
+     "effects": [
+      {
+       "duration": {
+        "kind": "untilEndOfCurrentTurn"
+       },
+       "kind": "modifyPowerToughness",
+       "object": {
+        "id": "targetPermanent",
+        "kind": "chosenTarget"
+       },
+       "power": {
+        "kind": "integer",
+        "value": -1
+       },
+       "toughness": {
+        "kind": "integer",
+        "value": -1
+       }
+      }
+     ],
+     "kind": "activatedAbility",
+     "source": {
+      "kind": "self"
+     }
+    },
+    {
+     "costs": [
+      {
+       "kind": "payMana",
+       "manaCost": "{B}{R}"
+      }
+     ],
+     "declaration": {
+      "decisions": [
+       {
+        "candidates": {
+         "kind": "players",
+         "memberRestriction": {
+          "where": {
+           "kind": "compare",
+           "left": {
+            "kind": "lifeLostThisTurn",
+            "player": {
+             "kind": "quantifiedPlayer"
+            }
+           },
+           "operator": ">=",
+           "right": {
+            "kind": "integer",
+            "value": 1
+           }
+          }
+         }
+        },
+        "id": "targetPlayer",
+        "kind": "chooseTargets",
+        "maximum": 1,
+        "minimum": 1
+       }
+      ],
+      "kind": "castingDeclaration"
+     },
+     "effects": [
+      {
+       "amount": {
+        "kind": "integer",
+        "value": 1
+       },
+       "kind": "loseLife",
+       "performer": {
+        "id": "targetPlayer",
+        "kind": "chosenTarget"
+       },
+       "player": {
+        "kind": "controllerOf",
+        "object": {
+         "kind": "self"
+        }
+       }
+      }
+     ],
+     "kind": "activatedAbility",
+     "source": {
+      "kind": "self"
+     }
+    }
+   ]
+  },
+  "Foolish Fate": {
+   "name": "Foolish Fate",
+   "typeLine": "Instant",
+   "manaCost": "{2}{B}",
+   "rules": [
+    {
+     "declaration": {
+      "decisions": [
+       {
+        "candidates": {
+         "kind": "permanents",
+         "where": {
+          "kind": "cardTypeContains",
+          "value": "Creature"
+         }
+        },
+        "id": "targetPermanent",
+        "kind": "chooseTargets",
+        "maximum": 1,
+        "minimum": 1
+       }
+      ],
+      "kind": "castingDeclaration"
+     },
+     "effects": [
+      {
+       "kind": "destroyPermanent",
+       "permanent": {
+        "id": "targetPermanent",
+        "kind": "chosenTarget"
+       }
+      },
+      {
+       "condition": {
+        "kind": "compare",
+        "left": {
+         "kind": "lifeGainedThisTurn",
+         "player": {
+          "kind": "controllerOf",
+          "object": {
+           "kind": "self"
+          }
+         }
+        },
+        "operator": ">=",
+        "right": {
+         "kind": "integer",
+         "value": 1
+        }
+       },
+       "else": [],
+       "kind": "conditional",
+       "then": [
+        {
+         "amount": {
+          "kind": "integer",
+          "value": 3
+         },
+         "kind": "loseLife",
+         "player": {
+          "kind": "controllerOf",
+          "object": {
+           "id": "targetPermanent",
+           "kind": "chosenTarget"
+          }
+         }
+        }
+       ]
+      }
+     ],
+     "kind": "spellAbility",
+     "source": {
+      "kind": "self"
+     }
+    }
+   ]
+  }
+ }
+}
