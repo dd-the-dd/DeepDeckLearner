@@ -186,6 +186,7 @@ class NetBuilder(LinesBuilder, LegendsBuilder):
                                       *(ability.get("costs") or [])]})
                 if _is_type(definition, "Land"):
                     self.basic_mana(side, name, definition, rules)
+        self.given_land_types()
         self.casts()
         self.given_casts()
         self.play_exiled()

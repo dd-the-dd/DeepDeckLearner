@@ -645,6 +645,16 @@ def _bends_earth(node: Any) -> bool:
     return isinstance(aimed, Mapping) and str(aimed.get("id") or "").startswith("earthbendLand")
 
 
+def _land_color(rule: Mapping[str, Any], modifier: Mapping[str, Any]) -> str | None:
+    """The colour of the basic land type a permanent gives to lands ("each land is a Swamp in addition"), always."""
+    from .cast_profile import LAND_COLORS
+
+    if modifier.get("kind") != "addSubtype" or (modifier.get("objects") or {}).get("kind") != "permanents" or rule.get("condition"):
+        return None
+    whose = (modifier["objects"].get("controller") or {}).get("kind")
+    return LAND_COLORS.get(str(modifier.get("subtype"))) if whose in {None, "eachPlayer", "controllerOf", "opponentsOf"} else None
+
+
 def _kicker_branch(definition: Mapping[str, Any], path: str) -> str | None:
     """The branch ("then" or "else") of an "if this spell was kicked" conditional the effect at
     `path` is in, or None."""
