@@ -26,6 +26,7 @@ from .petri_ir import (
     _events_this_turn,
     _gives_free_casts,
     _keyword_abilities,
+    _land_color,
     _number,
     _threshold_guards,
 )
@@ -827,8 +828,12 @@ class StaticsBuilder(NamesBuilder):
                 elif kind == "setBasePowerToughness" and (modifier.get("objects") or {}).get("kind") == "self" and \
                         not rule.get("condition") and self._own_body(side, name, modifier):
                     self.net.families["count:setBasePowerToughness"] += 1
+                elif _land_color(rule, modifier):
+                    self.net.families["landType:given"] += 1  # `given_land_types`
                 elif kind == "replaceLifeGain" and self._life_gain_plus(side, name, modifier):
                     self.net.families["replace:lifeGain"] += 1
+                elif kind == "grantWard":
+                    self.net.families["ward:granted"] += 1  # (`targeting_paid`)
                 else:
                     self.net.unclassified[f"modifier:{kind}"] += 1
             if gate:

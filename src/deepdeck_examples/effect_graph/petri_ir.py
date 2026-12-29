@@ -734,6 +734,16 @@ def _bends_earth(node: Any) -> bool:
     return isinstance(aimed, Mapping) and str(aimed.get("id") or "").startswith("earthbendLand")
 
 
+def _land_color(rule: Mapping[str, Any], modifier: Mapping[str, Any]) -> str | None:
+    """The colour of the basic land type a permanent gives to lands ("each land is a Swamp in addition"), always."""
+    from .cast_profile import LAND_COLORS
+
+    if modifier.get("kind") != "addSubtype" or (modifier.get("objects") or {}).get("kind") != "permanents" or rule.get("condition"):
+        return None
+    whose = (modifier["objects"].get("controller") or {}).get("kind")
+    return LAND_COLORS.get(str(modifier.get("subtype"))) if whose in {None, "eachPlayer", "controllerOf", "opponentsOf"} else None
+
+
 def _kicker_branch(definition: Mapping[str, Any], path: str) -> str | None:
     """The branch ("then" or "else") of an "if this spell was kicked" conditional the effect at
     `path` is in, or None."""
@@ -1000,6 +1010,28 @@ def _unless_paid(rule: Mapping[str, Any]) -> Mapping[str, Any] | None:
         return None
     cost = effects[0].get("cost")
     return cost if isinstance(cost, Mapping) else None
+
+
+SPELL, ACTIVATED, TRIGGERED = "isSpell", "isActivatedAbility", "isTriggeredAbility"
+
+
+def _counter_unless(rule: Mapping[str, Any]) -> tuple[Mapping[str, Any], frozenset[str]] | None:
+    """The cost of "becomes the target of a spell or ability an opponent controls, counter it unless its controller
+    pays", and what it watches; None for any other rule."""
+    event = rule.get("event") or {}
+    effects = [e for e in rule.get("effects") or [] if isinstance(e, Mapping)]
+    if event.get("kind") != "becameTarget" or (event.get("object") or {}).get("kind") != "self" or event.get("turnOrdinal") or \
+            len(effects) != 2 or effects[0].get("kind") != "tryPayCost" or effects[1].get("kind") != "conditional":
+        return None
+    by = event.get("targetingStackObject") or {}
+    condition, then = effects[1].get("condition") or {}, effects[1].get("then") or []
+    if (by.get("controller") or {}).get("kind") != "opponentsOf" or condition.get("kind") != "costWasPaid" or \
+            condition.get("value") is not False or condition.get("decisionId") != effects[0].get("id") or effects[1].get("else") or \
+            len(then) != 1 or then[0].get("kind") not in {"counterSpell", "counterStackObject"} or \
+            "'triggeringStackObject'" not in repr(then[0]):
+        return None
+    asked = frozenset(n for n in (SPELL, ACTIVATED, TRIGGERED) if f"'{n}'" in repr(by.get("where")))
+    return effects[0].get("cost") or {}, asked or frozenset({SPELL, ACTIVATED, TRIGGERED})
 
 
 def _counters_abilities(definition: Mapping[str, Any]) -> bool:

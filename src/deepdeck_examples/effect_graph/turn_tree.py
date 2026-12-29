@@ -23,11 +23,12 @@ from .petri import STEPS, Transition, const, phase_place
 from .petri_net import Lin, _bind_arcs
 from .petri_zones import BATTLEFIELD_ZONES
 from .relevant_numbers import Watch, order
+from .repeated_process import passes_again
 from .scenarios import PLAYS
 from .search import Step, marking_key
 from .win_share import ATTACKS, NO_LANDMARKS, put_off
 
-REQUESTS=("drawReq:","lookReq:","digReq:","exileReq:","giveReq:")   # ce qui attend une carte de la bibliotheque, ou un choix que les etapes ne disent pas
+REQUESTS=("drawReq:","lookReq:","digReq:","exileReq:","giveReq:","againReq:")   # ce qui attend une carte de la bibliotheque, ou un choix que les etapes ne disent pas
 
 
 class Possibles:
@@ -185,7 +186,7 @@ class Depense(Partie):
 
 
 class _Base:
-    def __init__(s,e,compte): s.e=e; s.vus={}; s.compte_de=None; s.tient=False; s.net=e.net; s.c=compte; s.notes={}; s.coups={}; s.trace=None; s.coince=None; s.base=None; s.dus=[t for t in s.net.transitions.values() if (t.kind in('delve','discard','putBack') or t.provenance.get('owes')) and not t.urgent]; s.tirs=[t for t in s.net.transitions.values() if t.kind=='draw' and not {'digs','gives','exiles'}&set(t.provenance)]; s.legendes=[t for t in s.dus if t.provenance.get("legend")]; s.exils=s.carte_exils(); s.fouilles=s.carte_fouilles(); s.dons,s.offertes=s.carte_dons()
+    def __init__(s,e,compte): s.e=e; s.vus={}; s.compte_de=None; s.tient=False; s.net=e.net; s.c=compte; s.notes={}; s.coups={}; s.trace=None; s.coince=None; s.base=None; s.dus=[t for t in s.net.transitions.values() if (t.kind in('delve','discard','putBack') or t.provenance.get('owes')) and not t.urgent]; s.tirs=[t for t in s.net.transitions.values() if t.kind=='draw' and not {'digs','gives','exiles'}&set(t.provenance)]; s.legendes=[t for t in s.dus if t.provenance.get("legend")]; s.exils=s.carte_exils(); s.encore={t.provenance["again"]["request"]:(t,s.net.transitions[t.id[:-3]+"no"]) for t in s.net.transitions.values() if t.provenance.get("passes")}; s.fouilles=s.carte_fouilles(); s.dons,s.offertes=s.carte_dons()
     fonce=False   # mon tour joue jusqu'au bout (`TurnTree.fougue`)
     jouees: set[Any]=set()   # les cartes jouees (sorts, capacites activees) dans le tour en cours (`Partie.jouees`)
     root: Any={}   # la position d'ou les parts se comptent (posee par `suite` et `Partie`)
@@ -416,11 +417,21 @@ class _Base:
                 L=ordre[q]; i=next((i for i,c in enumerate(L) if n.get(f"lib:{q}:{c}",0)>=1),None)
                 if i is None: break
                 c=L[i]; ordre[q]=L[i+1:]; s.c["cartes meulees"]+=1
+                if s.encore: ordre[f"meulees:{q}"]=[*ordre.get(f"meulees:{q}",()),c]
                 n[f"lib:{q}:{c}"]-=1; n[f"gy:{q}:{c}"]=n.get(f"gy:{q}:{c}",0)+1
                 for p,w,zone in s.net.arrivals.get((q,c),()):
                     if zone!="battlefield": n[p]=n.get(p,0)+w.value(n)
             m=s.net.settle({p:v for p,v in n.items() if v})
         return m
+    def recommence(s,m: Any,ordre: Any) -> Any:
+        """Un procede qui peut recommencer (`againReq:`): selon les cartes qu'il vient de meuler, par leur nom. Une carte que
+        l'ordre ne nomme pas ne le fait pas recommencer."""
+        for r,(oui,non) in s.encore.items():
+            if m.get(r,0)<1 or not s.net.enabled(m,non): continue
+            a=oui.provenance["again"]; cle=f"meulees:{a['of']}"; vues=ordre.get(cle,[])[-a["count"]:]; ordre[cle]=[]
+            encore=passes_again(vues,a) and s.net.enabled(m,oui); s.c["procedes recommences"]+=encore
+            return s.net.settle(s.net.fire(m,oui if encore else non))
+        return None
     def pioche(s,m: Any,ordre: Any) -> Any:
         """Les pioches et les capacites declenchees en attente. Chacun choisit la facon qui monte le plus sa note."""
         fois=demandes=0
@@ -428,6 +439,9 @@ class _Base:
             fois+=1; demandes=max(demandes,sum(v for p,v in m.items() if p.startswith(("giveReq:","drawReq:","exileReq:"))))
             m=s.garde(s.root,m)
             m=s.meule(m,ordre)
+            if s.encore:
+                n=s.recommence(m,ordre)
+                if n is not None: m=n; fois-=1; continue              # une bibliotheque finit toujours par se vider
             if any(p.startswith("lookReq:") and v>=1 for p,v in m.items()):
                 n=s.regarde(m,ordre)
                 if n is not None: m=n; continue

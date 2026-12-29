@@ -24,6 +24,7 @@ from .petri_ir import (
     _is_type,
     _keyword_abilities,
     _keywords,
+    _land_color,
     _mana_added,
     _mana_value,
     _number,
@@ -475,6 +476,35 @@ class ManaBuilder(EffectsBuilder):
                          (f"mana:{side}", const(1))],
                 provenance={"card": name, "path": "typeLine (basic land type)"},
             ))
+
+    def given_land_types(self) -> None:
+        """"Each land is a Swamp in addition to its other land types": while the permanent that says so is in play, each
+        land its filter takes also taps for that type's colour (CR 305.6-7), for whoever controls the land."""
+        from .cast_profile import LAND_COLORS, subtypes
+
+        for owner in self.net.players:
+            for source, definition in sorted(self.definitions.get(owner, {}).items()):
+                for index, rule in enumerate(definition.get("rules") or []):
+                    for modifier in rule.get("modifiers") or [] if isinstance(rule, Mapping) and rule.get("kind") == "staticAbility" else []:
+                        color, objects = _land_color(rule, modifier), modifier.get("objects") or {}
+                        if color is None:
+                            continue
+                        whose = (objects.get("controller") or {}).get("kind")
+                        sides = {None: self.net.players, "eachPlayer": self.net.players, "controllerOf": [owner],
+                                 "opponentsOf": [other(owner)]}[whose]
+                        for side in sides:
+                            for land, body in sorted(self.definitions.get(side, {}).items()):
+                                if not _is_type(body, "Land") or not self._matches(body, objects.get("where")) or \
+                                        color in [LAND_COLORS.get(t) for t in subtypes(str(body.get("typeLine", "")))]:
+                                    continue
+                                itself = (side, land) == (owner, source)
+                                self.net.add(Transition(
+                                    f"mana:{side}:{land}:given:{color}:{owner}:{source}", "mana", side, land, f"{land} adds {color}",
+                                    inputs=[(f"bf:{side}:{land}", const(1))],
+                                    guards=[] if itself else [self._presence_guard(owner, source, True)],
+                                    outputs=[(f"tapped:{side}:{land}", const(1)), (f"mana:{side}:{color}", const(1)),
+                                             (f"mana:{side}", const(1))],
+                                    provenance={"card": source, "ability": index, "path": f"rules[{index}].modifiers"}))
 
     def tap_chosen_variants(self, t: Transition, side: str, name: str, rule: Mapping[str, Any]) -> list[Transition]:
         """A cost that taps untapped permanents its controller chooses ("tap two untapped

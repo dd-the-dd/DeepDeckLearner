@@ -87,13 +87,13 @@ def test_the_first_time_comes_back_with_the_next_turn() -> None:
     assert any(once in t.resets for t in net.transitions.values() if t.kind == "pass")
 
 
-def test_a_repeated_process_is_done_once_and_said() -> None:
+def test_a_repeated_process_is_done_once_then_asks() -> None:
     net = the_net("Grindstone")
     marking = the_marking(net, me__bf__Grindstone=1)
     after = net.settle(net.fire(marking, "act:me:Grindstone:0"))
     assert after["gy:opponent"] == 2 and after["tapped:me:Grindstone"] == 1
     assert net.settle(net.fire(marking, "act:me:Grindstone:0^self"))["gy:me"] == 2
-    assert net.unclassified["repeatProcess"]
+    assert after["againReq:me:Grindstone:0:opponent"] == 1 and "repeatProcess" not in net.unclassified
 
 
 def test_a_land_is_discarded_or_the_permanent_never_enters() -> None:

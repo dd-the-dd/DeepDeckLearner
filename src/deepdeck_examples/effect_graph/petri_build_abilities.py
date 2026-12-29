@@ -26,6 +26,7 @@ from .petri_ir import (
     _copied_keywords,
     _copies_for_each_target,
     _counter_lock,
+    _counter_unless,
     _creature_count_guards,
     _damage_lifegain,
     _destroys_damaged,
@@ -811,6 +812,8 @@ class AbilitiesBuilder(CastsBuilder):
                                       "yard": rule.get("triggerZone") == "graveyard"})
             elif kind == "permanentDealtDamage":
                 self.damage_triggers.append((place, side, name, item))  # `damage_signals`
+            elif kind == "becameTarget" and _counter_unless(rule) is not None:
+                pass  # a payment of the move that targets it (`targeting_paid`)
             elif kind == "becameTarget":
                 self.targeted.append((place, side, name, item))  # `targeted_signals`
             elif kind == "sagaChapterReached":
@@ -1485,7 +1488,7 @@ class AbilitiesBuilder(CastsBuilder):
         draws: one token per copy of the listening card on the battlefield. Every draw move gets
         it, whichever pass made it (an unseen card, a known top card), and once. Run last."""
         for t in self.net.transitions.values():
-            if t.kind != "draw" or t.side not in self.net.players or {"digs", "gives", "exiles"} & set(t.provenance):
+            if t.kind != "draw" or t.side not in self.net.players or {"digs", "gives", "exiles", "again"} & set(t.provenance):
                 continue
             fed = [(place, Least(weight, self._nth_draw(place)) if place in self.nth_draws else weight)
                    for place, weight in self.signal(f"cardDrawn:{t.side}")]
