@@ -13,6 +13,7 @@ import logging
 import math
 import os
 import random
+import re
 import sqlite3
 import threading
 import uuid
@@ -69,6 +70,37 @@ RECENT_MATCHES = 50
 DATABASE_TIMEOUT_SECONDS = 30
 
 logger = logging.getLogger(__name__)
+
+# What a worker leaves behind when it reached its memory cap (`memory_guard`) or the computer had none left.
+MEMORY_FAILURE = re.compile(
+    r"MemoryError|can't start new thread|Unable to allocate|memory allocation of \d+ bytes failed|bad_alloc"
+)
+MEMORY_EXIT_CODES = {0xC0000017, 0xC000012D}
+OUT_OF_MEMORY = "This match ran out of memory and was stopped: nobody won or lost it."
+
+
+def out_of_memory(match: dict[str, Any]) -> bool:
+    """Whether this match failed because its worker had no memory left. Playing it again would most
+    likely fail the same way, so only the organizer decides to (`CompetitionService.retry_match`)."""
+    attempts = match.get("attempts") or []
+    error = str(attempts[-1].get("error") or "") if attempts else ""
+    return match["status"] == "error" and (error.startswith(OUT_OF_MEMORY) or bool(MEMORY_FAILURE.search(error)))
+
+
+def awaited_decision(c: dict[str, Any]) -> str | None:
+    """What the organizer must decide before the event can go on: matches that ran out of memory, once
+    nothing else can be played."""
+    stuck = [m for m in c["matches"] if out_of_memory(m)]
+    if not stuck or any(m["status"] in {"ready", "playing", "dispatching"} for m in c["matches"]):
+        return None
+    names = {p["id"]: str(p["name"]) for p in c["entrants"]}
+    titles = "; ".join(" vs ".join(names.get(p, "?") for p in m["players"] if p) for m in stuck)
+    ways = (
+        "retry it, or give the win to the player who advances"
+        if any(m["stage"] in PLAYOFF_STAGES for m in stuck)
+        else "retry it, end it with or without a result, or disqualify a player"
+    )
+    return f"The other matches are played, but this one ran out of memory: {titles}. Under Needs attention, {ways}; then resume."
 
 
 class CompetitionInUse(ValueError):
@@ -1435,6 +1467,8 @@ class CompetitionService:
                 # them playing and requeues the failed match.
                 c.update(status="running", error=None)
                 for m in c["matches"]:
+                    if out_of_memory(m):
+                        continue  # It would fail again: it waits for the organizer (`awaited_decision`).
                     if m["status"] == "dispatching" and m.get("dispatchId"):
                         # Recover the narrow crash window between persisting a
                         # JobManager child and attaching its id to this event.
@@ -1469,6 +1503,8 @@ class CompetitionService:
             if match["status"] != "error":
                 raise ValueError("Only a failed match can be retried from scratch.")
             match.update(status="ready", attempts=[])
+            if c.get("error") and not any(m["status"] == "error" for m in c["matches"]):
+                c["error"] = None
             self._save(c)
             self._start()
             return self.get(key)
@@ -1814,15 +1850,20 @@ class CompetitionService:
                     logs = (job or {}).get("logs") or [
                         "The local match stopped without a completed result."
                     ]
+                    starved = (
+                        MEMORY_FAILURE.search(str(logs[-1])) is not None
+                        or (job or {}).get("exit_code") in MEMORY_EXIT_CODES
+                    )
                     current["attempts"].append(
                         {
                             "jobId": (job or {}).get("id"),
-                            "error": logs[-1],
+                            "error": f"{OUT_OF_MEMORY} ({logs[-1]})" if starved else logs[-1],
                             "replayId": progress.get("replayId"),
                         }
                     )
                     current["status"] = "error"
-                    failure = failure or logs[-1]
+                    if not starved:  # The other matches go on: only this one needs a decision.
+                        failure = failure or logs[-1]
                     continue
                 record_result(c, current["id"], progress)
             set_active_jobs(c, playing)
@@ -1854,7 +1895,10 @@ class CompetitionService:
                 self._save(c)
                 match = None
             if not playing and not any(m["status"] == "ready" for m in c["matches"]):
-                raise ValueError("No match is ready to play.")
+                awaited = awaited_decision(c)
+                if awaited is None:
+                    raise ValueError("No match is ready to play.")
+                c.update(status="paused", error=awaited)
             self._save(c)
         except Exception as error:
             if match and match["status"] != "done":
