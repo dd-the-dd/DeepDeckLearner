@@ -8,16 +8,24 @@ block is a flag instead: a place read by the moves it changes, which adds no kin
 
 from __future__ import annotations
 
+import json
 from collections import defaultdict
 from collections.abc import Mapping
 from dataclasses import replace
 
+from .graph import other
 from .petri_build_stack import StackBuilder
-from .petri_ir import KEYWORD_COUNTERS, _is_type, _keywords, _own_entry
-from .petri_kinds import UNKNOWN_KINDS, in_play_places, power_of, toughness_of
+from .petri_ir import KEYWORD_COUNTERS, _is_type, _keyword_abilities, _keywords, _own_entry
+from .petri_kinds import UNKNOWN_KINDS, in_play_places, owner_of, power_of, toughness_of
 from .petri_net import BIG_GUARD, ORDER, Expr, Guard, Least, Lin, Transition, Unless, const, tokens
 from .petri_turn import life_payable
-from .petri_zones import BATTLEFIELD_ZONES, IDLE_ZONES, PRIORITY_MOVES, sorcery_window
+from .petri_zones import (
+    BATTLEFIELD_ZONES,
+    IDLE_ZONES,
+    PRIORITY_MOVES,
+    SACRIFICE_ZONES,
+    sorcery_window,
+)
 
 INDESTRUCTIBLE = "indestructible"
 Kind = tuple[str, str]
@@ -114,6 +122,10 @@ class FlagsBuilder(StackBuilder):
         printed = {(q, kind) for (q, kind), info in self.net.kinds.items() if not info.get("blank") and
                    not info.get("token") and kind not in UNKNOWN_KINDS and
                    INDESTRUCTIBLE in _keywords(self.definition_of(q, kind, info) or {})}
+        made = {(q, name) for (q, key), name in self.token_kinds.items()  # a token whose maker says so (Marit Lage)
+                if any(isinstance(a, Mapping) and a.get("kind") == INDESTRUCTIBLE for a in json.loads(key).get("abilities") or [])}
+        printed |= {(q, kind) for (q, kind), info in self.net.kinds.items() if not info.get("blank") and info.get("token") and
+                    (owner_of(q, kind), str(info.get("card"))) in made}
         if not printed and not flagged:
             return
         waiting: dict[str, tuple[Transition, Kind]] = {}
@@ -125,6 +137,10 @@ class FlagsBuilder(StackBuilder):
                     t.transfers = kept
                     t.inputs = [(p, _without(w, spared)) for p, w in t.inputs]
                     t.outputs = [(p, _without(w, spared)) for p, w in t.outputs]
+            if spared := {p for p in t.provenance.get("destroysTokens", []) if self._kind_in(p) in printed}:
+                t.resets = [p for p in t.resets if p not in spared]
+                t.inputs = [(p, _without(w, spared)) for p, w in t.inputs]
+                t.outputs = [(p, _without(w, spared)) for p, w in t.outputs]
             kind = self._destroyed(t)
             if kind is None or kind not in printed and kind not in flagged:
                 continue
@@ -186,7 +202,8 @@ class FlagsBuilder(StackBuilder):
             return None
         target = str(t.provenance.get("target"))
         return next((k for p, _ in t.inputs if (k := self._kind_in(p)) is not None and k[1] == target
-                     and any(place.startswith(f"gy:{k[0]}") for place, _ in t.outputs)), None)
+                     and any(place.startswith((f"gy:{k[0]}", f"creaturesDied:{k[0]}") if self.net.kinds[k].get("token")
+                                              else f"gy:{k[0]}") for place, _ in t.outputs)), None)
 
     def own_entries(self) -> None:
         """"You may pay 2 life. If you don't, it enters tapped", "it enters tapped unless you control ..." (`_own_entry`):
@@ -309,6 +326,48 @@ class FlagsBuilder(StackBuilder):
                     inputs=[(place, const(1)), (f"tapped:{side}:{kind}", there)],
                     outputs=[(self.net.place(f"{'new' if sick else 'bf'}:{side}:{kind}", "card", side), there)],
                     provenance={"card": name, "ability": index, "path": f"rules[{index}]", "owes": place}))
+
+    def annihilators(self) -> None:
+        """Annihilator N (CR 702.86a): as it attacks, the defending player sacrifices N permanents, their choice, before
+        blocks (`annihilated:side`, N per attacker). Everything but the other attacks waits. A creature kind and zone, or
+        another card, per move; in one order of them (`annihilatedAt:`), since they leave together."""
+        asked: set[str] = set()
+        for t in list(self.net.transitions.values()):
+            info = self.net.kinds.get((str(t.side), t.id.split(":", 2)[2])) if t.kind == "attack" and t.id.count(":") >= 2 else None
+            if info is None or info.get("blank") or info.get("token"):
+                continue
+            printed = _keyword_abilities(self.definition_of(str(t.side), t.id.split(":", 2)[2], info) or {})
+            count = sum(float((a.get("quantity") or {}).get("value") or 0) for a in printed if a.get("kind") == "annihilator")
+            if count:
+                foe = other(str(t.side))
+                t.outputs = [*t.outputs, (self.net.place(f"annihilated:{foe}", "rule", foe), const(count))]
+                asked.add(foe)
+        for side in sorted(asked):
+            owed = f"annihilated:{side}"
+            base = Transition(owed, "sacrifice", side, None, f"{side} sacrifices a permanent", inputs=[(owed, const(1))])
+            waits = Guard(owed, "<=", const(0), ORDER)
+            for t in self.net.transitions.values():
+                if not t.urgent and t.kind != "attack":
+                    t.guards = [*t.guards, waits]
+            cards = self.own_card_sacrifices(base, side, "", None, False)
+            for move in cards:
+                move.inputs = [*move.inputs, (f"perms:{side}", const(1))]
+            moves = [m for m in (*self.own_sacrifices(base, side, "", None, False, counted=False), *cards)
+                     if all(p in self.net.places for p, _ in m.inputs)]
+            before = [self.net.place(f"annihilatedAt:{side}:{n}", "rule", side) for n in range(len(moves))]
+            holds = [next(p for p, _ in m.inputs if p.split(":", 1)[0] in SACRIFICE_ZONES) for m in moves]
+            for n, move in enumerate(moves):
+                move.outputs = [*move.outputs, (before[n], const(1))]
+                # what is left to choose from, this one and those after it, covers what is still owed
+                move.guards = [*move.guards, *(Guard(turn, "<=", const(0), ORDER) for turn in before[n + 1:]),
+                               Guard(owed, "<=", Lin(0.0, tuple((1.0, p, False) for p in holds[n:])), ORDER)]
+                self.net.add(move)
+            self.net.add(Transition(f"{owed}:none", "clear", side, None, f"{side} has nothing left to sacrifice", urgent=True,
+                                    guards=[Guard(owed, ">=", Lin(1.0, tuple((1.0, p, False) for p in holds)))],
+                                    inputs=[(owed, const(1))]))
+            for turn in before:
+                self.net.add(Transition(f"{turn}:done", "clear", side, None, f"{side}'s sacrifices are made", urgent=True,
+                                        guards=[Guard(owed, "<=", const(0)), Guard(turn, ">=", const(1))], resets=before))
 
     def draws_replaced(self) -> None:
         """"As long as you have one or fewer cards in hand, if you would draw one or more cards, you draw that many

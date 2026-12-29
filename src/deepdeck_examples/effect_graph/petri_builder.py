@@ -309,6 +309,7 @@ class NetBuilder(ProcessesBuilder, LegendsBuilder):
         self.countered_triggers()
         self.attach_at_once()
         self.untaps_at_once()
+        self.annihilators()
         self.symbol_ways()
         self.colors_spent_counters()
         self.sunbursts()
