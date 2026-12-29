@@ -1,0 +1,698 @@
+{
+ "cards": {
+  "Damping Sphere": {
+   "name": "Damping Sphere",
+   "typeLine": "Artifact",
+   "manaCost": "{2}",
+   "rules": [
+    {
+     "activeWhile": {
+      "kind": "inZone",
+      "object": {
+       "kind": "self"
+      },
+      "zone": {
+       "kind": "battlefield"
+      }
+     },
+     "kind": "staticAbility",
+     "modifiers": [
+      {
+       "kind": "replaceLandManaType",
+       "mana": {
+        "kind": "type",
+        "symbol": "C"
+       },
+       "minimumAmount": 2,
+       "objects": {
+        "kind": "permanents",
+        "where": {
+         "kind": "cardTypeContains",
+         "value": "Land"
+        }
+       },
+       "quantity": "one",
+       "tapper": "anyPlayer"
+      }
+     ],
+     "source": {
+      "kind": "self"
+     }
+    },
+    {
+     "activeWhile": {
+      "kind": "inZone",
+      "object": {
+       "kind": "self"
+      },
+      "zone": {
+       "kind": "battlefield"
+      }
+     },
+     "kind": "staticAbility",
+     "modifiers": [
+      {
+       "cost": {
+        "kind": "payMana",
+        "manaCost": "{1}"
+       },
+       "kind": "additionalCastingCost",
+       "perEvent": {
+        "event": "spellCast",
+        "kind": "countEventsThisTurn",
+        "player": {
+         "kind": "castingPlayer"
+        }
+       },
+       "players": {
+        "kind": "eachPlayer"
+       },
+       "where": null
+      }
+     ],
+     "source": {
+      "kind": "self"
+     }
+    }
+   ]
+  },
+  "Contamination": {
+   "name": "Contamination",
+   "typeLine": "Enchantment",
+   "manaCost": "{2}{B}",
+   "rules": [
+    {
+     "effects": [
+      {
+       "cost": {
+        "kind": "sacrificePermanent",
+        "where": {
+         "kind": "cardTypeContains",
+         "value": "Creature"
+        }
+       },
+       "id": "unlessPayment0",
+       "kind": "tryPayCost",
+       "player": {
+        "kind": "controllerOf",
+        "object": {
+         "kind": "self"
+        }
+       }
+      },
+      {
+       "condition": {
+        "decisionId": "unlessPayment0",
+        "kind": "costWasPaid",
+        "required": true,
+        "value": false
+       },
+       "else": [],
+       "kind": "conditional",
+       "then": [
+        {
+         "kind": "sacrificePermanent",
+         "permanent": {
+          "kind": "self"
+         }
+        }
+       ]
+      }
+     ],
+     "event": {
+      "kind": "stepBegan",
+      "player": {
+       "kind": "controllerOf",
+       "object": {
+        "kind": "self"
+       }
+      },
+      "step": "upkeep"
+     },
+     "kind": "triggeredAbility",
+     "source": {
+      "kind": "self"
+     }
+    },
+    {
+     "activeWhile": {
+      "kind": "inZone",
+      "object": {
+       "kind": "self"
+      },
+      "zone": {
+       "kind": "battlefield"
+      }
+     },
+     "kind": "staticAbility",
+     "modifiers": [
+      {
+       "kind": "replaceLandManaType",
+       "mana": {
+        "kind": "type",
+        "symbol": "B"
+       },
+       "objects": {
+        "kind": "permanents",
+        "where": {
+         "kind": "cardTypeContains",
+         "value": "Land"
+        }
+       },
+       "quantity": "one",
+       "tapper": "anyPlayer"
+      }
+     ],
+     "source": {
+      "kind": "self"
+     }
+    }
+   ]
+  },
+  "Ritual of Subdual": {
+   "name": "Ritual of Subdual",
+   "typeLine": "Enchantment",
+   "manaCost": "{4}{G}{G}",
+   "rules": [
+    {
+     "effects": [
+      {
+       "count": {
+        "kind": "integer",
+        "value": 1
+       },
+       "counter": "age",
+       "kind": "putCounters",
+       "permanent": {
+        "kind": "self"
+       }
+      },
+      {
+       "cost": {
+        "kind": "payMana",
+        "manaCost": "{2}",
+        "times": {
+         "counter": "age",
+         "kind": "countCounters",
+         "object": {
+          "kind": "self"
+         }
+        }
+       },
+       "id": "cumulativeUpkeepPayment",
+       "kind": "tryPayCost",
+       "player": {
+        "kind": "controllerOf",
+        "object": {
+         "kind": "self"
+        }
+       }
+      },
+      {
+       "condition": {
+        "decisionId": "cumulativeUpkeepPayment",
+        "kind": "costWasPaid",
+        "required": true,
+        "value": false
+       },
+       "else": [],
+       "kind": "conditional",
+       "then": [
+        {
+         "kind": "sacrificePermanent",
+         "permanent": {
+          "kind": "self"
+         }
+        }
+       ]
+      }
+     ],
+     "event": {
+      "kind": "stepBegan",
+      "player": {
+       "kind": "controllerOf",
+       "object": {
+        "kind": "self"
+       }
+      },
+      "step": "upkeep"
+     },
+     "kind": "triggeredAbility",
+     "source": {
+      "kind": "self"
+     }
+    },
+    {
+     "activeWhile": {
+      "kind": "inZone",
+      "object": {
+       "kind": "self"
+      },
+      "zone": {
+       "kind": "battlefield"
+      }
+     },
+     "kind": "staticAbility",
+     "modifiers": [
+      {
+       "kind": "replaceLandManaType",
+       "mana": {
+        "kind": "type",
+        "symbol": "C"
+       },
+       "objects": {
+        "kind": "permanents",
+        "where": {
+         "kind": "cardTypeContains",
+         "value": "Land"
+        }
+       },
+       "quantity": "unchanged",
+       "tapper": "anyPlayer"
+      }
+     ],
+     "source": {
+      "kind": "self"
+     }
+    }
+   ]
+  },
+  "Ancient Tomb": {
+   "name": "Ancient Tomb",
+   "typeLine": "Land",
+   "rules": [
+    {
+     "costs": [
+      {
+       "kind": "tap",
+       "object": {
+        "kind": "self"
+       }
+      }
+     ],
+     "effects": [
+      {
+       "kind": "addMana",
+       "mana": "{C}{C}",
+       "player": {
+        "kind": "controllerOf",
+        "object": {
+         "kind": "self"
+        }
+       }
+      },
+      {
+       "amount": {
+        "kind": "integer",
+        "value": 2
+       },
+       "kind": "dealDamage",
+       "recipient": {
+        "kind": "controllerOf",
+        "object": {
+         "kind": "self"
+        }
+       },
+       "source": {
+        "kind": "self"
+       }
+      }
+     ],
+     "kind": "manaAbility",
+     "source": {
+      "kind": "self"
+     }
+    }
+   ]
+  },
+  "City of Traitors": {
+   "name": "City of Traitors",
+   "typeLine": "Land",
+   "rules": [
+    {
+     "effects": [
+      {
+       "kind": "sacrificePermanent",
+       "permanent": {
+        "kind": "self"
+       }
+      }
+     ],
+     "event": {
+      "excludeSource": true,
+      "kind": "landPlayed",
+      "player": {
+       "kind": "controllerOf",
+       "object": {
+        "kind": "self"
+       }
+      }
+     },
+     "kind": "triggeredAbility",
+     "source": {
+      "kind": "self"
+     }
+    },
+    {
+     "costs": [
+      {
+       "kind": "tap",
+       "object": {
+        "kind": "self"
+       }
+      }
+     ],
+     "effects": [
+      {
+       "kind": "addMana",
+       "mana": "{C}{C}",
+       "player": {
+        "kind": "controllerOf",
+        "object": {
+         "kind": "self"
+        }
+       }
+      }
+     ],
+     "kind": "manaAbility",
+     "source": {
+      "kind": "self"
+     }
+    }
+   ]
+  },
+  "Cloudpost": {
+   "name": "Cloudpost",
+   "typeLine": "Land — Locus",
+   "rules": [
+    {
+     "event": {
+      "kind": "wouldEnterBattlefield",
+      "object": {
+       "kind": "self"
+      }
+     },
+     "kind": "replacementEffect",
+     "replacement": [
+      {
+       "kind": "setEnteringState",
+       "object": {
+        "kind": "self"
+       },
+       "tapped": true
+      }
+     ],
+     "source": {
+      "kind": "self"
+     }
+    },
+    {
+     "costs": [
+      {
+       "kind": "tap",
+       "object": {
+        "kind": "self"
+       }
+      }
+     ],
+     "effects": [
+      {
+       "kind": "addMana",
+       "mana": {
+        "amount": {
+         "allPlayers": true,
+         "kind": "countPermanents",
+         "where": {
+          "kind": "subtypeContains",
+          "value": "Locus"
+         }
+        },
+        "kind": "fixedMana",
+        "symbol": "C"
+       },
+       "player": {
+        "kind": "controllerOf",
+        "object": {
+         "kind": "self"
+        }
+       }
+      }
+     ],
+     "kind": "manaAbility",
+     "source": {
+      "kind": "self"
+     }
+    }
+   ]
+  },
+  "Underground Sea": {
+   "name": "Underground Sea",
+   "typeLine": "Land — Island Swamp",
+   "rules": []
+  },
+  "Sol Ring": {
+   "name": "Sol Ring",
+   "typeLine": "Artifact",
+   "manaCost": "{1}",
+   "rules": [
+    {
+     "costs": [
+      {
+       "kind": "tap",
+       "object": {
+        "kind": "self"
+       }
+      }
+     ],
+     "effects": [
+      {
+       "kind": "addMana",
+       "mana": "{C}{C}",
+       "player": {
+        "kind": "controllerOf",
+        "object": {
+         "kind": "self"
+        }
+       }
+      }
+     ],
+     "kind": "manaAbility",
+     "source": {
+      "kind": "self"
+     }
+    }
+   ]
+  },
+  "Crystal Vein": {
+   "name": "Crystal Vein",
+   "typeLine": "Land",
+   "rules": [
+    {
+     "costs": [
+      {
+       "kind": "tap",
+       "object": {
+        "kind": "self"
+       }
+      }
+     ],
+     "effects": [
+      {
+       "kind": "addMana",
+       "mana": "{C}",
+       "player": {
+        "kind": "controllerOf",
+        "object": {
+         "kind": "self"
+        }
+       }
+      }
+     ],
+     "kind": "manaAbility",
+     "source": {
+      "kind": "self"
+     }
+    },
+    {
+     "costs": [
+      {
+       "kind": "tap",
+       "object": {
+        "kind": "self"
+       }
+      },
+      {
+       "kind": "sacrificePermanent",
+       "permanent": {
+        "kind": "self"
+       }
+      }
+     ],
+     "effects": [
+      {
+       "kind": "addMana",
+       "mana": "{C}{C}",
+       "player": {
+        "kind": "controllerOf",
+        "object": {
+         "kind": "self"
+        }
+       }
+      }
+     ],
+     "kind": "manaAbility",
+     "source": {
+      "kind": "self"
+     }
+    }
+   ]
+  },
+  "Temple of the False God": {
+   "name": "Temple of the False God",
+   "typeLine": "Land",
+   "rules": [
+    {
+     "activationCondition": {
+      "kind": "compare",
+      "left": {
+       "excludeSource": false,
+       "kind": "countPermanents",
+       "player": {
+        "kind": "controllerOf",
+        "object": {
+         "kind": "self"
+        }
+       },
+       "where": {
+        "kind": "cardTypeContains",
+        "value": "Land"
+       }
+      },
+      "operator": ">=",
+      "right": {
+       "kind": "integer",
+       "value": 5
+      }
+     },
+     "costs": [
+      {
+       "kind": "tap",
+       "object": {
+        "kind": "self"
+       }
+      }
+     ],
+     "effects": [
+      {
+       "kind": "addMana",
+       "mana": "{C}{C}",
+       "player": {
+        "kind": "controllerOf",
+        "object": {
+         "kind": "self"
+        }
+       }
+      }
+     ],
+     "kind": "manaAbility",
+     "source": {
+      "kind": "self"
+     }
+    }
+   ]
+  },
+  "Harvest Mage": {
+   "name": "Harvest Mage",
+   "typeLine": "Creature — Human Spellshaper",
+   "manaCost": "{G}",
+   "power": "1",
+   "toughness": "1",
+   "rules": [
+    {
+     "costs": [
+      {
+       "kind": "payMana",
+       "manaCost": "{G}"
+      },
+      {
+       "kind": "tap",
+       "object": {
+        "kind": "self"
+       }
+      },
+      {
+       "card": {
+        "id": "activationCostCard2",
+        "kind": "chosenObject"
+       },
+       "kind": "discardCard"
+      }
+     ],
+     "declaration": {
+      "decisions": [
+       {
+        "candidates": {
+         "kind": "cards",
+         "where": null,
+         "zone": {
+          "kind": "hand",
+          "player": {
+           "kind": "controllerOf",
+           "object": {
+            "kind": "self"
+           }
+          }
+         }
+        },
+        "id": "activationCostCard2",
+        "kind": "chooseObjects",
+        "quantity": {
+         "kind": "exactly",
+         "value": {
+          "kind": "integer",
+          "value": 1
+         }
+        }
+       }
+      ],
+      "kind": "castingDeclaration"
+     },
+     "effects": [
+      {
+       "duration": {
+        "kind": "untilEndOfCurrentTurn"
+       },
+       "kind": "installTemporaryStaticModifiers",
+       "modifiers": [
+        {
+         "kind": "replaceLandManaType",
+         "mana": {
+          "kind": "chosenColor"
+         },
+         "objects": {
+          "kind": "permanents",
+          "where": {
+           "kind": "cardTypeContains",
+           "value": "Land"
+          }
+         },
+         "quantity": "one",
+         "tapper": {
+          "kind": "controllerOf",
+          "object": {
+           "kind": "self"
+          }
+         }
+        }
+       ]
+      }
+     ],
+     "kind": "activatedAbility",
+     "source": {
+      "kind": "self"
+     }
+    }
+   ]
+  }
+ }
+}

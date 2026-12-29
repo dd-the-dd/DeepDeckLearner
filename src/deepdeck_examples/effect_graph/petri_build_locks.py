@@ -252,6 +252,53 @@ class LocksBuilder(WardsBuilder):
                                     guards=[Guard(there, ">=", const(1))], provenance={**t.provenance, "declined": True}))
         t.guards = [*t.guards, Guard(there, "<=", const(0), FAMILY)]
 
+    def land_mana_replaced(self) -> None:
+        """"If a land is tapped for two or more mana, it produces {C} instead of any other type and amount" (CR 106.6a):
+        while such a static is there, a land tapped for mana makes the mana it says. An amount that depends on the board is
+        compared with the least it asks for as the land is tapped. Run once every mana ability is built."""
+        for there, modifier in self.land_mana:
+            symbol, least = str(modifier["mana"]["symbol"]), float(modifier.get("minimumAmount") or 1)
+            for t in list(self.net.transitions.values()):
+                made = [w for p, w in t.outputs if p == f"mana:{t.side}"]
+                land = self.definitions.get(str(t.side), {}).get(str(t.card)) or {}
+                if t.kind != "mana" or not made or not _is_type(land, "Land") or not self._taps_for_mana(t) or \
+                        not self._matches(land, modifier["objects"].get("where")):
+                    continue
+                if not all(isinstance(w, Lin) and all(c > 0 for c, _, _ in w.terms) for w in made):
+                    self.net.unclassified["mana:landReplaced:amount"] += 1
+                    continue
+                terms = tuple(term for w in made for term in w.terms)  # type: ignore[attr-defined]
+                total = Lin(sum(w.const for w in made), terms)  # type: ignore[attr-defined]
+                one = const(1) if modifier["quantity"] == "one" else total
+                if not terms and total.const < least:
+                    continue
+                holds, fails = Guard(there, ">=", const(1)), Guard(there, "<=", const(0), FAMILY)
+                kept, enough = [(t, [fails])], []
+                if terms and total.const < least:
+                    (k, first, _), *rest = terms  # (the total, against `least`, said of its first place)
+                    others = tuple((-c / k, p, False) for c, p, _ in rest)
+                    enough = [Guard(first, ">=", Lin((least - total.const) / k, others, floor=-float(BIG_GUARD)))]
+                    few = Guard(first, "<=", Lin((least - 1 - total.const) / k, others, floor=-float(BIG_GUARD)))
+                    kept.append((self._again(t, ":few"), [holds, few]))
+                other_mana = self._again(t, f":as{symbol}")
+                other_mana.outputs = [*(o for o in t.outputs if not o[0].startswith("mana:")),
+                                      (f"mana:{t.side}:{symbol}", one), (f"mana:{t.side}", one)]
+                for way, guards in [*kept, (other_mana, [holds, *enough])]:
+                    way.guards = [*way.guards, *guards]
+                    if way is not t:
+                        self.net.add(way)
+
+    @staticmethod
+    def _again(t: Transition, suffix: str) -> Transition:
+        """A move like `t`, with lists of its own."""
+        return replace(t, id=f"{t.id}{suffix}", inputs=list(t.inputs), reads=list(t.reads), outputs=list(t.outputs),
+                       guards=list(t.guards), resets=list(t.resets), transfers=list(t.transfers), provenance=dict(t.provenance))
+
+    def _taps_for_mana(self, t: Transition) -> bool:
+        """Is {T} in the cost of this mana ability? (a basic land type's has no rule of its own)"""
+        found = self._activated_mana(t)
+        return found is None or any(isinstance(c, Mapping) and c.get("kind") == "tap" for c in found[2].get("costs") or [])
+
     def sources_in_play(self) -> None:
         """Replace `inPlay:side:card` and `ready:side:card` by the places its copies on the battlefield are in."""
         found: dict[str, tuple[str, ...]] = {}

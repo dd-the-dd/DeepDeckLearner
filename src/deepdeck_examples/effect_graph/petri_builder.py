@@ -352,6 +352,7 @@ class NetBuilder(LocksBuilder, LegendsBuilder):
         self.searches_forgotten()
         self.counter_locks()
         self.locks()
+        self.land_mana_replaced()
         self.untap_locks()
         self.draw_locks()
         self.sources_in_play()

@@ -623,6 +623,7 @@ class StaticsBuilder(NamesBuilder):
         from .graph import other
 
         self.bans: list[tuple[str, str, str, Mapping[str, Any]]] = []
+        self.land_mana: list[tuple[str, Mapping[str, Any]]] = []  # (`land_mana_replaced`)
         """(modifier kind, the place that says it holds, side, modifier) of each of `BANS`."""
         self.holds: list[tuple[str, str, str, str, int, Mapping[str, Any]]] = []
         """(modifier kind, the place that says it holds, side, card, rule, modifier) of what keeps permanents tapped or
@@ -932,6 +933,11 @@ class StaticsBuilder(NamesBuilder):
                     self.net.families["replace:lifeGain"] += 1
                 elif kind == "grantWard":
                     self.net.families["ward:granted"] += 1  # (`targeting_paid`)
+                elif kind == "replaceLandManaType" and (modifier.get("mana") or {}).get("symbol") and \
+                        modifier.get("quantity") in {"one", "unchanged"} and modifier.get("tapper") == "anyPlayer" and \
+                        (modifier.get("objects") or {}).get("kind") == "permanents" and not modifier["objects"].get("controller"):
+                    self.net.families["mana:landReplaced"] += 1
+                    self.land_mana.append((here, modifier))
                 else:
                     self.net.unclassified[f"modifier:{kind}"] += 1
             if gate:

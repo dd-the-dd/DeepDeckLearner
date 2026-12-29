@@ -656,6 +656,11 @@ class CardWalker:
                       filter=where, subtype=modifier.get("subtype"))
             self.emit("affects", self.ability, self.b.resource(self.side, "lands"), path, effect=kind,
                       filter=where, subtype=modifier.get("subtype"))
+        elif kind == "replaceLandManaType":
+            # Lands tapped for mana make another one (Damping Sphere): whoever taps them.
+            for s in (other(self.side), self.side):
+                self.emit("targets" if s != self.side else "affects", self.ability, self.b.resource(s, "lands"), path, effect=kind,
+                          filter=(modifier.get("objects") or {}).get("where"))
         elif kind in {"prohibitPlayerAction", "prohibitDraw"}:
             # A player may not do something (gain life, draw extra): a hoser on what it names.
             resource = {"gainLife": "life", "draw": "hand", "search": "library"}.get(
