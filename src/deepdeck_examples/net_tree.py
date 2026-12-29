@@ -61,7 +61,7 @@ from .effect_graph.premove import Plan, Point
 from .effect_graph.relevant import postponed
 from .effect_graph.scenarios import PLAYS, Choice, Line
 from .effect_graph.search import Step, marking_key
-from .effect_graph.turn_tree import Depense, Partie, Suivie, TurnTree
+from .effect_graph.turn_tree import Bras, Depense, Partie, Suivie, TurnTree
 from .effect_graph.win_share import EPS, OutOfTime
 from .net_adversary import AdversarialPlannerAgent, _card_name
 from .net_ahead import Job
@@ -322,32 +322,41 @@ class _Played:
     """A turn of mine played to its end."""
     dealt: Mapping[str, float]
     """The hidden cards of its deal."""
-    path: Sequence[tuple[Any, str]]
-    """Each of its moves: the position it was made at (`marking_key`), and its transition."""
+    path: Sequence[tuple[Any, str, int]]
+    """Each of its moves: the position it was made at (`marking_key`), its transition, and the steps before it."""
     ends: Sequence[Mapping[str, float]]
     """Where it ended, and where nothing more came (the last spells still in hand), if it did."""
     won: bool
+    way: Bras
+    """The way to play it followed."""
+    steps: Sequence[Step] | None
+    """All it did, when nothing in it was drawn: the same for any library."""
 
 
 @dataclass(frozen=True)
 class _AllIn:
-    """Turns of mine played to their end (`TurnTreeAgent._all_in`): the score and whether it was won of each game, by the
-    first move of this turn, and of my next turn."""
-    now: Mapping[str, list[tuple[float, bool]]]
-    later: list[tuple[float, bool]]
+    """Turns of mine played to their end (`TurnTreeAgent._all_in`), this one and my next: by way to play them (`Bras`), the
+    score of each game and whether it was won. A first move is worth its best way: the ways tried are not a sample of
+    what will be played."""
+    now: Mapping[str, Mapping[Bras, list[tuple[float, bool]]]]
+    later: Mapping[Bras, list[tuple[float, bool]]]
     firsts: Mapping[str, tuple[Sequence[Step], dict[str, float]]]
+    sure: _Played | None
+    """A game won with nothing drawn, whose steps can be read as a line."""
 
     def this_turn(self, first: str, value: float) -> tuple[float, float, int]:
-        """(score, odds, games). `value`: what the move is worth otherwise, counted as `ALL_IN_PRIOR` games. The order of the first
-        moves matters less than the turn: a move with few games is read with the games of the others."""
-        every = [x for played in self.now.values() for x in played]
-        mine = self.now[first]
-        mean = (sum(s for s, _ in every) + ALL_IN_PRIOR * value) / (len(every) + ALL_IN_PRIOR)
-        return (sum(s for s, _ in mine) + ALL_IN_PRIOR * mean) / (len(mine) + ALL_IN_PRIOR), sum(w for _, w in every) / len(every), len(every)
+        """(score, odds, games) of its best way. `value`: what the move is worth otherwise."""
+        return self._best(self.now[first], [x for ways in self.now.values() for games in ways.values() for x in games], value)
 
     def next_turn(self, value: float) -> tuple[float, float, int]:
-        n = len(self.later)
-        return ((sum(s for s, _ in self.later) + ALL_IN_PRIOR * value) / (n + ALL_IN_PRIOR), sum(w for _, w in self.later) / n, n) if n else (0.0, 0.0, 0)
+        return self._best(self.later, [x for games in self.later.values() for x in games], value) if self.later else (0.0, 0.0, 0)
+
+    @staticmethod
+    def _best(ways: Mapping[Bras, list[tuple[float, bool]]], every: list[tuple[float, bool]], value: float) -> tuple[float, float, int]:
+        """A way with few games is read with the games of the others, and those with `value`: `ALL_IN_PRIOR` games each."""
+        mean = (sum(s for s, _ in every) + ALL_IN_PRIOR * value) / (len(every) + ALL_IN_PRIOR)
+        return max(((sum(s for s, _ in games) + ALL_IN_PRIOR * mean) / (len(games) + ALL_IN_PRIOR), sum(w for _, w in games) / len(games),
+                    len(games)) for games in ways.values())
 
 
 class TurnTreeAgent(NetValueAgent):
@@ -377,6 +386,7 @@ class TurnTreeAgent(NetValueAgent):
         self._tried: _Tried | None = None
         self._gone: tuple[int, int] = (0, 0)
         self._went: list[_Played] = []
+        self._deal = 0
         """The turns played to their end from the turn's last decision (`_all_in`)."""
         self.store = store_here()
         """The nets kept on disk; None: none is."""
@@ -1119,6 +1129,11 @@ class TurnTreeAgent(NetValueAgent):
         root = dict(marking)
         all_in = self._all_in(tree, decision, root)
         choice = self._every_move(choice, tree, seat, root)
+        if all_in is not None and all_in.sure is not None:
+            # what wins with nothing drawn is a line like another, its answers read by the playouts
+            steps, game = tuple(all_in.sure.steps or ()), all_in.sure
+            end = {p: v - game.dealt.get(p, 0) for p, v in game.ends[0].items() if v > game.dealt.get(p, 0)}
+            choice = replace(choice, lines=[*choice.lines, Line(steps, end, tree.e.label(steps), value=1.0, plays=len(game.path), weighed=True)])
         moves: dict[str, Line] = {}
         names: dict[str, str] = {}
         own: str | None = None
@@ -1186,7 +1201,7 @@ class TurnTreeAgent(NetValueAgent):
             if self._waits(tree.net, line):
                 value, odds, games = all_in.next_turn(line.value)
                 steps, position = tuple(line.steps), line.position
-            elif first in all_in.firsts:
+            elif first is not None and first in all_in.firsts:
                 value, odds, games = all_in.this_turn(first, line.value)
                 steps, position = tuple(all_in.firsts[first][0]), all_in.firsts[first][1]
             else:
@@ -1203,7 +1218,7 @@ class TurnTreeAgent(NetValueAgent):
     def _all_in(self, tree: TurnTree, decision: Decision, root: dict[str, float]) -> _AllIn | None:
         """This turn played to its end, everything played: the mana first, then what draws (`TurnTree.fougue`), each game
         on its own deal; and the same of my next turn, when nothing is played in this one. What a game won or lost
-        teaches of the order to play in serves the next ones, and the next decisions of the turn. None when no game
+        teaches of the way to play it serves the next ones, and the next decisions of the turn. None when no game
         of this turn was won: the turn is worth what its moves are. A game of the last decision that came through this
         very position is one of this one's: only what it did from here counts."""
         if tree.e.where(root)[0] != "me" or not decision.game.is_my_turn:
@@ -1211,18 +1226,24 @@ class TurnTreeAgent(NetValueAgent):
         turn = (id(tree), decision.game.turn)
         if self._gone != turn:
             self._gone = turn
-            tree.appris, tree.essais, self._went = {}, [0, 0], []
+            tree.bras, self._deal, self._went = {False: [], True: []}, 0, []
         deals = self._deals(decision, root)
-        now: dict[str, list[tuple[float, bool]]] = {}
-        later: list[tuple[float, bool]] = []
+        now: dict[str, dict[Bras, list[tuple[float, bool]]]] = {}
+        later: dict[Bras, list[tuple[float, bool]]] = {}
         began, left = time.perf_counter(), max(0.0, self._left())
-        before = tree.essais[0]  # (other deals than those of the turn's last decisions)
+        before = self._deal  # (other deals than those of the turn's last decisions)
         spent = {True: 0.0, False: 0.0}
         tree.compte(root)
         played, won, near, tree.presse = 0, 0, 0.0, True
         went = self._through(root)
+        # (a way to play is judged on what it did from here)
+        for way in (*tree.bras[False], *tree.bras[True]):
+            way.parties = sum(game.way is way for game in went)
+            way.gagnees = sum(game.won for game in went if game.way is way)
+        for later_ways in tree.bras.values():
+            later_ways[:] = [way for way in later_ways if way.parties]
         for game in went:
-            now.setdefault(game.path[0][1], []).append((self._ended(tree, root, game), game.won))
+            now.setdefault(game.path[0][1], {}).setdefault(game.way, []).append((self._ended(tree, root, game), game.won))
             won += game.won
             near = 1.0 if game.won else max(near, tree.pres(game.ends[0]))
         self.value_counters["allIn.kept"] += len(went)
@@ -1240,15 +1261,16 @@ class TurnTreeAgent(NetValueAgent):
                 spent[here] += time.perf_counter() - start
                 end = turns.bouts[-1]
                 win = bool(tree.e.result(end, "me") == 1)
-                game = _Played(deal[0], tuple(tree.chemin), [m for m in (end, tree.arret) if m is not None], win)
+                game = _Played(deal[0], tuple(tree.chemin), [m for m in (end, tree.arret) if m is not None], win, tree.bras_joue,
+                               tuple(tree.suite_jouee) if win and not tree.hasard else None)
                 score = self._ended(tree, root, game)
                 if not here:
-                    later.append((score, win))
+                    later.setdefault(game.way, []).append((score, win))
                 elif not game.path:
                     break
                 else:
                     went.append(game)
-                    now.setdefault(game.path[0][1], []).append((score, win))
+                    now.setdefault(game.path[0][1], {}).setdefault(game.way, []).append((score, win))
                     won += win
                     near = 1.0 if win else max(near, tree.pres(end))
         except OutOfTime:
@@ -1256,13 +1278,14 @@ class TurnTreeAgent(NetValueAgent):
         finally:
             tree.e.deadline = None
             tree.fonce = tree.presse = False
-        self._went = went
+        self._went, self._deal = went, before + played
         self.value_counters["allIn.played"] += played
         self.value_counters["allIn.won"] += won
         if not won:
             return None
+        sure = min((game for game in went if game.steps), key=lambda game: len(game.steps or ()), default=None)
         firsts = {t: (steps, after) for t, steps, after, *_ in tree.elans(tree.e.seat("me"), root, "me") if t in now}
-        return _AllIn(now, later, firsts)
+        return _AllIn(now, later, firsts, sure)
 
     @staticmethod
     def _ended(tree: TurnTree, root: dict[str, float], game: _Played) -> float:
@@ -1273,9 +1296,11 @@ class TurnTreeAgent(NetValueAgent):
         out = []
         for game in self._went:
             here = marking_key(_with(root, game.dealt))
-            at = next((i for i, (key, _) in enumerate(game.path) if key == here), None)
+            at = next((i for i, (key, *_) in enumerate(game.path) if key == here), None)
             if at is not None:
-                out.append(replace(game, path=game.path[at:]))
+                skip = game.path[at][2]
+                out.append(replace(game, path=[(key, move, n - skip) for key, move, n in game.path[at:]],
+                                   steps=game.steps[skip:] if game.steps else None))
         return out
 
     def _postponed(self, tree: TurnTree, seat: _Seat, lines: list[Line]) -> set[int]:

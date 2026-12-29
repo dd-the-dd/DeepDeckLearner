@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 from collections import Counter
 
+from test_net_adversary import THEM, WURM
 from test_temporary_worth import RITUAL, STORM, SWAMP, YOU, number, played, spell, table
 
 from deepdeck_examples.effect_graph.petri_ir import _main_deck
@@ -17,6 +18,10 @@ CHAIN = [RITUAL] * 10 + [PONDER] * 8 + [STORM] * 4 + [SWAMP] * 8
 
 def test_a_chain_that_draws_into_its_finisher_is_started() -> None:
     agent, asked = table(HAND, lands=1, library=CHAIN, seconds=6.0)
+    # (they win next turn: nothing to wait for)
+    asked.game.raw["players"][0]["life"] = 1
+    asked.game.raw["players"][1]["battlefield"] = [
+        {"instanceId": f"w{i}", "controller": THEM, "tapped": False, "definition": {**WURM}} for i in range(3)]
     assert played(agent, asked) == "Cast Ritual"
     assert agent.value_counters["allIn.won"] and agent.value_counters["allIn.scored"]
     assert "everything this turn: won" in str((agent.last_decision_explanation or {}).get("reason"))
@@ -28,7 +33,7 @@ def test_the_mana_comes_first_then_what_draws() -> None:
     seat = agent._seat(asked)
     tree, root = agent._tree(seat, asked), seat.net.settle(seat.marking)
     tree.compte(root)
-    tree.e.deadline, tree.root, tree.ecart, tree.appris = None, root, 0.0, {}
+    tree.e.deadline, tree.root, tree.ecart = None, root, 0.0
     tree.gout, tree.passees, tree.arret = {}, set(), None
     order, m = [], root
     for _ in range(3):
