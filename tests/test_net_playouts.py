@@ -7,7 +7,7 @@ import statistics
 
 import pytest
 
-from deepdeck_examples.net_playouts import PRIOR, scores, trust
+from deepdeck_examples.net_playouts import PRIOR, Fit, fitted, scores, trust
 
 TURNS = 4
 
@@ -108,3 +108,49 @@ def test_scores_stay_the_same_as_the_worth_of_deals_goes_to_nothing(monkeypatch:
         found.append([got[k].mean for k in ends])
     for row in found:
         assert row == pytest.approx(found[-1], abs=1e-5)
+
+
+def fit(ends: dict[str, dict[int, list[float]]]) -> Fit:
+    found = fitted(ends, every(ends), dict.fromkeys(ends, 0.0), TURNS)
+    assert found is not None and found.varied
+    return found
+
+
+def test_nothing_is_at_stake_when_every_deal_says_the_same_of_both_moves() -> None:
+    deals = (0.9, -0.8, 0.1, 0.4, -0.3)
+    assert fit({"a": whole(*deals), "b": whole(*deals)}).at_stake() == pytest.approx(0.0, abs=1e-6)
+
+
+def test_less_is_at_stake_with_a_clearer_lead_and_with_more_playouts() -> None:
+    def drawn(lead: float, n: int) -> float:
+        rng = random.Random(3)
+        return fit({"a": whole(*(lead + rng.gauss(0, 0.2) for _ in range(n))), "b": whole(*(rng.gauss(0, 0.2) for _ in range(n)))}
+                   ).at_stake()
+
+    assert drawn(0.6, 6) < drawn(0.1, 6)
+    assert drawn(0.1, 200) < drawn(0.1, 6)
+
+
+def test_the_gap_of_moves_tried_on_the_same_deals_errs_less_than_their_scores() -> None:
+    luck = (0.8, -0.8, 0.5, -0.5, 0.7, -0.7)
+    found = fit({"a": whole(*(x + e for x, e in zip(luck, (0.02, 0.0, 0.01, 0.0, 0.02, 0.01), strict=True))), "b": whole(*luck)})
+    assert found.apart("a", "b") < 0.05
+
+
+def test_stopping_costs_about_what_it_was_expected_to() -> None:
+    # moves whose real gap is drawn too: stopped as soon as less than two points out of a hundred are at stake
+    rng, lost, late = random.Random(11), 0.0, 0
+    for _ in range(300):
+        real = {"a": rng.gauss(0, 0.2), "b": rng.gauss(0, 0.2)}
+        ends: dict[str, dict[int, list[float]]] = {"a": {}, "b": {}}
+        for n in range(60):
+            luck = rng.gauss(0, 0.3)
+            for k in ends:
+                ends[k][n] = [real[k] + luck + rng.gauss(0, 0.15)] * TURNS
+            if n >= 4 and fit(ends).at_stake() / 2 < 0.02:
+                break
+        late += n >= 20
+        found = fit(ends).scores
+        lost += max(real.values()) - real[max(found, key=lambda k: found[k].mean)]
+    assert lost / 300 / 2 < 0.02
+    assert late < 60  # (and most did not need a third of the playouts)

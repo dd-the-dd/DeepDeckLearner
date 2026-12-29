@@ -255,6 +255,18 @@ def test_a_slow_position_leaves_the_first_scores_and_the_next_one_is_played_out(
     assert asyncio.run(agent.make_decision(facing_the_wurm(resolved=False))).action_id == "cast"
 
 
+def test_a_setting_stops_the_playouts_once_little_is_at_stake(monkeypatch: pytest.MonkeyPatch) -> None:
+    played = {}
+    for points in ("", "2"):
+        monkeypatch.setenv("DEEPDECK_STOP_AT_STAKE", points)
+        agent = tree_agent(Stub(), BEAR, MOUNTAIN)
+        assert asyncio.run(agent.make_decision(facing_the_wurm(resolved=False))).action_id == "cast"
+        assert agent.tree is not None
+        played[points] = agent.tree["playouts"], agent.value_counters["tree.clear"]
+    assert played[""][1] == 0 and played["2"][1] == 1
+    assert played["2"][0] <= played[""][0]
+
+
 def test_a_stack_the_net_does_not_read_resolves() -> None:
     stub = Stub()
     agent = tree_agent(stub, BEAR, MOUNTAIN)
