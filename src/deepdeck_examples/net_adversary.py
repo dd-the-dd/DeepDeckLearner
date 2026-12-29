@@ -2358,6 +2358,10 @@ def _mapping(value: Any) -> dict[str, Any]:
     return dict(value) if isinstance(value, Mapping) else {}
 
 
+FROM_A_ZONE = "offBattlefieldManaProduced"
+"""The Engine's name for the mana an ability used from the hand makes."""
+
+
 def _mana_actions(decision: Decision, net: PetriNet, t: Transition,
                   names: Callable[[Action], set[str]] | None = None) -> list[Action]:
     """The Engine's mana abilities that are the net's tap `t`: of a permanent of its card, making
@@ -2367,9 +2371,10 @@ def _mana_actions(decision: Decision, net: PetriNet, t: Transition,
     out = []
     for action in decision.actions_of("activateAbility"):
         chosen = action.raw.get("decisions") or {}
-        if not chosen.get("manaAbility"):
+        # (from another zone than the battlefield, a Spirit Guide exiled from the hand, it has a name of its own)
+        if not chosen.get("manaAbility") and not chosen.get(FROM_A_ZONE):
             continue
-        made = {str(c) for c in chosen.get("manaProduced") or []}
+        made = {str(c) for c in chosen.get("manaProduced") or chosen.get(FROM_A_ZONE) or []}
         named = names(action) if names is not None else _names(getattr(decision.card_for(action), "name", None))
         if colours <= made and _names(source) & named:
             out.append(action)
