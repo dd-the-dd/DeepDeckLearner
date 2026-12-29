@@ -1,0 +1,462 @@
+{
+ "cards": {
+  "Hogaak, Arisen Necropolis": {
+   "name": "Hogaak, Arisen Necropolis",
+   "typeLine": "Legendary Creature — Avatar",
+   "manaCost": "{5}{B/G}{B/G}",
+   "power": "8",
+   "toughness": "8",
+   "rules": [
+    {
+     "activeWhile": {
+      "kind": "inZone",
+      "object": {
+       "kind": "self"
+      },
+      "zone": {
+       "kind": "stackOrCast"
+      }
+     },
+     "kind": "staticAbility",
+     "modifiers": [
+      {
+       "kind": "prohibitManaPayment",
+       "object": {
+        "kind": "self"
+       }
+      }
+     ],
+     "source": {
+      "kind": "self"
+     }
+    },
+    {
+     "abilities": [
+      {
+       "kind": "convoke"
+      },
+      {
+       "kind": "delve"
+      }
+     ],
+     "kind": "keywordAbilityGroup",
+     "source": {
+      "kind": "self"
+     }
+    },
+    {
+     "activeWhile": {
+      "kind": "inZone",
+      "object": {
+       "kind": "self"
+      },
+      "zone": {
+       "kind": "graveyard"
+      }
+     },
+     "kind": "staticAbility",
+     "modifiers": [
+      {
+       "asThoughFlash": false,
+       "kind": "castingPermission",
+       "object": {
+        "kind": "self"
+       },
+       "players": {
+        "kind": "controllerOf",
+        "object": {
+         "kind": "self"
+        }
+       },
+       "sourceZone": "graveyard",
+       "where": null,
+       "withoutPayingManaCost": false
+      }
+     ],
+     "source": {
+      "kind": "self"
+     }
+    },
+    {
+     "ability": {
+      "kind": "trample"
+     },
+     "kind": "keywordAbility",
+     "source": {
+      "kind": "self"
+     }
+    }
+   ]
+  },
+  "Merrow Skyswimmer": {
+   "name": "Merrow Skyswimmer",
+   "typeLine": "Creature — Merfolk Soldier",
+   "manaCost": "{3}{W/U}{W/U}",
+   "power": "2",
+   "toughness": "2",
+   "rules": [
+    {
+     "ability": {
+      "kind": "convoke"
+     },
+     "kind": "keywordAbility",
+     "source": {
+      "kind": "self"
+     }
+    },
+    {
+     "abilities": [
+      {
+       "kind": "flying"
+      },
+      {
+       "kind": "vigilance"
+      }
+     ],
+     "kind": "keywordAbilityGroup",
+     "source": {
+      "kind": "self"
+     }
+    },
+    {
+     "effects": [
+      {
+       "controller": {
+        "kind": "controllerOf",
+        "object": {
+         "kind": "self"
+        }
+       },
+       "kind": "createTokens",
+       "quantity": {
+        "kind": "integer",
+        "value": 1
+       },
+       "token": {
+        "abilities": [],
+        "colors": [
+         "White",
+         "Blue"
+        ],
+        "power": {
+         "kind": "integer",
+         "value": 1
+        },
+        "subtypes": [
+         "Merfolk"
+        ],
+        "toughness": {
+         "kind": "integer",
+         "value": 1
+        },
+        "types": [
+         "Creature"
+        ]
+       }
+      }
+     ],
+     "event": {
+      "kind": "enterBattlefield",
+      "object": {
+       "kind": "self"
+      }
+     },
+     "kind": "triggeredAbility",
+     "source": {
+      "kind": "self"
+     }
+    }
+   ]
+  },
+  "Stitcher's Supplier": {
+   "name": "Stitcher's Supplier",
+   "typeLine": "Creature — Zombie",
+   "manaCost": "{B}",
+   "power": "1",
+   "toughness": "1",
+   "rules": [
+    {
+     "effects": [
+      {
+       "count": {
+        "kind": "integer",
+        "value": 3
+       },
+       "kind": "mill",
+       "player": {
+        "kind": "controllerOf",
+        "object": {
+         "kind": "self"
+        }
+       }
+      }
+     ],
+     "event": {
+      "events": [
+       {
+        "kind": "enterBattlefield",
+        "object": {
+         "kind": "self"
+        }
+       },
+       {
+        "kind": "permanentDied",
+        "object": {
+         "kind": "self"
+        }
+       }
+      ],
+      "kind": "oneOf"
+     },
+     "kind": "triggeredAbility",
+     "source": {
+      "kind": "self"
+     }
+    }
+   ]
+  },
+  "Wall of Roots": {
+   "name": "Wall of Roots",
+   "typeLine": "Creature — Plant Wall",
+   "manaCost": "{1}{G}",
+   "power": "0",
+   "toughness": "5",
+   "rules": [
+    {
+     "ability": {
+      "kind": "defender"
+     },
+     "kind": "keywordAbility",
+     "source": {
+      "kind": "self"
+     }
+    },
+    {
+     "activationLimit": {
+      "id": "activationRestriction",
+      "kind": "oncePerTurn"
+     },
+     "costs": [
+      {
+       "count": {
+        "kind": "integer",
+        "value": 1
+       },
+       "counter": "-0/-1",
+       "kind": "putCountersOnSource"
+      }
+     ],
+     "effects": [
+      {
+       "kind": "addMana",
+       "mana": "{G}",
+       "player": {
+        "kind": "controllerOf",
+        "object": {
+         "kind": "self"
+        }
+       }
+      }
+     ],
+     "kind": "manaAbility",
+     "source": {
+      "kind": "self"
+     }
+    }
+   ]
+  },
+  "Murktide Regent": {
+   "name": "Murktide Regent",
+   "typeLine": "Creature — Dragon",
+   "manaCost": "{5}{U}{U}",
+   "power": "3",
+   "toughness": "3",
+   "rules": [
+    {
+     "ability": {
+      "kind": "delve"
+     },
+     "kind": "keywordAbility",
+     "source": {
+      "kind": "self"
+     }
+    },
+    {
+     "ability": {
+      "kind": "flying"
+     },
+     "kind": "keywordAbility",
+     "source": {
+      "kind": "self"
+     }
+    },
+    {
+     "event": {
+      "kind": "wouldEnterBattlefield",
+      "object": {
+       "kind": "self"
+      }
+     },
+     "kind": "replacementEffect",
+     "replacement": [
+      {
+       "count": {
+        "decisionId": "delveCards",
+        "kind": "countDecisionCardsMatching",
+        "where": {
+         "kind": "or",
+         "operands": [
+          {
+           "kind": "cardTypeContains",
+           "value": "Instant"
+          },
+          {
+           "kind": "cardTypeContains",
+           "value": "Sorcery"
+          }
+         ]
+        }
+       },
+       "counter": "+1/+1",
+       "kind": "putEnteringCounters"
+      }
+     ],
+     "source": {
+      "kind": "self"
+     }
+    },
+    {
+     "effects": [
+      {
+       "count": {
+        "kind": "integer",
+        "value": 1
+       },
+       "counter": "+1/+1",
+       "kind": "putCounters",
+       "permanent": {
+        "kind": "self"
+       }
+      }
+     ],
+     "event": {
+      "aggregation": "perCard",
+      "kind": "cardsLeftGraveyard",
+      "player": {
+       "kind": "controllerOf",
+       "object": {
+        "kind": "self"
+       }
+      },
+      "where": {
+       "kind": "or",
+       "operands": [
+        {
+         "kind": "cardTypeContains",
+         "value": "Instant"
+        },
+        {
+         "kind": "cardTypeContains",
+         "value": "Sorcery"
+        }
+       ]
+      }
+     },
+     "kind": "triggeredAbility",
+     "source": {
+      "kind": "self"
+     }
+    }
+   ]
+  },
+  "Goblin Electromancer": {
+   "name": "Goblin Electromancer",
+   "typeLine": "Creature — Goblin Wizard",
+   "manaCost": "{U}{R}",
+   "power": "2",
+   "toughness": "2",
+   "rules": [
+    {
+     "activeWhile": {
+      "kind": "inZone",
+      "object": {
+       "kind": "self"
+      },
+      "zone": {
+       "kind": "battlefield"
+      }
+     },
+     "kind": "staticAbility",
+     "modifiers": [
+      {
+       "amount": {
+        "kind": "integer",
+        "value": 1
+       },
+       "kind": "reduceCastingCost",
+       "player": {
+        "kind": "controllerOf",
+        "object": {
+         "kind": "self"
+        }
+       },
+       "where": {
+        "kind": "or",
+        "operands": [
+         {
+          "kind": "cardTypeContains",
+          "value": "Instant"
+         },
+         {
+          "kind": "cardTypeContains",
+          "value": "Sorcery"
+         }
+        ]
+       }
+      }
+     ],
+     "source": {
+      "kind": "self"
+     }
+    }
+   ]
+  },
+  "Treasure Cruise": {
+   "name": "Treasure Cruise",
+   "typeLine": "Sorcery",
+   "manaCost": "{7}{U}",
+   "rules": [
+    {
+     "ability": {
+      "kind": "delve"
+     },
+     "kind": "keywordAbility",
+     "source": {
+      "kind": "self"
+     }
+    },
+    {
+     "effects": [
+      {
+       "count": {
+        "kind": "integer",
+        "value": 3
+       },
+       "kind": "drawCards",
+       "player": {
+        "kind": "controllerOf",
+        "object": {
+         "kind": "self"
+        }
+       }
+      }
+     ],
+     "kind": "spellAbility",
+     "source": {
+      "kind": "self"
+     }
+    }
+   ]
+  }
+ }
+}
