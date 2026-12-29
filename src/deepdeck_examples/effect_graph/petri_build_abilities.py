@@ -184,6 +184,13 @@ def _delayed_return_step(rule: Mapping[str, Any]) -> str | None:
     return ENGINE_STEPS.get(str(effects[0].get("step")), str(effects[0].get("step")))
 
 
+def _sizes_the_team(rule: Mapping[str, Any]) -> bool:
+    """Whether a rule does something until end of turn to each permanent a filter accepts ("creatures you control
+    get +X/+X and gain trample"): what it changes, and often its size, depend on who is there as it resolves."""
+    return any(isinstance(e, Mapping) and e.get("duration") and (e.get("object") or {}).get("kind") == "eachPermanent"
+               for e in rule.get("effects") or [])
+
+
 def _optional(rule: Mapping[str, Any]) -> bool:
     """A triggered ability whose effects start with a choice to do them ("you may", "you may
     pay"), with nothing done on a refusal."""
@@ -351,7 +358,8 @@ class AbilitiesBuilder(CastsBuilder):
             for transition in (each for picked in self.expand_picks(chosen, picks)
                                for aimed in self.player_variants(picked, side, name)
                                for each in self.each_target_player(aimed, side, name, rule)):
-                for paid in self.sacrifice_variants(transition, side, name, rule):
+                for paid in (each for returned in self.return_variants(transition, side, rule)
+                             for each in self.sacrifice_variants(returned, side, name, rule)):
                     for discarded in self.discard_variants(paid, side, rule):
                         for countered in self.counter_variants(discarded, side, rule):
                             for variant in (self.untap_variants(countered, side, rule) if untaps else [countered]):
@@ -603,7 +611,8 @@ class AbilitiesBuilder(CastsBuilder):
         events = event.get("events") if event.get("kind") == "oneOf" else [event]
         # an enter trigger's arcs fold into the move that brings the permanent in, which reads
         # them before it is there: what counts the permanent counts it too (`devotion`)
-        self._entering = (side, name) if any(
+        waits_there = _sizes_the_team(rule)
+        self._entering = (side, name) if not waits_there and any(
             isinstance(e, Mapping) and e.get("kind") == "enterBattlefield" and (e.get("object") or {}).get("kind") == "self"
             for e in events or []) else None
         arcs = self.effect_arcs(side, name, index)
@@ -633,8 +642,9 @@ class AbilitiesBuilder(CastsBuilder):
                     self._imprints(side, name, index, imprinted)
                     continue
                 added = _mana_added(rule)
-                if self.ability_counters and rule.get("condition") is None and modes is None and copied is None:
-                    # a deck here counters triggered abilities (Stifle): the trigger waits where it can be
+                if (self.ability_counters or waits_there) and rule.get("condition") is None and modes is None and copied is None:
+                    # a deck here counters triggered abilities (Stifle), or its effect is on each creature there, the
+                    # one entering among them: the trigger waits where it can be, and resolves once that one is in play
                     waits = self.net.place(f"trig:{side}:{name}:{index}", "event", side, "enters")
                     self.etb[f"{side}:{name}"].append(([], [(waits, const(1))], []))
                     if len(events or []) == 1:

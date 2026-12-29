@@ -23,7 +23,7 @@ from .petri_ir import (
     _keyword_abilities,
     _number,
 )
-from .petri_kinds import UNKNOWN_KINDS, counted_kind, power_of, toughness_of
+from .petri_kinds import UNKNOWN_KINDS, counted_kind, owner_of, power_of, toughness_of
 from .petri_net import (
     BIG_GUARD,
     Expr,
@@ -37,7 +37,7 @@ from .petri_net import (
     const,
     tokens,
 )
-from .petri_zones import BATTLEFIELD_ZONES, IDLE_ZONES, SACRIFICE_ZONES
+from .petri_zones import BATTLEFIELD_ZONES, IDLE_ZONES, RETURNING, SACRIFICE_ZONES
 
 
 def _target_player_edict(rule: Mapping[str, Any]) -> tuple[Any, int, bool] | None:
@@ -480,6 +480,51 @@ class CountersBuilder(ManaBuilder):
                 seen.add(key)
                 unique.append(t)
         return unique
+
+    def return_variants(self, base: Transition, side: str, rule: Mapping[str, Any]) -> list[Transition]:
+        """A cost that returns a permanent its controller chooses to its owner's hand ("return a Forest
+        you control to its owner's hand"): one activation per permanent of theirs the filter accepts,
+        a creature kind or another card, untapped or tapped, which leaves play for the hand (a token
+        ceases to exist, CR 111.7). None there, no activation."""
+        decisions = {str(d.get("id")): d for d in ((rule.get("declaration") or {}).get("decisions") or [])
+                     if isinstance(d, Mapping)}
+        out = [base]
+        for cost in rule.get("costs") or []:
+            if not isinstance(cost, Mapping) or cost.get("kind") != "returnPermanentToOwnersHand":
+                continue
+            chosen = str((cost.get("permanent") or {}).get("id"))
+            decision = decisions.get(chosen) or decisions.get(chosen.rsplit(":", 1)[0])
+            if decision is None:
+                continue
+            candidates = decision.get("candidates") or {}
+            left_out = base.card if candidates.get("excludeSource") else None
+            out = [v for t in out for v in self._returned_as_cost(t, side, candidates.get("where"), left_out)]
+        return list({_move_key(t): t for t in reversed(out)}.values())[::-1]
+
+    def _returned_as_cost(self, t: Transition, side: str, where: Any, left_out: str | None) -> list[Transition]:
+        """`t` with one permanent of `side`'s the filter accepts returned to its owner's hand."""
+        ways: list[tuple[str, str, list[tuple[str, Expr]], list[tuple[str, Expr]]]] = []
+        for (q, kind), info in sorted(self.net.kinds.items()):
+            definition = self.definition_of(q, kind, info)
+            if q != side or kind in UNKNOWN_KINDS or left_out is not None and info.get("card") == left_out or \
+                    where and not self.kind_accepts(definition, info, where):
+                continue
+            owner = owner_of(q, kind)
+            back = [] if info.get("token") else [(f"hand:{owner}", const(1)), (f"hand:{owner}:{info.get('card') or kind}", const(1))]
+            ways += [(kind, zone, [(f"{zone}:{side}:{kind}", const(1)), *_dies(side)], back) for zone in SACRIFICE_ZONES]
+        for card, definition in sorted(self.definitions.get(side, {}).items()):
+            if any(_is_type(definition, each) for each in ("Creature", "Instant", "Sorcery")) or card == left_out or \
+                    where and not self._matches(definition, where):
+                continue
+            counts = [(f"{count}:{side}", const(1)) for card_type, count in (("Artifact", "artifacts"), ("Land", "lands"))
+                      if _is_type(definition, card_type)]
+            token = card in self.pieces.get(side, set()) or "Token" in str(definition.get("typeLine") or "")
+            back = [] if token else [(f"hand:{side}", const(1)), (f"hand:{side}:{card}", const(1))]
+            ways += [(card, zone, [(f"{zone}:{side}:{card}", const(1)), (f"perms:{side}", const(1)), *counts], back)
+                     for zone in ("bf", "tapped") if f"{zone}:{side}:{card}" in self.net.places]
+        return [replace(t, id=f"{t.id}{RETURNING}{kind}{'' if zone == 'bf' else '@' + zone}", label=f"{t.label}, returning {kind}",
+                        inputs=[*t.inputs, *taken], outputs=[*t.outputs, *back], reads=list(t.reads), guards=list(t.guards),
+                        provenance={**t.provenance, "returnsCost": kind}) for kind, zone, taken, back in ways]
 
     def each_target_player(self, t: Transition, side: str, name: str, rule: Mapping[str, Any]) -> list[Transition]:
         """"Target players each lose N life and sacrifice a creature" (`forEachPlayer` over the

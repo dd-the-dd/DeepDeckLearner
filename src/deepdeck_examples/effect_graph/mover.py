@@ -150,6 +150,17 @@ class Mover:
                                       if (w.constant() or 0.0) > 0 and not p.startswith("mana:"))
                       for t in [*self.choices, *self.forced]}
         """Places (other than mana) each move needs a token from: a quick test before its arcs."""
+        self._taps: dict[str, str] = {}
+        """The untapped place of each permanent that makes mana, and its tapped one: a move that takes the tapped
+        permanent (untaps it, returns or sacrifices it) can come after its mana, which floats (`_after_taps`)."""
+        self._tapped_by: dict[str, dict[int, Transition]] = defaultdict(dict)
+        """The mana abilities that leave a permanent in a tapped place, one per class (`mana_classes`)."""
+        for m in self.mana:
+            source = next((p for p, _ in m.inputs if p.startswith(f"bf:{player}:")), None)
+            there = f"tapped:{source.split(':', 1)[1]}" if source is not None else ""
+            if source is not None and any(p == there for p, _ in m.outputs) and not m.provenance.get("convoke"):
+                self._taps[source] = there
+                self._tapped_by[there].setdefault(self.mana_group[m.id], m)
         # each move under one place it needs (the one fewest moves need): a marking only looks at
         # the moves whose anchor holds tokens, in the pool's order (choices, then forced moves)
         pool = [*self.choices, *self.forced]
@@ -208,6 +219,9 @@ class Mover:
         for place, amount in marking.items():
             if amount > 0:
                 here = self._anchors.get(place)
+                tapped = self._taps.get(place)
+                if tapped is not None and marking.get(tapped, 0.0) <= 0:
+                    found += self._anchors.get(tapped, ())
                 if here is not None:
                     found += here
                 elif self._numbers is not None and ":n" in place:
@@ -732,7 +746,7 @@ class Mover:
             else list(choices) + (self.forced if forced else [])
         held = {p for p, v in marking.items() if v > 0}
         triggers = self.triggers_first(marking, held) if choices is None else []
-        return (triggers or pool), held
+        return (triggers or pool), held | {self._taps[p] for p in held if p in self._taps}
 
     def _open(self, t: Transition, after: str | None) -> bool:
         """Neither banned nor held out (a payment as its move), and after `after` (a choice)."""
@@ -741,13 +755,27 @@ class Mover:
             return False
         return after is None or t.kind not in CHOICES or t.id > after
 
+    def _first_taps(self, marking: Mapping[str, float], t: Transition) -> list[tuple[tuple[Step, ...], dict[str, float]]]:
+        """The mana to make before `t`, which takes a permanent tapped that is still untapped: tapped for its mana
+        first, it untaps with that mana floating, or leaves with it made (CR 605.3a: a mana ability at any priority).
+        [((), marking)] when `t` lacks no such permanent, [] when one it lacks makes no mana."""
+        ways: list[tuple[tuple[Step, ...], dict[str, float]]] = [((), dict(marking))]
+        for place in sorted(p for p in self.needs.get(t.id, ()) if marking.get(p, 0.0) <= 0):
+            ways = [((*steps, Step(m.id)), self.net.fire(current, m)) for steps, current in ways
+                    for m in self._tapped_by.get(place, {}).values() if self.net.enabled(current, m)]
+        return ways
+
+    def _can(self, marking: Mapping[str, float], t: Transition) -> bool:
+        """Whether some mana makes `t` enabled, the taps it needs first included."""
+        return any(self.with_mana(current, t) is not None for _, current in self._first_taps(marking, t))
+
     def payable(self, marking: Mapping[str, float], *, forced: bool = True) -> list[Transition]:
         """The transitions `moves(marking, forced=forced)` makes at least one move of, in its
         order, each once: those some mana makes enabled (`with_mana`), whatever the payments.
         A move's payments are [] exactly when its greedy payment is None (`payments`)."""
         pool, held = self._pool(marking, None, forced)
         found = [t for t in pool if self.needs.get(t.id, frozenset()) <= held and self._open(t, None)
-                 and self.with_mana(marking, t) is not None]
+                 and self._can(marking, t)]
         self._sources_now = None
         return [each for t in found for each in (t, *self.larger(marking, t))]
 
@@ -759,7 +787,7 @@ class Mover:
         for t in pool:
             if not self.needs.get(t.id, frozenset()) <= held or not self._open(t, None):
                 continue
-            if self.with_mana(marking, t) is None:
+            if not self._can(marking, t):
                 continue
             if found or t.kind != "pass":
                 return False
@@ -802,6 +830,13 @@ class Mover:
     def _offered(self, marking: Mapping[str, float], t: Transition, after: str | None,
                  greedy_only: bool) -> list[tuple[tuple[Step, ...], dict[str, float]]]:
         """`moves` of one transition, its other payments included."""
+        if any(marking.get(p, 0.0) <= 0 for p in self.needs.get(t.id, ())):
+            floated: list[tuple[tuple[Step, ...], dict[str, float]]] = []
+            for taps, current in self._first_taps(marking, t) if self._open(t, after) else ():
+                self._sources_now = None  # (what its payments read is this position's)
+                floated += [((*taps, *steps), child) for steps, child in self._offered(current, t, after, greedy_only)]
+                self._sources_now = None
+            return floated
         out: list[tuple[tuple[Step, ...], dict[str, float]]] = []
         offered = self._open(t, after)
         reached: set[Any] = set()
