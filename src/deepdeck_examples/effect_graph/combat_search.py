@@ -91,9 +91,11 @@ class CombatSearch:
         choice = Choice(e.player, lines, None, time.perf_counter() - began, e.readings - before, standing, root, width,
                         not finished, frozenset() if finished else frozenset({"clock"}), int(finished))
         # among equals, the fewest creatures: the others risk nothing for nothing
-        read = [x for x in sets if x.line.weighed] or sets
+        read = [x for x in sets if x.line.weighed]
+        if all(x.line.value <= -1.0 for x in read):  # (nothing read whole, or all of it lost: what is only begun may not be)
+            read = sets
         best = max(read, key=lambda x: (Choice.rank(x.line), -sum(step.times for step in x.steps)), default=None)
-        choice.best = best and best.line
+        choice.best = best.line if best is not None else None
         return choice
 
     # -- growing the sets
@@ -215,7 +217,9 @@ class CombatSearch:
                 made = Event(e.player, "block", known.line.label, steps)
                 for scenario in known.line.scenarios:
                     scenario.reading.events[0] = made
-            return value
+            # (blocks that all lose are not worth the same to grow: the nearest to staying alive goes first)
+            return value if value > -1.0 else -max([1.0, *(
+                end.get(place, 0.0) / max(1.0, bound.value(end)) for place, bound in e.routes[e.player])])
 
         seeds = [steps for steps, _ in seat._natural_block_sets(root, NO_LANDMARKS, seat._blocks)]
         grown = self._grown(root, moves, seeds, close, worth)

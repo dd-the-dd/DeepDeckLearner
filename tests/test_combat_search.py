@@ -17,7 +17,7 @@ from deepdeck_examples.effect_graph.combat_search import CombatSearch
 from deepdeck_examples.effect_graph.deck_lines import Potential
 from deepdeck_examples.effect_graph.petri import build_petri_net, initial_marking
 from deepdeck_examples.effect_graph.scenarios import Choice, Line, ScenarioSearch
-from deepdeck_examples.effect_graph.win_share import WinShare
+from deepdeck_examples.effect_graph.win_share import OutOfTime, WinShare
 
 SELF = {"kind": "self"}
 ME = {"kind": "controllerOf", "object": SELF}
@@ -182,6 +182,36 @@ def test_no_creature_joins_a_block_that_it_does_not_change() -> None:
     choice = block([ENGINE, BRUTE, creature("Ox", 5, 5)], PUP)
     assert choice.best is not None and choice.best.base is not None
     assert len(choice.best.base.events[0].steps) == 1
+
+
+def test_the_block_that_survives_is_found_among_many_that_do_not() -> None:
+    # at 3 life against four 2/2s: at most one may go through, so three of my four 1/1s must block, one each
+    raiders = [creature(f"R{i}", 2, 2) for i in range(4)]
+    mine = [creature(f"M{i}", 1, 1) for i in range(4)]
+    net = build_petri_net(mine, raiders)
+    marking = board(net, "opponent", mine, raiders, startLife__me=3)
+    for card in raiders:
+        marking = net.fire(marking, f"attack:opponent:{card['name']}")
+    evaluator = WinShare(AndOrSearch(net, "me"))
+    declared = evaluator.seat("opponent").their_moves.settle(net.fire(marking, "pass:opponent:declareAttackers"))
+    grown = CombatSearch(ScenarioSearch(evaluator))
+    sets: list[Any] = []
+    grown.end = None
+    evaluator.block_sets = 0  # (no ready-made block to start from)
+    count = 0
+    fight = evaluator.fight
+
+    def counted(*args: Any) -> Any:
+        nonlocal count
+        count += 1
+        if count > 60:  # of 5 ** 4 = 625 ways to block
+            raise OutOfTime
+        return fight(*args)
+
+    evaluator.fight = counted  # type: ignore[method-assign]
+    with pytest.raises(OutOfTime):
+        grown._block(declared, None, sets)
+    assert max(x.bound for x in sets) > -1.0
 
 
 def test_shadow_blocks_shadow_only() -> None:
