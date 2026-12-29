@@ -971,7 +971,7 @@ class CardWalker:
         elif kind == "castAnyNumber":
             zone = {"kind": str(effect.get("sourceZone") or "hand"), "player": effect.get("player")}
             for origin in self.zone_resources(zone, effect.get("where")):
-                self.emit("moves", origin, res(me, "stack"), path, via=self.ability, quantity=effect.get("maximum"),
+                self.emit("moves", origin, res(me, "stack"), path, via=self.ability, quantity=effect.get("maximum"), filter=effect.get("spellWhere"),
                           free=bool(effect.get("withoutPayingManaCost")) or None, optional=opt)
         elif kind == "installOneShotModifier":
             applied = effect.get("apply")

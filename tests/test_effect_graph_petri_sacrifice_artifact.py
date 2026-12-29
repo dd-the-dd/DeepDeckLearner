@@ -67,7 +67,7 @@ def test_a_cost_offers_the_creatures_and_the_other_permanents_it_accepts() -> No
 def test_a_spells_cost_offers_them_too_and_a_creature_cost_only_creatures() -> None:
     def spell(name: str, *types: str) -> dict[str, Any]:
         where = {"kind": "or", "operands": [{"kind": "cardTypeContains", "value": t} for t in types]}
-        return {"name": name, "typeLine": "Sorcery", "types": ["Sorcery"], "manaCost": "", "rules": [{
+        return {"name": name, "typeLine": "Sorcery", "types": ["Sorcery"], "manaCost": "{0}", "rules": [{
             "kind": "spellAbility", "source": SELF, "declaration": {
                 "kind": "castingDeclaration",
                 "decisions": [{"kind": "chooseObjects", "id": "cost0",

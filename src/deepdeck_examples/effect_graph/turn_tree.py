@@ -339,7 +339,7 @@ class _Base:
     def donne(s,m,ordre):
         """Une carte donnee a lancer sans payer (`given_casts`): la premiere de l'ordre que le filtre accepte (cascade), ou
         une du cimetiere au hasard; puis lancee ou laissee, au mieux. None: rien de tel n'attend."""
-        r=next((p for p,v in m.items() if v>=1 and p.startswith(("given:","givenAway:","copied:")) and p.count(":")>=2),None)
+        r=next((p for p,v in m.items() if v>=1 and p.startswith(("given:","givenAway:","givenKept:","copied:")) and p.count(":")>=2),None)
         if r is not None:
             q=r.split(":")[1]; L=[]
             for t in s.offertes.get(r,()):
@@ -394,7 +394,7 @@ class _Base:
             if t.kind=="draw" and t.provenance.get("gives"): D.setdefault(t.provenance["gives"],{})[t.provenance["given"]]=t
             elif t.id not in s.net.aimless:
                 for p,_ in t.inputs:
-                    if p.startswith(("given:","givenAway:","copied:")) and p.count(":")>=2: O.setdefault(p,[]).append(t)
+                    if p.startswith(("given:","givenAway:","givenKept:","copied:")) and p.count(":")>=2: O.setdefault(p,[]).append(t)
         return D,O
     def anonymes(s,m):
         """Par joueur, les cartes parties de sa bibliotheque sans que le reseau les nomme, et celles de son cimetiere sans nom."""
@@ -626,7 +626,7 @@ class TurnTree(_Base):
     # -- un sort en deux morceaux
     def coupe(s,t: Any) -> tuple[Any, Any]:
         if t.id not in s.coupes:
-            q=t.side; mien=lambda p:p.split(":")[1:2]==[q] and p.split(":")[0] in("hand","mana","gy","window","storm","once","fired","adventure","exile","landDrops","given","givenAway","copied","playable","flash","offered")
+            q=t.side; mien=lambda p:p.split(":")[1:2]==[q] and p.split(":")[0] in("hand","mana","gy","window","storm","once","fired","adventure","exile","landDrops","given","givenAway","givenKept","copied","playable","flash","offered")
             rend=t.provenance.get("returns") or (); terre={f"lands:{q}",f"perms:{q}",*(f"{z}:{q}:{c}" for z in("bf","tapped") for c in rend)} if rend else set()
             ci=[(p,w) for p,w in t.inputs if mien(p) or p in terre]; ei=[(p,w) for p,w in t.inputs if not mien(p) and p not in terre]
             if t.provenance.get("entryPaid"):                    # la carte defaussee pour entrer: a la resolution, pas au lancement

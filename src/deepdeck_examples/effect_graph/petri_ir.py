@@ -523,7 +523,8 @@ def _mill_dig(nodes: Sequence[Mapping[str, Any]]) -> Dig | None:
 
 class Give(NamedTuple):
     """A card an ability lets its controller cast at once without paying its mana cost: where it comes from ("held": exiled
-    with its source; "until": the first of the library a filter accepts; "random": one of the graveyard)."""
+    with its source; "until": the first of the library a filter accepts; "random": one of the graveyard; "search": one
+    its controller searches their library for, `found` the filter of the search and `where` that of the spell cast)."""
 
     source: str
     where: Any
@@ -533,6 +534,17 @@ class Give(NamedTuple):
     declined: str = "exile"
     cast: int = 0
     nodes: frozenset[int] = frozenset()
+    found: Any = None
+
+    @property
+    def zone(self) -> str:
+        """The places its card waits in, until it is cast or left."""
+        return "copied" if self.copy else "givenAway" if self.after != "graveyard" else \
+            "givenKept" if self.declined == "hand" else "given"
+
+
+GIVEN = ("given:", "givenAway:", "givenKept:", "copied:")
+"""The places of the cards given to cast (`Give.zone`)."""
 
 
 def _cascade(mana_value: float) -> Give:
@@ -541,6 +553,13 @@ def _cascade(mana_value: float) -> Give:
               "right": {"kind": "integer", "value": mana_value}}
     return Give("until", {"kind": "and", "operands": [{"kind": "not", "operand": {"kind": "cardTypeContains", "value": "Land"}},
                                                       lesser]}, rest="bottom", declined="bottom")
+
+
+def _refers_to(node: Any, named: str) -> bool:
+    """Whether a reference to cards names this decision or binding, directly or within a set operation."""
+    if isinstance(node, Mapping):
+        return named in {node.get("decisionId"), node.get("binding")} or any(_refers_to(v, named) for v in node.values())
+    return isinstance(node, list) and any(_refers_to(v, named) for v in node)
 
 
 def _gives(rule: Any) -> Give | None:
@@ -578,6 +597,14 @@ def _gives(rule: Any) -> Give | None:
             _controller_of_self(zone.get("player")):
         done |= {id(pick)} | {id(e) for e in nodes if e.get("kind") == "moveCards" and (e.get("cards") or {}).get("decisionId") == named}
         return Give("random", pick["candidates"].get("where"), after=after, cast=id(cast), nodes=frozenset(done))
+    if pick is not None and zone.get("kind") == "library" and _controller_of_self(zone.get("player")) and \
+            _number(pick.get("maximum") or 1) == 1:
+        moves = [e for e in nodes if e.get("kind") == "moveCards" and _refers_to(e.get("cards"), named)]
+        left = {str((e.get("to") or {}).get("kind")) for e in moves} - {"exile"}
+        if len(left) <= 1:
+            done |= {id(pick), *map(id, moves)}
+            return Give("search", cast.get("spellWhere"), after=after, declined=next(iter(left), "exile"), cast=id(cast),
+                        nodes=frozenset(done), found=pick["candidates"].get("where"))
     return None
 
 
@@ -734,6 +761,52 @@ def _bends_earth(node: Any) -> bool:
     return isinstance(aimed, Mapping) and str(aimed.get("id") or "").startswith("earthbendLand")
 
 
+class AdditionalCost(NamedTuple):
+    """An additional cost a spell's caster may pay or decline (bargain, "you may sacrifice an artifact"): where the costs
+    are, the decision, the keyword that gives it, the costs, and the filters of the objects they choose."""
+
+    path: str
+    decision: str
+    keyword: str | None
+    costs: tuple[Mapping[str, Any], ...]
+    chosen: Mapping[str, Any]
+
+
+def _optional_cost(definition: Mapping[str, Any]) -> AdditionalCost | None:
+    """The additional cost a spell's caster may pay or decline, a `chooseModes` of its declaration; None when it has none."""
+    for r, rule in enumerate(definition.get("rules") or []):
+        declaration = rule.get("declaration") or {} if isinstance(rule, Mapping) else {}
+        decisions = [d for d in declaration.get("decisions") or [] if isinstance(d, Mapping)]
+        asked = {str(d.get("id")) for d in decisions if d.get("kind") == "chooseModes" and set(d.get("options") or []) == {"decline", "pay"}}
+        for c, cost in enumerate(declaration.get("additionalCosts") or []):
+            if isinstance(cost, Mapping) and cost.get("kind") == "conditional" and (made := _pays(cost.get("condition"))) in asked:
+                return AdditionalCost(f"rules[{r}].declaration.additionalCosts[{c}]", str(made),
+                                (rule.get("keywordProvenance") or {}).get("keyword"),
+                                tuple(e for e in cost.get("then") or [] if isinstance(e, Mapping)),
+                                {str(d.get("id")): (d.get("candidates") or {}).get("where") for d in decisions})
+    return None
+
+
+def _pays(condition: Any) -> str | None:
+    """The decision whose "pay" a condition asks for, or None."""
+    if not isinstance(condition, Mapping) or condition.get("kind") != "selectionContains" or condition.get("value") != "pay":
+        return None
+    return str((condition.get("selection") or {}).get("decisionId"))
+
+
+def _asks_kicked(definition: Mapping[str, Any], condition: Any) -> bool:
+    """Whether a condition is "if this spell was kicked", or bargained, or "if its additional cost was paid"."""
+    if not isinstance(condition, Mapping):
+        return False
+    if condition.get("kind") == "wasKicked":
+        return True
+    if condition.get("kind") not in {"castChoiceMade", "selectionContains"} or (option := _optional_cost(definition)) is None:
+        return False
+    if condition.get("kind") == "selectionContains":
+        return _pays(condition) == option.decision
+    return option.keyword is not None and condition.get("choice") == option.keyword and (condition.get("spell") or {}).get("kind") == "self"
+
+
 def _land_color(rule: Mapping[str, Any], modifier: Mapping[str, Any]) -> str | None:
     """The colour of the basic land type a permanent gives to lands ("each land is a Swamp in addition"), always."""
     from .cast_profile import LAND_COLORS
@@ -745,13 +818,13 @@ def _land_color(rule: Mapping[str, Any], modifier: Mapping[str, Any]) -> str | N
 
 
 def _kicker_branch(definition: Mapping[str, Any], path: str) -> str | None:
-    """The branch ("then" or "else") of an "if this spell was kicked" conditional the effect at
+    """The branch ("then" or "else") of an "if this spell was kicked" conditional (`_asks_kicked`) the effect at
     `path` is in, or None."""
     parts = path.split(".")
     for depth in range(1, len(parts)):
         node = _node_at(definition.get("rules"), ".".join(parts[:depth]))
         if isinstance(node, Mapping) and node.get("kind") in {"conditional", "conditionalEffect"} and \
-                (node.get("condition") or {}).get("kind") == "wasKicked":
+                _asks_kicked(definition, node.get("condition")):
             for branch in ("then", "else"):
                 if parts[depth].startswith(branch):
                     return branch
@@ -759,9 +832,17 @@ def _kicker_branch(definition: Mapping[str, Any], path: str) -> str | None:
 
 
 def _kicker(definition: Mapping[str, Any]) -> tuple[str, bool, Any] | None:
-    """A kicker the net pays (CR 702.33a): (its mana, whether it sacrifices a permanent, that
-    permanent's filter). None: no kicker, a multikicker, or a cost of another kind (a discard, two
-    sacrifices)."""
+    """A kicker the net pays (CR 702.33a), or another additional cost its caster may decline (`_optional_cost`): (its
+    mana, whether it sacrifices a permanent, that permanent's filter). None: no kicker, a multikicker, or a cost of
+    another kind (a discard, two sacrifices)."""
+    option = _optional_cost(definition)
+    if option is not None:
+        if [c.get("kind") for c in option.costs] == ["payMana"]:
+            return str(option.costs[0].get("manaCost") or ""), False, None
+        given = option.costs[0].get("permanent") or {} if len(option.costs) == 1 else {}
+        if given.get("kind") == "chosenObject" and option.costs[0].get("kind") == "sacrificePermanent":
+            return "", True, option.chosen.get(str(given.get("id")))
+        return None
     for ability in _keyword_abilities(definition):
         if ability.get("kind") != "kicker" or ability.get("repeatable"):
             continue
