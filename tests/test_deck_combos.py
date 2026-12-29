@@ -14,7 +14,7 @@ import pytest
 
 from deepdeck_examples.deck_insights.combo_machine import Machine
 from deepdeck_examples.deck_insights.combo_net import Net
-from deepdeck_examples.deck_insights.combos import combos, readable
+from deepdeck_examples.deck_insights.combos import _finishers, combos, readable
 
 CARDS: dict[str, dict[str, Any]] = json.loads(
     (Path(__file__).parent / "fixtures" / "combo_ir.json").read_text(encoding="utf-8"))["cards"]
@@ -344,3 +344,29 @@ def test_the_trace_says_what_it_takes_for_granted() -> None:
     assert drake is not None and drake.lands == 5 and "5 lands on the battlefield, each taken to make one mana" in drake.start
     [item, *_] = combos(deck(("Aluren", "Acererak the Archlich")))["items"]
     assert [r["room"] for r in item["evidence"]["dungeon"]["rooms"]][2] == "Dark Pool"
+
+
+def test_every_loop_that_casts_feeds_the_same_payoffs() -> None:
+    loops = (("Archaeomancer", "Face Yourself", "Zaffai and the Tempests"), ("Archaeomancer", "Ghostly Flicker", "Zaffai and the Tempests"))
+    payoffs = ("Exhibition Tidecaller", "Guttersnipe", "Kiln Fiend", "Ovika, Enigma Goliath", "Talrand, Sky Summoner")
+    found = {}
+    for loop in loops:
+        items = {tuple(i["cards"]): i["evidence"] for i in combos(deck((*loop, *payoffs, "Empty the Warrens", "Llanowar Elves"), 1))["items"]}
+        found[loop] = {f["card"]: f for f in items[loop]["finishers"]}
+        assert found[loop].keys() == {*payoffs, "Empty the Warrens"} and all(f["proved"] for f in found[loop].values())
+    copies, casts = found.values()
+    # The creatures a card makes have the haste its own text gives them, and that of the loop that copies them.
+    assert (casts["Talrand, Sky Summoner"]["gives"], casts["Talrand, Sky Summoner"]["haste"]) == ({"tokens": 1.0}, "none")
+    assert (casts["Ovika, Enigma Goliath"]["gives"], casts["Ovika, Enigma Goliath"]["haste"]) == ({"tokens": 3.0}, "all")
+    assert copies["Talrand, Sky Summoner"]["haste"] == "some" and not copies["Talrand, Sky Summoner"]["now"]
+    assert casts["Exhibition Tidecaller"]["gives"] == {"mill": 3.0}  # Nothing is paid for the spell.
+    assert casts["Kiln Fiend"]["gives"] == {"power": 3.0}
+
+
+def test_a_payoff_that_was_not_played_to_the_end_is_said_to_be_so() -> None:
+    machine = Machine(CARDS)
+    machine.stash, machine.most_objects = 16, 40
+    loop = machine.loop(("Archaeomancer", "Battle Hymn", "Face Yourself", "Goblin Electromancer"), 20_000)
+    assert loop is not None
+    [end] = _finishers(loop, CARDS, ["Exhibition Tidecaller", "Llanowar Elves"], machine)
+    assert (end["card"], end["proved"], end["gives"]) == ("Exhibition Tidecaller", False, {})
