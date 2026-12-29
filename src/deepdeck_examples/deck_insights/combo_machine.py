@@ -2138,6 +2138,12 @@ class Machine:
         self.cut = self.cut or bool(queue)
         return None
 
+    def _hasty(self, world: World, target: Obj) -> bool:
+        """Whether it can attack at once: only when its rules can be read."""
+        with suppress(Unknown):
+            return "haste" in self.keywords(world, target)
+        return False
+
     def _proof(self, nodes: list[Node], first: int, last: int, end: World, log: Log,
                gain: dict[str, float], names: Sequence[str]) -> Loop:
         def path(index: int, stop: int) -> list[int]:
@@ -2170,7 +2176,7 @@ class Machine:
         return Loop(tuple(dict.fromkeys(names)), tuple((n, list(names).count(n)) for n in dict.fromkeys(names)),
                     tuple(placed), tuple(t for i in before for t in nodes[i].log),
                     steps, tuple((k, gain[k]) for k in order if k in gain),
-                    self.stash - lowest, bool(bodies) and all("haste" in self.keywords(end, o) for o in bodies),
+                    self.stash - lowest, bool(bodies) and all(self._hasty(end, o) for o in bodies),
                     tuple((card, tuple(sorted(how))) for card, how in sorted(uses.items())), lands,
-                    (len(adds), sum("haste" in self.keywords(end, o) for o in adds)),
+                    (len(adds), sum(self._hasty(end, o) for o in adds)),
                     {"names": list(names), "beyond": sorted(self.beyond), "stash": self.stash, "objects": self.most_objects})

@@ -12,7 +12,7 @@ from typing import Any
 
 import pytest
 
-from deepdeck_examples.deck_insights.combo_machine import Machine
+from deepdeck_examples.deck_insights.combo_machine import Machine, Unknown
 from deepdeck_examples.deck_insights.combo_net import Net
 from deepdeck_examples.deck_insights.combos import _finishers, combos, readable
 
@@ -376,3 +376,26 @@ def test_a_payoff_is_played_beside_a_loop_that_makes_mana() -> None:
     names = ("Dramatic Reversal", "Grim Monolith", "Isochron Scepter")
     items = {tuple(i["cards"]): i["evidence"] for i in combos(deck((*names, "Guttersnipe"), 1))["items"]}
     assert [(f["card"], f["proved"], f["gives"]) for f in items[names]["finishers"]] == [("Guttersnipe", True, {"damage": 2.0})]
+
+
+def test_a_creature_whose_haste_cannot_be_read_is_said_to_have_none(monkeypatch: pytest.MonkeyPatch) -> None:
+    names = ("Archaeomancer", "Battle Hymn", "Face Yourself", "Goblin Electromancer")
+    machine = Machine(CARDS)
+    machine.stash, machine.most_objects = 16, 40
+    known = machine.loop(names, 20_000)
+    assert known is not None and known.hasty
+    proof, keywords = machine._proof, machine.keywords
+
+    def unread(*_: object) -> set[str]:
+        raise Unknown("countCards")
+
+    def told(*args: Any) -> Any:
+        monkeypatch.setattr(machine, "keywords", unread)
+        try:
+            return proof(*args)
+        finally:
+            monkeypatch.setattr(machine, "keywords", keywords)
+
+    monkeypatch.setattr(machine, "_proof", told)
+    loop = machine.loop(names, 20_000)
+    assert loop is not None and not loop.hasty and loop.gain == known.gain
