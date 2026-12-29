@@ -1,0 +1,590 @@
+{
+ "cards": {
+  "Damping Sphere": {
+   "name": "Damping Sphere",
+   "typeLine": "Artifact",
+   "manaCost": "{2}",
+   "rules": [
+    {
+     "activeWhile": {
+      "kind": "inZone",
+      "object": {
+       "kind": "self"
+      },
+      "zone": {
+       "kind": "battlefield"
+      }
+     },
+     "kind": "staticAbility",
+     "modifiers": [
+      {
+       "kind": "replaceLandManaType",
+       "mana": {
+        "kind": "type",
+        "symbol": "C"
+       },
+       "minimumAmount": 2,
+       "objects": {
+        "kind": "permanents",
+        "where": {
+         "kind": "cardTypeContains",
+         "value": "Land"
+        }
+       },
+       "quantity": "one",
+       "tapper": "anyPlayer"
+      }
+     ],
+     "source": {
+      "kind": "self"
+     }
+    },
+    {
+     "activeWhile": {
+      "kind": "inZone",
+      "object": {
+       "kind": "self"
+      },
+      "zone": {
+       "kind": "battlefield"
+      }
+     },
+     "kind": "staticAbility",
+     "modifiers": [
+      {
+       "cost": {
+        "kind": "payMana",
+        "manaCost": "{1}"
+       },
+       "kind": "additionalCastingCost",
+       "perEvent": {
+        "event": "spellCast",
+        "kind": "countEventsThisTurn",
+        "player": {
+         "kind": "castingPlayer"
+        }
+       },
+       "players": {
+        "kind": "eachPlayer"
+       },
+       "where": null
+      }
+     ],
+     "source": {
+      "kind": "self"
+     }
+    }
+   ]
+  },
+  "Dark Ritual": {
+   "name": "Dark Ritual",
+   "typeLine": "Instant",
+   "manaCost": "{B}",
+   "rules": [
+    {
+     "effects": [
+      {
+       "kind": "addMana",
+       "mana": "{B}{B}{B}",
+       "player": {
+        "kind": "controllerOf",
+        "object": {
+         "kind": "self"
+        }
+       }
+      }
+     ],
+     "kind": "spellAbility",
+     "source": {
+      "kind": "self"
+     }
+    }
+   ]
+  },
+  "Shatterstorm": {
+   "name": "Shatterstorm",
+   "typeLine": "Sorcery",
+   "manaCost": "{2}{R}{R}",
+   "rules": [
+    {
+     "effects": [
+      {
+       "cannotRegenerate": true,
+       "kind": "destroyPermanent",
+       "permanent": {
+        "kind": "eachPermanent",
+        "where": {
+         "kind": "cardTypeContains",
+         "value": "Artifact"
+        }
+       }
+      }
+     ],
+     "kind": "spellAbility",
+     "source": {
+      "kind": "self"
+     }
+    }
+   ]
+  },
+  "Smash to Smithereens": {
+   "name": "Smash to Smithereens",
+   "typeLine": "Instant",
+   "manaCost": "{1}{R}",
+   "rules": [
+    {
+     "declaration": {
+      "decisions": [
+       {
+        "candidates": {
+         "kind": "permanents",
+         "where": {
+          "kind": "cardTypeContains",
+          "value": "Artifact"
+         }
+        },
+        "id": "targetPermanent",
+        "kind": "chooseTargets",
+        "maximum": 1,
+        "minimum": 1
+       }
+      ],
+      "kind": "castingDeclaration"
+     },
+     "effects": [
+      {
+       "kind": "destroyPermanent",
+       "permanent": {
+        "id": "targetPermanent",
+        "kind": "chosenTarget"
+       }
+      },
+      {
+       "amount": {
+        "kind": "integer",
+        "value": 3
+       },
+       "kind": "dealDamage",
+       "recipient": {
+        "kind": "controllerOf",
+        "object": {
+         "id": "targetPermanent",
+         "kind": "chosenTarget"
+        }
+       },
+       "source": {
+        "kind": "self"
+       }
+      }
+     ],
+     "kind": "spellAbility",
+     "source": {
+      "kind": "self"
+     }
+    }
+   ]
+  },
+  "Ornithopter": {
+   "name": "Ornithopter",
+   "typeLine": "Artifact Creature — Thopter",
+   "manaCost": "{0}",
+   "power": "0",
+   "toughness": "2",
+   "rules": [
+    {
+     "ability": {
+      "kind": "flying"
+     },
+     "kind": "keywordAbility",
+     "source": {
+      "kind": "self"
+     }
+    }
+   ]
+  },
+  "Roadside Blowout": {
+   "name": "Roadside Blowout",
+   "typeLine": "Sorcery",
+   "manaCost": "{2}{U}",
+   "rules": [
+    {
+     "activeWhile": {
+      "kind": "inZone",
+      "object": {
+       "kind": "self"
+      },
+      "zone": {
+       "kind": "stackOrCast"
+      }
+     },
+     "kind": "staticAbility",
+     "modifiers": [
+      {
+       "amount": {
+        "kind": "integer",
+        "value": 2
+       },
+       "kind": "reduceOwnGenericCastingCost",
+       "targetWhere": {
+        "kind": "compare",
+        "left": {
+         "kind": "manaValueOf",
+         "object": {
+          "kind": "candidate"
+         }
+        },
+        "operator": "==",
+        "right": {
+         "kind": "integer",
+         "value": 1
+        }
+       }
+      }
+     ],
+     "source": {
+      "kind": "self"
+     }
+    },
+    {
+     "declaration": {
+      "decisions": [
+       {
+        "candidates": {
+         "controller": {
+          "kind": "opponentsOf",
+          "player": {
+           "kind": "controllerOf",
+           "object": {
+            "kind": "self"
+           }
+          }
+         },
+         "kind": "permanents",
+         "where": {
+          "kind": "or",
+          "operands": [
+           {
+            "kind": "cardTypeContains",
+            "value": "Creature"
+           },
+           {
+            "kind": "subtypeContains",
+            "value": "Vehicle"
+           }
+          ]
+         }
+        },
+        "id": "targetPermanent",
+        "kind": "chooseTargets",
+        "maximum": 1,
+        "minimum": 1
+       }
+      ],
+      "kind": "castingDeclaration"
+     },
+     "effects": [
+      {
+       "kind": "returnToOwnersHand",
+       "object": {
+        "id": "targetPermanent",
+        "kind": "chosenTarget"
+       }
+      }
+     ],
+     "kind": "spellAbility",
+     "source": {
+      "kind": "self"
+     }
+    },
+    {
+     "effects": [
+      {
+       "count": {
+        "kind": "integer",
+        "value": 1
+       },
+       "kind": "drawCards",
+       "player": {
+        "kind": "controllerOf",
+        "object": {
+         "kind": "self"
+        }
+       }
+      }
+     ],
+     "kind": "spellAbility",
+     "source": {
+      "kind": "self"
+     }
+    }
+   ]
+  },
+  "Alisaie Leveilleur": {
+   "name": "Alisaie Leveilleur",
+   "typeLine": "Legendary Creature — Elf Wizard",
+   "manaCost": "{2}{W}",
+   "power": "3",
+   "toughness": "2",
+   "rules": [
+    {
+     "ability": {
+      "kind": "partner",
+      "rulesScope": "deckConstruction",
+      "with": "Alphinaud Leveilleur"
+     },
+     "keywordProvenance": {
+      "keyword": "partner-with",
+      "parameters": {
+       "name": "Alphinaud Leveilleur"
+      },
+      "part": 0,
+      "rulesSection": "702.124j",
+      "templateVersion": 1
+     },
+     "kind": "keywordAbility",
+     "source": {
+      "kind": "self"
+     }
+    },
+    {
+     "declaration": {
+      "decisions": [
+       {
+        "candidates": {
+         "kind": "players"
+        },
+        "id": "targetPlayer",
+        "kind": "chooseTargets",
+        "maximum": 1,
+        "minimum": 1
+       }
+      ],
+      "kind": "castingDeclaration"
+     },
+     "effects": [
+      {
+       "effects": [
+        {
+         "candidates": {
+          "kind": "cards",
+          "where": {
+           "kind": "nameEquals",
+           "value": "Alphinaud Leveilleur"
+          },
+          "zone": {
+           "kind": "library",
+           "player": {
+            "kind": "controllerOf",
+            "object": {
+             "kind": "self"
+            }
+           }
+          }
+         },
+         "id": "searchedCards",
+         "kind": "chooseCards",
+         "maximum": 1,
+         "minimum": 0,
+         "player": {
+          "kind": "controllerOf",
+          "object": {
+           "kind": "self"
+          }
+         }
+        },
+        {
+         "cards": {
+          "decisionId": "searchedCards",
+          "kind": "decisionResult"
+         },
+         "kind": "revealCards"
+        },
+        {
+         "cards": {
+          "decisionId": "searchedCards",
+          "kind": "decisionResult"
+         },
+         "kind": "moveCards",
+         "to": {
+          "kind": "hand",
+          "player": {
+           "kind": "controllerOf",
+           "object": {
+            "kind": "self"
+           }
+          }
+         }
+        },
+        {
+         "kind": "shuffleZone",
+         "zone": {
+          "kind": "library",
+          "player": {
+           "kind": "controllerOf",
+           "object": {
+            "kind": "self"
+           }
+          }
+         }
+        },
+        {
+         "cards": {
+          "decisionId": "searchedCards",
+          "kind": "decisionResult"
+         },
+         "kind": "recordLibrarySearch",
+         "player": {
+          "kind": "controllerOf",
+          "object": {
+           "kind": "self"
+          }
+         }
+        }
+       ],
+       "kind": "optionalEffects",
+       "performer": {
+        "id": "targetPlayer",
+        "kind": "chosenTarget"
+       },
+       "player": {
+        "kind": "controllerOf",
+        "object": {
+         "kind": "self"
+        }
+       }
+      }
+     ],
+     "event": {
+      "kind": "enterBattlefield",
+      "object": {
+       "kind": "self"
+      }
+     },
+     "keywordProvenance": {
+      "keyword": "partner-with",
+      "parameters": {
+       "name": "Alphinaud Leveilleur"
+      },
+      "part": 1,
+      "rulesSection": "702.124j",
+      "templateVersion": 1
+     },
+     "kind": "triggeredAbility",
+     "source": {
+      "kind": "self"
+     }
+    },
+    {
+     "ability": {
+      "kind": "firstStrike"
+     },
+     "kind": "keywordAbility",
+     "source": {
+      "kind": "self"
+     }
+    },
+    {
+     "activeWhile": {
+      "kind": "inZone",
+      "object": {
+       "kind": "self"
+      },
+      "zone": {
+       "kind": "battlefield"
+      }
+     },
+     "kind": "staticAbility",
+     "modifiers": [
+      {
+       "amount": {
+        "kind": "integer",
+        "value": 2
+       },
+       "castOrdinal": 2,
+       "kind": "reduceCastingCost",
+       "player": {
+        "kind": "controllerOf",
+        "object": {
+         "kind": "self"
+        }
+       },
+       "where": null
+      }
+     ],
+     "source": {
+      "kind": "self"
+     }
+    }
+   ]
+  },
+  "Pyretic Ritual": {
+   "name": "Pyretic Ritual",
+   "typeLine": "Instant",
+   "manaCost": "{1}{R}",
+   "rules": [
+    {
+     "effects": [
+      {
+       "kind": "addMana",
+       "mana": "{R}{R}{R}",
+       "player": {
+        "kind": "controllerOf",
+        "object": {
+         "kind": "self"
+        }
+       }
+      }
+     ],
+     "kind": "spellAbility",
+     "source": {
+      "kind": "self"
+     }
+    }
+   ]
+  },
+  "Meltdown": {
+   "name": "Meltdown",
+   "typeLine": "Sorcery",
+   "manaCost": "{X}{R}",
+   "rules": [
+    {
+     "effects": [
+      {
+       "kind": "destroyPermanent",
+       "permanent": {
+        "kind": "eachPermanent",
+        "where": {
+         "kind": "and",
+         "operands": [
+          {
+           "kind": "cardTypeContains",
+           "value": "Artifact"
+          },
+          {
+           "kind": "compare",
+           "left": {
+            "kind": "manaValueOf",
+            "object": {
+             "kind": "candidate"
+            }
+           },
+           "operator": "<=",
+           "right": {
+            "decisionId": "xValue",
+            "kind": "decisionResult"
+           }
+          }
+         ]
+        }
+       }
+      }
+     ],
+     "kind": "spellAbility",
+     "source": {
+      "kind": "self"
+     }
+    }
+   ]
+  }
+ }
+}
