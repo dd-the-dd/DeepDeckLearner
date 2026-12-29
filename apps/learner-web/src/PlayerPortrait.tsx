@@ -122,11 +122,11 @@ export function CountryFlag({ code, language }: { code?: string; language?: stri
 }
 
 /** A competition entrant as the app shows it: portrait, name and flag. Without a persona (a
- * human, an older competition), just the name. */
+ * human, an older competition), just the name. A line never breaks between a quote mark and the nickname. */
 export function EntrantBadge({ name, persona, size = 28, children }: { name: string; persona?: Persona | null; size?: number; children?: ReactNode }) {
   if (!persona || typeof persona.portrait !== 'number') return <>{name}{children}</>;
   return <span className="entrant-badge">
     <PlayerPortrait seed={persona.portrait} size={size} title={`Portrait of ${name}`} />
-    <span className="entrant-badge-text"><span className="entrant-badge-name">{name}<CountryFlag code={persona.country} language={persona.language} /></span>{children}</span>
+    <span className="entrant-badge-text"><span className="entrant-badge-name"><span className="entrant-badge-label">{name.replace('« ', '«\u00a0').replace(' »', '\u00a0»')}</span><CountryFlag code={persona.country} language={persona.language} /></span>{children}</span>
   </span>;
 }

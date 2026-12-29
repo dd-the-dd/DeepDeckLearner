@@ -62,11 +62,27 @@
 .match-row { padding:6px 0; border-top:1px solid var(--dd-line); font-size:13px; }
 .match-row:first-child { border-top:0; }
 .match-line { display:grid; grid-template-columns:minmax(0,1fr) 110px auto; gap:10px; align-items:center; }
-.match-row.is-duel .match-line { grid-template-columns:minmax(0,1fr) 40px minmax(0,1fr) 92px minmax(92px,auto); }
+/* A round: the players mirror each other around the score (name, flag, portrait outward), and the
+   rows share their columns, so the scores stay in line whatever the names and buttons. The markup
+   keeps the reading order; only the drawing is mirrored. */
+.match-rows.is-round { grid-template-columns:minmax(0,1fr) 48px minmax(0,1fr) 92px minmax(92px,auto); column-gap:10px; }
+.is-round .match-row { display:grid; grid-column:1 / -1; grid-template-columns:subgrid; }
+.is-round .match-row > * { grid-column:1 / -1; min-width:0; }
+.is-round .match-line { grid-template-columns:subgrid; }
+.is-duel .match-seat:first-child { text-align:right; }
+.is-duel .match-seat:first-child .entrant-badge { justify-content:flex-end; }
+.is-duel .match-seat:first-child .entrant-badge-name { flex-direction:row-reverse; }
+.is-duel .match-seat:first-child .country-flag { margin:0 6px 0 0; }
+.is-duel .match-seat:not(:first-child) .entrant-badge { flex-direction:row-reverse; justify-content:flex-end; }
+.is-duel .match-score:has(span) { display:grid; grid-template-columns:1fr auto 1fr; gap:3px; }
+.is-duel .match-score span:first-child { text-align:right; }
+.is-duel .match-score span:last-child { text-align:left; }
 .match-seat { min-width:0; overflow:hidden; }
 .match-seat .entrant-badge { display:flex; }
 .match-seat .entrant-badge,.match-seat .entrant-badge-text { min-width:0; }
 .match-seat .entrant-badge-name,.match-seat .match-deck-name { display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.match-row.is-duel .entrant-badge-name { display:flex; }
+.is-duel .entrant-badge-label { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .match-deck-name { color:var(--dd-muted); font-size:11px; font-weight:400; }
 .match-seat.match-winner { color:var(--dd-burgundy); font-weight:700; }
 .match-score { text-align:center; font-variant-numeric:tabular-nums; white-space:nowrap; }
@@ -152,7 +168,21 @@ h3.fold-heading .fold-title { font-size:17px; }
   .competition-standings.is-compact th:nth-child(3) { width:48px; }
   .competition-standings.is-compact th:nth-child(4) { width:42px; }
   .competition-page .competition-standings.is-compact thead th { font-size:11px; white-space:nowrap; }
-  .match-row.is-duel .match-line { grid-template-columns:minmax(0,1fr) 34px minmax(0,1fr); gap:4px 8px; }
+  .match-rows.is-round { grid-template-columns:minmax(0,1fr) 34px minmax(0,1fr); column-gap:8px; }
+  .is-round .match-line { row-gap:4px; }
+  /* No pointer to hover a cut name with: it takes the lines it needs, under the flag and the portrait. */
+  .is-duel .match-seat .entrant-badge { display:grid; gap:2px 6px; align-items:center; }
+  .is-duel .match-seat:first-child .entrant-badge { grid-template-columns:1fr auto; }
+  .is-duel .match-seat:not(:first-child) .entrant-badge { grid-template-columns:auto 1fr; }
+  .match-row.is-duel .match-seat :is(.entrant-badge-text,.entrant-badge-name) { display:contents; }
+  .is-duel .match-seat .player-portrait { grid-row:1; }
+  .is-duel .match-seat:first-child .player-portrait { grid-column:1; justify-self:end; }
+  .is-duel .match-seat:not(:first-child) .player-portrait { grid-column:2; }
+  .is-duel .match-seat .country-flag { grid-row:1; margin:0; }
+  .is-duel .match-seat:first-child .country-flag { grid-column:2; }
+  .is-duel .match-seat:not(:first-child) .country-flag { grid-column:1; }
+  .is-duel .match-seat .entrant-badge-label,.is-duel .match-seat .match-deck-name { grid-column:1 / -1; }
+  .is-duel .entrant-badge-label { white-space:normal; overflow-wrap:anywhere; }
   .match-row.is-stacked .match-line { grid-template-columns:minmax(0,1fr) auto; gap:2px 10px; }
   .is-stacked .match-table { grid-row:span 2; }
   .is-stacked .match-state { text-align:right; }
