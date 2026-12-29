@@ -1540,3 +1540,51 @@ async def test_an_escape_that_asks_for_card_types_exiles_the_fewest_cards_that_h
     result = await ForgeReferenceAgent().make_decision(choice)
 
     assert len(result.card_instance_ids) == 3 and "a1" in result.card_instance_ids and "l1" in result.card_instance_ids
+
+
+SEARCHED = "searchedCards"
+
+
+def _tutor(*, stated: bool, asking: bool = True) -> Decision:
+    """`Search your library for up to three cards with different names`: the best card is there twice. A fetchland in
+    the graveyard searches under the same decision id, with no such constraint."""
+    big = [card(f"big-{i}", "Sun Titan", "Creature — Giant", mana_cost="{4}{W}{W}") for i in (1, 2)]
+    others = [card("bolt", "Lightning Bolt", "Instant", mana_cost="{R}"),
+              card("isle", "Island", "Basic Land — Island")]
+    search = {"kind": "chooseCards", "id": SEARCHED}
+    fetch = card("fetch", "Some Fetch", "Land", rules=[{"effects": [search]}])
+    ultimatum = card("ultimatum", "Some Tutor", "Sorcery", rules=[
+        {"effects": [{**search, "setConstraints": [{"kind": "distinctValues", "property": "name"}]}]}])
+    choice = {"kind": "cardSelection", "decisionId": SEARCHED, "minimum": 0, "maximum": 3,
+              "candidateCardInstanceIds": ["big-1", "big-2", "bolt", "isle"]}
+    if stated:
+        choice["setConstraints"] = [{"kind": "distinctValues", "property": "name", "values": {
+            "big-1": "Sun Titan", "big-2": "Sun Titan", "bolt": "Lightning Bolt", "isle": "Island"}}]
+    raw = {"kind": "resolutionChoice", "choice": choice, "options": []}
+    if asking:
+        raw["sourceCard"] = ultimatum
+    return Decision(f"resolution:stack:7:{SEARCHED}", "p1", raw,
+                    _with_zones(game(), library=[*big, *others], graveyard=[fetch]))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stated, asking", [(True, True), (True, False), (False, True)])
+async def test_a_search_for_different_names_never_takes_one_name_twice(stated: bool, asking: bool) -> None:
+    result = await ForgeReferenceAgent().make_decision(_tutor(stated=stated, asking=asking))
+
+    assert len(result.card_instance_ids) == 3
+    assert len({"big-1", "big-2"} & set(result.card_instance_ids)) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_stated_card_name_does_not_change_where_the_cards_go() -> None:
+    """The constraint names the candidates: a `Discard` in a card's name is not a discard."""
+    decision = _tutor(stated=True)
+    choice = {**decision.choice, "decisionId": "picked", "setConstraints": [
+        {"kind": "distinctValues", "property": "name", "values": {
+            "big-1": "Discard Bottom", "big-2": "Discard Bottom", "bolt": "Lightning Bolt", "isle": "Island"}}]}
+    renamed = Decision("resolution:stack:7:picked", "p1", {**decision.raw, "choice": choice}, decision.game)
+
+    result = await ForgeReferenceAgent().make_decision(renamed)
+
+    assert len(result.card_instance_ids) == 3

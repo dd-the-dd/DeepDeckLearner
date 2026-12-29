@@ -55,6 +55,7 @@ from deepdeck_agent import Action, Agent, Decision, DecisionResponse, Game
 
 from oracle_ai.decision_choices import LOOP_SHORTCUT_ITERATIONS, PROPOSE_LOOP_SHORTCUT
 
+from .card_sets import admits
 from .effect_graph.holdings import Holdings
 from .effect_graph.petri_ir import _dig, _wished
 from .effect_graph.petri_marking import ONCE_PER_TURN_FLAGS
@@ -794,7 +795,8 @@ class TurnTreeAgent(NetValueAgent):
         count = min(int(choice.get("maximum", 1)), len(shown))
         if count < 1 or any(named[i] not in moves for i in shown):
             return None
-        options = {" + ".join(sorted(named[i] for i in ids)): ids for ids in itertools.combinations(shown, count)}
+        options = {" + ".join(sorted(named[i] for i in ids)): ids for ids in itertools.combinations(shown, count)
+                   if admits(choice, ids)}
         if len(options) < 2:
             return None
 

@@ -14,6 +14,7 @@ from deepdeck_agent import Action, Agent, Card, Decision, DecisionResponse, Deci
 
 from oracle_ai.decision_choices import PROPOSE_LOOP_SHORTCUT
 
+from .card_sets import constraints_of, legal_set
 from .cast_scorer import CAST_EQUITY_SCALE, CastScore, CastScorer
 from .combat_plan import AttackPlanner, BlockPlanner, welcomes_trades
 from .engine_targets import EngineDecision, compatible_decision
@@ -909,7 +910,10 @@ class ForgeReferenceAgent(Agent):
                 item[0],
             ),
         )
-        context = f"{decision.request_id} {choice}".casefold()
+        # (The stated constraints carry card names: they say nothing about where the cards go.)
+        asked = {key: value for key, value in choice.items() if key != "setConstraints"}
+        context = f"{decision.request_id} {asked}".casefold()
+        preferred: list[str] = []  # every card, best first, when the best ones cannot go together
         valuer: ZoneValuer | None = None
         if choice_kind == "cardSelection" and (
             "delvecards" in context or "escapeexilecards" in context
@@ -985,6 +989,7 @@ class ForgeReferenceAgent(Agent):
                 )
 
             best = sorted(cards, key=lambda item: (-gain(item[1]), item[0]))
+            preferred = [i for i, _ in best]
             wanted = sum(gain(c) > 0 for _, c in best)
             selected = [i for i, _ in best[: min(maximum, max(minimum, wanted))]]
         elif choice_kind == "cardSelection" and _imprints_for_linked_colors(decision, cards):
@@ -1011,7 +1016,8 @@ class ForgeReferenceAgent(Agent):
             maximum = max(minimum, int(choice.get("maximum", len(cards))))
             valuer = zones = self._valuer(decision)
             best = sorted(cards, key=lambda item: (-zones.in_hand(item[1]), item[0]))
-            if maximum > 1 and _names_must_differ(decision, choice, minimum):
+            preferred = [i for i, _ in best]
+            if maximum > 1 and not constraints_of(choice) and _names_must_differ(decision, choice, minimum):
                 best = list({item[1].name: item for item in reversed(best)}.values())[::-1]
             selected = [instance_id for instance_id, _ in best[: min(maximum, len(best))]]
         else:
@@ -1031,6 +1037,9 @@ class ForgeReferenceAgent(Agent):
                 ordered = ranked if low_value_destination else list(reversed(ranked))
                 count = minimum if low_value_destination else maximum
             selected = [instance_id for instance_id, _ in ordered[:count]]
+            preferred = [instance_id for instance_id, _ in ordered]
+        if choice_kind == "cardSelection":
+            selected = legal_set(choice, selected, preferred or [i for i, _ in cards])
         self.last_decision_explanation = {
             "modelVersion": policy.version,
             "kind": "resolutionChoice",
@@ -1072,7 +1081,7 @@ class ForgeReferenceAgent(Agent):
         context = f"{decision.request_id} {choice.get('decisionId', '')}".casefold()
         losing = any(marker in context for marker in LOSING_DESTINATIONS)
         count = minimum if losing else min(maximum, len(candidate_ids))
-        selected = candidate_ids[:count]
+        selected = legal_set(choice, candidate_ids[:count], candidate_ids)
         self.last_decision_explanation = {
             "kind": "resolutionChoice",
             "choice": "unseenCardSelection",
@@ -1424,13 +1433,21 @@ def _with_types(ordered: Sequence[str], cards: Mapping[str, Card], count: int, t
 
 
 def _names_must_differ(decision: Decision, choice: Mapping[str, Any], minimum: int) -> bool:
-    """Whether the cards searched for must have different names (Emergent Ultimatum), read from the IR of
-    the card that asks. When it is nowhere to be seen (a spell that left the stack), they do as long as
-    nothing forces a number: such a choice is always legal."""
+    """Whether the cards searched for must have different names , read from the IR of
+    the card that asks, for an Engine that does not state the constraint in the decision. When it is nowhere to
+    be seen (a spell that left the stack), they do as long as nothing forces a number: such a choice is always
+    legal."""
     decision_id = str(choice.get("decisionId") or decision.request_id).rsplit(":", 1)[-1]
     me = decision.game.me
-    sources = [Card(item["card"]) for item in decision.game.stack if isinstance(item.get("card"), dict)]
-    for source in [*sources, *me.battlefield, *me.zone("graveyard"), *me.zone("exile")]:
+    asking = decision.raw.get("sourceCard")
+    if isinstance(asking, dict):
+        # The Engine names the card that asks: another one with the same decision id (every search shares it)
+        # says nothing about this choice.
+        sources = [Card(asking)]
+    else:
+        stack = [Card(item["card"]) for item in decision.game.stack if isinstance(item.get("card"), dict)]
+        sources = [*stack, *me.battlefield, *me.zone("graveyard"), *me.zone("exile")]
+    for source in sources:
         for node in _ir_dicts(source.rules):
             if node.get("kind") == "chooseCards" and node.get("id") == decision_id:
                 return any(

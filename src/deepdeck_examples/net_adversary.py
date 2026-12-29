@@ -59,6 +59,7 @@ from oracle_ai.decision_choices import (
     PROPOSE_LOOP_SHORTCUT,
 )
 
+from .card_sets import admits
 from .effect_graph.adversarial import (
     BUDGET,
     CARD_VALUE,
@@ -1934,7 +1935,7 @@ class AdversarialPlannerAgent(NetPlannerAgent):
             chosen: list[str] = []
             for name, count in sorted(wanted.items()):
                 chosen += [i for i in candidates if name in _names(_card_name(decision, i))][:count]
-            if _exactly(decision, chosen, wanted) and \
+            if _exactly(decision, chosen, wanted) and admits(choice, chosen) and \
                     int(choice.get("minimum", 0)) <= len(chosen) <= int(choice.get("maximum", len(chosen))):
                 self.counters["planned.picks"] += 1
                 self._explanation = {"kind": decision.kind, "choice": ", ".join(chosen),
