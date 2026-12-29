@@ -262,15 +262,18 @@ class Mover:
                 short = at
         return found[:paid + 1]
 
+    def _all_paid(self, marking: Mapping[str, float], t: Transition) -> dict[str, float]:
+        """`marking` with all the mana `t` could ask, and the creatures it needs tapped for convoke when no mana may pay
+        for it (`manaless_casts`)."""
+        return {**marking, **dict.fromkeys(self.mana_places, PLENTY), **{p: w.value(marking) for p, w in t.inputs if p.startswith("cvk:")}}
+
     def can_pay(self, marking: Mapping[str, float], t: Transition) -> bool:
         """Whether some mana makes `t` enabled (`with_mana`, once per cost and marking)."""
         if self._sources_now is None:
             self._read(marking)
         if self.net.enabled(marking, t):
             return True
-        rich = dict(marking)
-        for place in self.mana_places:
-            rich[place] = PLENTY
+        rich = self._all_paid(marking, t)
         if not self.net.enabled(rich, t):
             return False
         cost = self._cost(t)
@@ -338,11 +341,9 @@ class Mover:
         it enabled. Mana abilities that make a colour `t` takes go first, then the others."""
         if self.net.enabled(marking, t):
             return []
-        if not self.mana or t.generic is None and not any(p.startswith("mana:") for p, _ in t.inputs):
+        if not self.mana or t.generic is None and not any(p.startswith(("mana:", "cvk:")) for p, _ in t.inputs):
             return None  # any move with a mana cost: a spell, an ability, an attack paying a tax
-        rich = dict(marking)
-        for place in self.mana_places:
-            rich[place] = PLENTY
+        rich = self._all_paid(marking, t)
         if not self.net.enabled(rich, t):
             return None
         current = dict(marking)
@@ -361,6 +362,10 @@ class Mover:
                                                 for p, _ in m.outputs)]
             kept = {p for m in makers for p, _ in m.inputs if not p.startswith("mana:")}
             ready = [m for m in sources if self.net.enabled(current, m)]
+            if t.provenance.get("noMana"):  # each creature pays for a mana still asked, those of a colour first
+                asked = sorted((p for p, w in t.inputs if p.startswith("cvk:") and current.get(p, 0.0) < w.value(current)),
+                               key=lambda p: (-p.count(":"), p))
+                ready = next((able for p in asked if (able := [m for m in ready if any(q == p for q, _ in m.outputs)])), [])
             if not ready:
                 return None
             m = min(ready, key=lambda m: (m not in makers, bool(m.provenance.get("convoke")),
@@ -378,6 +383,8 @@ class Mover:
     def sources(self, t: Transition) -> list[Transition]:
         """The mana abilities that may pay for `t`: a creature tapped for convoke
         (`convoke_taps`) pays for a convoke spell only."""
+        if t.provenance.get("noMana"):
+            return [m for m in self.mana if m.provenance.get("convoke")]
         if t.provenance.get("convoke"):
             return self.mana
         return [m for m in self.mana if not m.provenance.get("convoke")]
@@ -396,11 +403,10 @@ class Mover:
         seen = {self._payment_key(greedy)}
         limit = len(greedy) + PAYMENT_SLACK
 
-        convoke = bool(t.provenance.get("convoke"))
+        may_pay = {m.id for m in self.sources(t)}
 
         def tap(current: Mapping[str, float], group: int) -> Transition | None:
-            return next((m for m in self.groups[group] if (convoke or not m.provenance.get("convoke"))
-                         and self.net.enabled(current, m)), None)
+            return next((m for m in self.groups[group] if m.id in may_pay and self.net.enabled(current, m)), None)
 
         def walk(current: dict[str, float], first: int, taps: list[Transition]) -> None:
             if self.tick is not None:
@@ -445,7 +451,7 @@ class Mover:
                              if p in written or not written.isdisjoint(expr_places(w)))),
                 tuple(sorted(repr((g.place, g.op, g.rhs)) for g in t.guards
                              if g.place in written or not written.isdisjoint(expr_places(g.rhs)))),
-                repr(t.generic), bool(t.provenance.get("convoke")), t.max_fires is not None and t.id)
+                repr(t.generic), (bool(t.provenance.get("convoke")), bool(t.provenance.get("noMana"))), t.max_fires is not None and t.id)
             read = set() if t.generic is None else expr_places(t.generic[1])
             for p, w in (*t.inputs, *t.reads, *((g.place, g.rhs) for g in t.guards)):
                 around = {p, *expr_places(w)}
@@ -569,11 +575,9 @@ class Mover:
         source are one (`_left`), and the moves of one cost are paid once per marking (`_ways`)."""
         if self.net.enabled(marking, t):
             return [], False
-        if not self.mana or t.generic is None and not any(p.startswith("mana:") for p, _ in t.inputs):
+        if not self.mana or t.generic is None and not any(p.startswith(("mana:", "cvk:")) for p, _ in t.inputs):
             return None, False
-        rich = dict(marking)
-        for place in self.mana_places:
-            rich[place] = PLENTY
+        rich = self._all_paid(marking, t)
         if not self.net.enabled(rich, t):
             return None, False
         if self._sources_now is None:

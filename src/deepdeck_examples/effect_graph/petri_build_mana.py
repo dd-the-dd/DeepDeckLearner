@@ -120,6 +120,13 @@ def _delve_counted(definition: Mapping[str, Any]) -> Any:
                  n["count"].get("decisionId") == "delveCards"), None)
 
 
+def _no_mana_spent(definition: Mapping[str, Any]) -> bool:
+    """No mana may be spent to cast this card (`prohibitManaPayment` on itself)."""
+    return any(m.get("kind") == "prohibitManaPayment" and (m.get("object") or {}).get("kind") == "self"
+               for r in definition.get("rules") or [] if isinstance(r, Mapping) and r.get("kind") == "staticAbility"
+               for m in r.get("modifiers") or [] if isinstance(m, Mapping))
+
+
 class ManaBuilder(EffectsBuilder):
     """Mana costs, payments and mana abilities."""
 
@@ -142,7 +149,9 @@ class ManaBuilder(EffectsBuilder):
                 credit = self.net.place(f"cvk:{side}:{c}", "mana", side)
                 left = Lin(float(n), ((-1.0, credit, False),), floor=0.0)
                 arcs += [(f"mana:{side}:{c}", left), (f"mana:{side}", left)]
-            self.convoke_colors[side] |= set(cost["pips"])
+            self.convoke_colors[side] |= {*cost["pips"], *(c for _, others in _symbol_choices(mana_cost) for c in others if c in COLORS)}
+            for c in self.convoke_colors[side]:
+                self.net.place(f"cvk:{side}:{c}", "mana", side)
             reducers = (*reducers, (-1.0, self.net.place(f"cvk:{side}", "mana", side), False))
             return arcs, (side, Lin(float(cost["generic"]), reducers, floor=0.0))
         arcs = [(f"mana:{side}:{c}", const(n)) for c, n in cost["pips"].items()]
@@ -779,7 +788,7 @@ class ManaBuilder(EffectsBuilder):
     def symbol_ways(self) -> None:
         """A hybrid symbol is paid with either of its colours (CR 107.4e), a Phyrexian one with its colour or 2 life
         (CR 107.4f): one variant per way to pay the symbols of a cost, beside the move that pays each with its first
-        colour."""
+        colour. A creature tapped for convoke pays a hybrid symbol with either of its colours too (CR 702.51a)."""
         for t in list(self.net.transitions.values()):
             symbols = self._choice_symbols(t) if t.side is not None else []
             if not symbols:
@@ -789,6 +798,10 @@ class ManaBuilder(EffectsBuilder):
                 if tuple(sorted(way)) in seen:
                     continue
                 seen.add(tuple(sorted(way)))
+                if t.provenance.get("convoke"):
+                    self._convoked_way(t, Counter(way) - Counter(first for first, _ in symbols),
+                                       Counter(first for first, _ in symbols) - Counter(way), "+".join(sorted(way)))
+                    continue
                 pool, ok = f"mana:{t.side}", True
                 less: Counter[str] = Counter()
                 more: Counter[str] = Counter()
@@ -832,6 +845,59 @@ class ManaBuilder(EffectsBuilder):
                     t, id=f"{t.id}@pay:{name}", label=f"{t.label} (paid {name})", inputs=inputs, generic=generic,
                     guards=guards, outputs=outputs, reads=list(t.reads), resets=list(t.resets),
                     transfers=list(t.transfers), provenance={**t.provenance, "pays": name}))
+
+    def _convoked_way(self, t: Transition, more: Counter[str], less: Counter[str], name: str) -> None:
+        """The cast `t` of a convoke spell with `more` pips of some colours and `less` of others: each colour's arcs,
+        what its creatures tapped pay left out, and the most they may pay of it (`convoke_guards`)."""
+        side = str(t.side)
+        if not {*more, *less} <= set(COLORS):
+            self.net.unclassified["convoke:symbol"] += 1  # {2/W}, {W/P}
+            return
+        inputs, guards, asked = [], [], Counter(more)
+        for place, weight in t.inputs:
+            colour = next((c for c in COLORS if isinstance(weight, Lin) and any(p == f"cvk:{side}:{c}" for _, p, _ in weight.terms)), None)
+            if colour is None or not place.startswith(f"mana:{side}"):
+                inputs.append((place, weight))
+                continue
+            assert isinstance(weight, Lin)
+            pips = weight.const + more[colour] - less[colour]
+            asked.pop(colour, None)
+            if pips > 0:
+                inputs.append((place, Lin(pips, weight.terms, floor=0.0)))
+        for colour, n in asked.items():
+            left = Lin(float(n), ((-1.0, f"cvk:{side}:{colour}", False),), floor=0.0)
+            inputs += [(f"mana:{side}:{colour}", left), (f"mana:{side}", left)]
+        for g in t.guards:
+            colour = g.place.rsplit(":", 1)[1] if g.place.startswith(f"cvk:{side}:") else None
+            n = g.rhs.constant() if colour is not None and g.op == "<=" else None
+            guards.append(g if n is None or colour is None else Guard(g.place, g.op, const(n + more[colour] - less[colour]), g.family))
+        self.net.add(replace(
+            t, id=f"{t.id}@pay:{name}", label=f"{t.label} (paid {name})", inputs=inputs, guards=guards, outputs=list(t.outputs),
+            reads=list(t.reads), resets=list(t.resets), transfers=list(t.transfers), provenance={**t.provenance, "pays": name}))
+
+    def manaless_casts(self) -> None:
+        """"You can't spend mana to cast this spell": what is left of its cost once its cards are exiled (delve) is paid
+        by the creatures tapped for it (convoke), each for one mana of it; a cost they cannot pay is no way to cast it."""
+        for t in list(self.net.transitions.values()):
+            if t.kind != "cast" or t.side is None or not _no_mana_spent(self.definitions.get(t.side, {}).get(str(t.card)) or {}):
+                continue
+            pool, credit = f"mana:{t.side}", f"cvk:{t.side}"
+            costs = [(p.replace(pool, credit, 1), w) for p, w in t.inputs if p.startswith(f"{pool}:")]
+            costs += [(credit, t.generic[1])] if t.generic is not None else []
+            paid: list[tuple[str, Expr]] = []
+            for place, weight in costs:
+                if isinstance(weight, Lin) and any(p == place for _, p, _ in weight.terms):
+                    left = Lin(weight.const, tuple(x for x in weight.terms if x[1] != place), floor=0.0)
+                    if left.terms or left.const > 0:
+                        paid.append((place, left))
+                elif weight.constant() != 0:
+                    break
+            else:
+                t.inputs = [*((p, w) for p, w in t.inputs if p != pool and not p.startswith(f"{pool}:")), *paid]
+                t.generic = None
+                t.provenance = {**t.provenance, "noMana": True}
+                continue
+            del self.net.transitions[t.id]
 
     def _mana_rule(self, t: Transition, key: str) -> list[Mapping[str, Any]]:
         """The `spendRestriction`s with `key` of the mana `t` adds, read in its rule."""
@@ -1005,8 +1071,8 @@ class ManaBuilder(EffectsBuilder):
     def delves(self) -> None:
         """Delve (CR 702.66): each card its caster exiles from their graveyard as the spell is cast
         pays for {1} of its generic cost. One variant of each cast per number k of cards exiled,
-        from 1 to the generic cost, the generic cost lowered by k (none with a cost reducer: what is
-        left to pay is then no constant). The variant needs k cards in the graveyard and asks k
+        from 1 to the generic cost, the generic cost lowered by k; no more than what a cost reducer,
+        or the creatures tapped for it (convoke), leave of it. The variant needs k cards in the graveyard and asks k
         exiles (`delveReq`), which come before anything else reads the graveyard or a step ends.
         Mine are my choice: by name for a card with a use there (a move reads it by name, or a rule
         of its own works from the graveyard: a trigger, a cast from it, dredge), unnamed for the
@@ -1030,9 +1096,12 @@ class ManaBuilder(EffectsBuilder):
         counting: dict[str, list[str]] = {}
         for t in casts:
             generic = t.generic[1] if t.generic else None
-            if not isinstance(generic, Lin) or generic.terms:
+            if not isinstance(generic, Lin):
                 self.net.unclassified["delve:reducedCost"] += 1
                 continue
+            if any(c > 0 for c, _, _ in generic.terms):
+                self.net.unclassified["delve:raisedCost"] += 1  # (a tax too can be paid so: not more than the printed cost here)
+            lowers = next((x for x in generic.terms if x[0] < 0), None)
             side = str(t.side)
             request = self.net.place(f"delveReq:{side}", "rule", side)
             counted = _delve_counted(self.definitions.get(side, {}).get(str(t.card)) or {})
@@ -1043,13 +1112,17 @@ class ManaBuilder(EffectsBuilder):
                 counting[request] = [c for c, d in sorted(self.definitions[side].items())
                                      if self._matches(d, counted) and f"gy:{side}:{c}" in self.net.places]
             for k in range(1, int(generic.const) + 1):
-                left = generic.const - k
+                left = Lin(generic.const - k, generic.terms, floor=0.0)
+                there = [Guard(f"gy:{side}", ">=", const(float(k)))]
+                if lowers is not None:  # (each card exiled pays for a {1} still asked)
+                    there.append(Guard(lowers[1], "<=", Lin(left.const / -lowers[0], tuple(
+                        (c / -lowers[0], p, h) for c, p, h in generic.terms if p != lowers[1]), floor=-BIG_GUARD), ORDER))
                 self.net.add(replace(
                     t, id=f"{t.id}+delve{k}", label=f"{t.label}, exiling {k} from the graveyard (delve)",
                     inputs=list(t.inputs), reads=list(t.reads), outputs=[*t.outputs, (request, const(float(k)))],
                     resets=list(t.resets), transfers=list(t.transfers),
-                    guards=[*t.guards, Guard(f"gy:{side}", ">=", const(float(k)))],
-                    generic=(side, Lin(left, (), floor=0.0)) if left > 0 else None,
+                    guards=[*t.guards, *there],
+                    generic=(side, left) if left.const > 0 or left.terms else None,
                     provenance={**t.provenance, "delve": k}))
         for request in [*(f"delveReq:{side}" for side in sides), *counting]:
             side, _, spell = request.split(":", 1)[1].partition("@")

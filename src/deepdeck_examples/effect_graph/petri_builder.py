@@ -327,6 +327,7 @@ class NetBuilder(LocksBuilder, LegendsBuilder):
         self.flashback_targets()
         self.offers_paid()
         self.delves()
+        self.manaless_casts()
         self.graveyard_leave_counters()
         self.attacks_declared_first()
         self.conditions_read_after_costs()
