@@ -277,11 +277,14 @@ read stands. The playouts choose their own turns the same way.
 **A turn played to its end** (`TurnTree.fougue`, `TurnTreeAgent._all_in`): the first spells of a long chain
 are worth little by themselves, and no two of them win. Part of the clock plays my whole turn without
 scoring its positions: a move that wins, else the one that leaves the most mana for the rest (the mana kept or
-made, and the mean mana of the cards it draws), then the attack. Each game has its own deal of the library, so
-the share of games won estimates the odds of winning this turn; a random preference per move and per game varies
-the order, and what won is preferred in the next games. The same is played for my next turn. A first move is then
-worth the mean score of its games when that is more than what it does alone, and going now is compared with
-waiting. When no game is won, nothing changes. A turn's other playouts have no cap on the plays they make.
+made, and the mean mana of the cards it draws), then the attack. Each game has its own deal of the library and a
+way to play the turn (`Bras`): a random preference per move, and one time in two a spell of the hand or the exile its mana
+is saved for (a big finisher is never the cheapest move). A way that won is played again, the more often the better
+its odds, on other deals. The same is played for my next turn. A first move is then worth its best way when that is
+more than what it does alone, read with the games of the other ways as long as it has few, and going now is
+compared with waiting. A win in which nothing is drawn is a line like another, weighed by the playouts. A game of the
+last decision that came through this position is kept. When no game is won, nothing changes. A turn's other
+playouts have no cap on the plays they make.
 
 **Playouts and first scores.** How much the first scores weigh against the playouts is read from the
 playouts (`net_playouts.trust`): the chance left in them once what each deal is worth to every move is taken

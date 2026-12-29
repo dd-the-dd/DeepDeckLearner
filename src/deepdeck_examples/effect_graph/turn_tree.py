@@ -75,7 +75,7 @@ class Possibles:
 
 class Bras:
     """Une facon de jouer un tour jusqu'au bout: ses preferences (`TurnTree.envie`), et ce que ses parties ont gagne."""
-    def __init__(s,apres: bool) -> None: s.apres=apres; s.gout={}; s.parties=0; s.gagnees=0
+    def __init__(s,apres: bool,vise: bool) -> None: s.apres=apres; s.vise=vise; s.gout={}; s.parties=0; s.gagnees=0
 
 
 class Partie:
@@ -900,13 +900,14 @@ class TurnTree(_Base):
         return L
     def reserve_pour(s,L: Any,reste: float) -> Any:
         """Les coups `L` qui laissent de quoi payer le sort que cette partie vise, parmi ceux qu'elle peut payer (`envie`): le
-        moins cher d'abord ne garderait jamais le mana du plus gros. Elle peut n'en viser aucun."""
+        moins cher d'abord ne garderait jamais le mana du plus gros. Une facon de jouer sur deux n'en vise aucun."""
+        if s.bras_joue is None or not s.bras_joue.vise: return L
         S: dict[str, float]={}
         for x in L:
             t=s.net.transitions[x[0]]
             if t.kind=="cast" and x[3]<0: S[t.card]=max(S.get(t.card,-1e9),x[3])
-        but=max((None,*sorted(S)),key=lambda c: s.envie(f"vise {c}")+(0 if c else 2*s.ecart))   # (n'en viser aucun: le plus souvent)
-        if but is None: return L
+        if not S: return L
+        but=max(sorted(S),key=lambda c: s.envie(f"vise {c}"))
         return [x for x in L if x[4] or s.net.transitions[x[0]].card==but and s.net.transitions[x[0]].kind=="cast" or reste+min(0.0,x[3])+S[but]>=-1e-6]
     def fougue(s,seat: Any,m: Any,q: str) -> Any:
         """Le coup suivant d'un tour joue jusqu'au bout: celui qui gagne, sinon celui qui laisse le plus de mana pour la
@@ -926,11 +927,14 @@ class TurnTree(_Base):
         if b.parties==1: s.bras[b.apres].append(b)
     def tente(s,apres: bool) -> None:
         """La facon de jouer (`Bras`) de la prochaine partie: une deja essayee, d'autant plus souvent que ses chances de gagner
-        sont bonnes, ou une nouvelle. Chacune tire ses chances selon ce qu'elle a gagne, et la plus haute est jouee."""
-        B=s.bras[apres]; n=sum(b.parties for b in B); p=(1+sum(b.gagnees for b in B))/(2+n)
+        sont bonnes, ou une nouvelle. Chacune tire ses chances selon ce qu'elle a gagne, et la plus haute est jouee. Tant
+        qu'aucune n'a gagne, toujours une nouvelle: rejouer celle qui a perdu n'apprend rien de plus."""
+        B=s.bras[apres]; neuve=Bras(apres,len(B)%2==1); s.bras_joue=neuve; s.gout=neuve.gout
+        if not any(b.gagnees for b in B): return
+        n=sum(b.parties for b in B); p=(1+sum(b.gagnees for b in B))/(2+n)
         T=[(s.sort.betavariate(2*p+b.gagnees,2*(1-p)+b.parties-b.gagnees),i) for i,b in enumerate(B)]
-        x=max(T,default=(0.0,-1)); s.bras_joue=B[x[1]] if B and x[0]>s.sort.betavariate(2*p,2*(1-p)) else Bras(apres)
-        s.gout=s.bras_joue.gout
+        x=max(T)
+        if x[0]>s.sort.betavariate(2*p,2*(1-p)): s.bras_joue=B[x[1]]; s.gout=B[x[1]].gout
     def perissable(s,m: Any,q: str) -> bool:
         """Si q a de quoi jouer qui sera perdu s'il ne s'en sert pas: du mana dans sa reserve, une carte en exil a jouer."""
         return m.get(f"mana:{q}",0)>=1 or any(v>=1 and p.startswith(f"playable:{q}:") for p,v in m.items())
