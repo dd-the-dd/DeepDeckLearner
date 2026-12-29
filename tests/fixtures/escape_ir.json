@@ -1,0 +1,605 @@
+{
+ "cards": {
+  "Nethergoyf": {
+   "name": "Nethergoyf",
+   "typeLine": "Creature — Lhurgoyf",
+   "manaCost": "{B}",
+   "power": "*",
+   "toughness": "1+*",
+   "rules": [
+    {
+     "activeWhile": {
+      "kind": "inZone",
+      "object": {
+       "kind": "self"
+      },
+      "zone": {
+       "kind": "battlefield"
+      }
+     },
+     "characteristicDefining": true,
+     "kind": "staticAbility",
+     "modifiers": [
+      {
+       "kind": "setBasePowerToughness",
+       "layer": "7a",
+       "objects": {
+        "kind": "self"
+       },
+       "power": {
+        "kind": "countDistinctCardTypes",
+        "zone": {
+         "kind": "graveyard",
+         "player": {
+          "kind": "controllerOf",
+          "object": {
+           "kind": "self"
+          }
+         }
+        }
+       },
+       "toughness": {
+        "kind": "add",
+        "left": {
+         "kind": "countDistinctCardTypes",
+         "zone": {
+          "kind": "graveyard",
+          "player": {
+           "kind": "controllerOf",
+           "object": {
+            "kind": "self"
+           }
+          }
+         }
+        },
+        "right": {
+         "kind": "integer",
+         "value": 1
+        }
+       }
+      }
+     ],
+     "source": {
+      "kind": "self"
+     }
+    },
+    {
+     "ability": {
+      "costs": [
+       {
+        "kind": "payMana",
+        "manaCost": "{2}{B}"
+       },
+       {
+        "aggregateCondition": {
+         "count": {
+          "kind": "integer",
+          "value": 4
+         },
+         "kind": "distinctCardTypesAtLeast"
+        },
+        "decisionId": "escapeExileCards",
+        "excludeSource": true,
+        "kind": "exileGraveyardCards",
+        "player": {
+         "kind": "controllerOf",
+         "object": {
+          "kind": "self"
+         }
+        },
+        "quantity": {
+         "kind": "anyNumber"
+        },
+        "where": null
+       }
+      ],
+      "kind": "escape"
+     },
+     "kind": "keywordAbility",
+     "source": {
+      "kind": "self"
+     }
+    }
+   ]
+  },
+  "Phlage, Titan of Fire's Fury": {
+   "name": "Phlage, Titan of Fire's Fury",
+   "typeLine": "Legendary Creature — Elder Giant",
+   "manaCost": "{1}{R}{W}",
+   "power": "6",
+   "toughness": "6",
+   "rules": [
+    {
+     "effects": [
+      {
+       "condition": {
+        "kind": "not",
+        "operand": {
+         "choice": "escape",
+         "kind": "castChoiceMade",
+         "spell": {
+          "kind": "self"
+         }
+        }
+       },
+       "else": [],
+       "kind": "conditional",
+       "then": [
+        {
+         "kind": "sacrificePermanent",
+         "permanent": {
+          "kind": "self"
+         }
+        }
+       ]
+      }
+     ],
+     "event": {
+      "kind": "enterBattlefield",
+      "object": {
+       "kind": "self"
+      }
+     },
+     "kind": "triggeredAbility",
+     "source": {
+      "kind": "self"
+     }
+    },
+    {
+     "declaration": {
+      "decisions": [
+       {
+        "candidates": {
+         "kind": "anyTarget"
+        },
+        "id": "targetDamageable",
+        "kind": "chooseTargets",
+        "maximum": 1,
+        "minimum": 1
+       }
+      ],
+      "kind": "castingDeclaration"
+     },
+     "effects": [
+      {
+       "amount": {
+        "kind": "integer",
+        "value": 3
+       },
+       "kind": "dealDamage",
+       "recipient": {
+        "id": "targetDamageable",
+        "kind": "chosenTarget"
+       },
+       "source": {
+        "kind": "self"
+       }
+      },
+      {
+       "amount": {
+        "kind": "integer",
+        "value": 3
+       },
+       "kind": "gainLife",
+       "player": {
+        "kind": "controllerOf",
+        "object": {
+         "kind": "self"
+        }
+       }
+      }
+     ],
+     "event": {
+      "events": [
+       {
+        "kind": "enterBattlefield",
+        "object": {
+         "kind": "self"
+        }
+       },
+       {
+        "kind": "declaredAttacker",
+        "object": {
+         "kind": "self"
+        }
+       }
+      ],
+      "kind": "oneOf"
+     },
+     "kind": "triggeredAbility",
+     "source": {
+      "kind": "self"
+     }
+    },
+    {
+     "ability": {
+      "costs": [
+       {
+        "kind": "payMana",
+        "manaCost": "{R}{R}{W}{W}"
+       },
+       {
+        "decisionId": "escapeExileCards",
+        "excludeSource": true,
+        "kind": "exileGraveyardCards",
+        "player": {
+         "kind": "controllerOf",
+         "object": {
+          "kind": "self"
+         }
+        },
+        "quantity": {
+         "count": {
+          "kind": "integer",
+          "value": 5
+         },
+         "kind": "exactly"
+        },
+        "where": null
+       }
+      ],
+      "kind": "escape"
+     },
+     "kind": "keywordAbility",
+     "source": {
+      "kind": "self"
+     }
+    }
+   ]
+  },
+  "Fatal Push": {
+   "name": "Fatal Push",
+   "typeLine": "Instant",
+   "manaCost": "{B}",
+   "rules": [
+    {
+     "declaration": {
+      "decisions": [
+       {
+        "candidates": {
+         "kind": "permanents",
+         "where": {
+          "kind": "cardTypeContains",
+          "value": "Creature"
+         }
+        },
+        "id": "targetPermanent",
+        "kind": "chooseTargets",
+        "maximum": 1,
+        "minimum": 1
+       }
+      ],
+      "kind": "castingDeclaration"
+     },
+     "effects": [
+      {
+       "condition": {
+        "kind": "objectMatchesFilter",
+        "object": {
+         "id": "targetPermanent",
+         "kind": "chosenTarget"
+        },
+        "where": {
+         "kind": "compare",
+         "left": {
+          "kind": "manaValueOf",
+          "object": {
+           "kind": "candidate"
+          }
+         },
+         "operator": "<=",
+         "right": {
+          "kind": "integer",
+          "value": 2
+         }
+        }
+       },
+       "else": [],
+       "kind": "conditionalEffect",
+       "then": [
+        {
+         "kind": "destroyPermanent",
+         "permanent": {
+          "id": "targetPermanent",
+          "kind": "chosenTarget"
+         }
+        }
+       ]
+      }
+     ],
+     "kind": "spellAbility",
+     "source": {
+      "kind": "self"
+     }
+    },
+    {
+     "effects": [
+      {
+       "condition": {
+        "kind": "compare",
+        "left": {
+         "event": "permanentLeftBattlefield",
+         "kind": "countEventsThisTurn",
+         "player": {
+          "kind": "controllerOf",
+          "object": {
+           "kind": "self"
+          }
+         },
+         "where": null
+        },
+        "operator": ">=",
+        "right": {
+         "kind": "integer",
+         "value": 1
+        }
+       },
+       "else": [],
+       "kind": "conditionalEffect",
+       "then": [
+        {
+         "condition": {
+          "kind": "objectMatchesFilter",
+          "object": {
+           "id": "targetPermanent",
+           "kind": "chosenTarget"
+          },
+          "where": {
+           "kind": "compare",
+           "left": {
+            "kind": "manaValueOf",
+            "object": {
+             "kind": "candidate"
+            }
+           },
+           "operator": "<=",
+           "right": {
+            "kind": "integer",
+            "value": 4
+           }
+          }
+         },
+         "else": [],
+         "kind": "conditionalEffect",
+         "then": [
+          {
+           "kind": "destroyPermanent",
+           "permanent": {
+            "id": "targetPermanent",
+            "kind": "chosenTarget"
+           }
+          }
+         ]
+        }
+       ]
+      }
+     ],
+     "kind": "spellAbility",
+     "source": {
+      "kind": "self"
+     }
+    }
+   ]
+  },
+  "Thoughtseize": {
+   "name": "Thoughtseize",
+   "typeLine": "Sorcery",
+   "manaCost": "{B}",
+   "rules": [
+    {
+     "declaration": {
+      "decisions": [
+       {
+        "candidates": {
+         "kind": "players"
+        },
+        "id": "targetPlayer",
+        "kind": "chooseTargets",
+        "maximum": 1,
+        "minimum": 1
+       }
+      ],
+      "kind": "castingDeclaration"
+     },
+     "effects": [
+      {
+       "duration": {
+        "kind": "untilEndOfCurrentTurn"
+       },
+       "kind": "revealHand",
+       "player": {
+        "id": "targetPlayer",
+        "kind": "chosenTarget"
+       }
+      },
+      {
+       "candidates": {
+        "kind": "cards",
+        "where": {
+         "kind": "not",
+         "operand": {
+          "kind": "cardTypeContains",
+          "value": "Land"
+         }
+        },
+        "zone": {
+         "kind": "hand",
+         "player": {
+          "id": "targetPlayer",
+          "kind": "chosenTarget"
+         }
+        }
+       },
+       "id": "discardedCard",
+       "kind": "chooseCards",
+       "maximum": {
+        "kind": "integer",
+        "value": 1
+       },
+       "minimum": {
+        "kind": "integer",
+        "value": 1
+       },
+       "player": {
+        "kind": "controllerOf",
+        "object": {
+         "kind": "self"
+        }
+       }
+      },
+      {
+       "cards": {
+        "decisionId": "discardedCard",
+        "kind": "decisionResult"
+       },
+       "kind": "discardCards",
+       "player": {
+        "id": "targetPlayer",
+        "kind": "chosenTarget"
+       }
+      },
+      {
+       "amount": {
+        "kind": "integer",
+        "value": 2
+       },
+       "kind": "loseLife",
+       "player": {
+        "kind": "controllerOf",
+        "object": {
+         "kind": "self"
+        }
+       }
+      }
+     ],
+     "kind": "spellAbility",
+     "source": {
+      "kind": "self"
+     }
+    }
+   ]
+  },
+  "Mishra's Bauble": {
+   "name": "Mishra's Bauble",
+   "typeLine": "Artifact",
+   "manaCost": "{0}",
+   "rules": [
+    {
+     "costs": [
+      {
+       "kind": "tap",
+       "object": {
+        "kind": "self"
+       }
+      },
+      {
+       "kind": "sacrificePermanent",
+       "permanent": {
+        "kind": "self"
+       }
+      }
+     ],
+     "declaration": {
+      "decisions": [
+       {
+        "candidates": {
+         "kind": "players"
+        },
+        "id": "targetPlayer",
+        "kind": "chooseTargets",
+        "maximum": 1,
+        "minimum": 1
+       }
+      ],
+      "kind": "castingDeclaration"
+     },
+     "effects": [
+      {
+       "bind": "lookedTopCards",
+       "count": {
+        "kind": "integer",
+        "value": 1
+       },
+       "kind": "lookAtTopCards",
+       "zone": {
+        "kind": "library",
+        "player": {
+         "id": "targetPlayer",
+         "kind": "chosenTarget"
+        }
+       }
+      },
+      {
+       "controller": {
+        "kind": "controllerOf",
+        "object": {
+         "kind": "self"
+        }
+       },
+       "effects": [
+        {
+         "count": {
+          "kind": "integer",
+          "value": 1
+         },
+         "kind": "drawCards",
+         "player": {
+          "kind": "controllerOf",
+          "object": {
+           "kind": "self"
+          }
+         }
+        }
+       ],
+       "kind": "installDelayedStepTrigger",
+       "step": "upkeep"
+      }
+     ],
+     "kind": "activatedAbility",
+     "source": {
+      "kind": "self"
+     }
+    }
+   ]
+  },
+  "Vault of Whispers": {
+   "name": "Vault of Whispers",
+   "typeLine": "Artifact Land",
+   "rules": [
+    {
+     "costs": [
+      {
+       "kind": "tap",
+       "object": {
+        "kind": "self"
+       }
+      }
+     ],
+     "effects": [
+      {
+       "kind": "addMana",
+       "mana": "{B}",
+       "player": {
+        "kind": "controllerOf",
+        "object": {
+         "kind": "self"
+        }
+       }
+      }
+     ],
+     "kind": "manaAbility",
+     "source": {
+      "kind": "self"
+     }
+    }
+   ]
+  },
+  "Dryad Arbor": {
+   "name": "Dryad Arbor",
+   "typeLine": "Land Creature — Forest Dryad",
+   "power": "1",
+   "toughness": "1",
+   "rules": []
+  }
+ }
+}

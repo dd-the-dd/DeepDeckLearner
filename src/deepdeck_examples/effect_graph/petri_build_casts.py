@@ -49,6 +49,7 @@ from .petri_ir import (
 )
 from .petri_kinds import UNKNOWN_KINDS, _present
 from .petri_net import (
+    BIG_GUARD,
     ORDER,
     Expr,
     Guard,
@@ -589,8 +590,9 @@ class CastsBuilder(AttachmentsBuilder):
     def graveyard_cast(self, side: str, name: str, definition: Mapping[str, Any], kind: str,
                        ability: Mapping[str, Any], window: str) -> None:
         """Flashback and kin: cast from the graveyard for the keyword's cost; the spell is exiled
-        after (back to the graveyard with retrace). Escape's "exile N other cards" and a discard
-        are extra inputs on the graveyard or hand counts; a creature it sacrifices has a variant per
+        after (back to the graveyard with retrace). A discard is an extra input on the hand count; escape's
+        "exile N other cards" is asked card by card, as delve's (`delves`), and "any number of other cards with N
+        card types among them" by type (`_escape_types`); a creature it sacrifices has a variant per
         creature (`_cost_sacrifice`). A cost of several sacrifices alike, and nothing else, is given up
         one by one before the cast (`offered_sacrifices`); another cost of several is not read: no
         cast then, rather than one that pays nothing."""
@@ -610,6 +612,9 @@ class CastsBuilder(AttachmentsBuilder):
             return
         mana_cost: Any = definition.get("manaCost")
         extra: list[tuple[str, Expr]] = []
+        reads: list[tuple[str, Expr]] = [(window, const(1))]
+        asked_out: list[tuple[str, Expr]] = []
+        types = 0
         for cost in costs:
             if cost.get("kind") == "payMana":
                 mana_cost = cost.get("manaCost")
@@ -618,10 +623,17 @@ class CastsBuilder(AttachmentsBuilder):
                 extra.append((f"gy:{side}", count))
                 self.net.place(f"exile:{side}", "zone", side)
             elif cost.get("kind") == "exileGraveyardCards":
-                # escape: exactly N other cards, or any number of them with N card types (a card for each)
-                asked = (cost.get("quantity") or {}).get("count") or (cost.get("aggregateCondition") or {}).get("count")
-                extra.append((f"gy:{side}", self.quantity(asked, side) if asked is not None else const(1)))
                 self.net.place(f"exile:{side}", "zone", side)
+                asked, among = (cost.get("quantity") or {}).get("count"), cost.get("aggregateCondition") or {}
+                number = self.quantity(asked, side).constant() if asked is not None else None
+                if among.get("kind") == "distinctCardTypesAtLeast" and not cost.get("where"):
+                    types = int(self.quantity(among.get("count"), side).constant() or 0)
+                elif number is not None and not among and not cost.get("where"):
+                    asked_out.append((self.net.place(f"delveReq:{side}", "rule", side), const(number)))
+                    reads.append((f"gy:{side}", const(number + 1)))  # (and the card itself)
+                else:
+                    self.net.unclassified[f"{kind}:exileGraveyardCards"] += 1
+                    extra.append((f"gy:{side}", const(number or 1)))
             elif cost.get("kind") in {"discardCard", "discardCards"}:
                 extra.append((f"hand:{side}", const(1)))
             elif cost.get("kind") == "payLife":
@@ -632,10 +644,31 @@ class CastsBuilder(AttachmentsBuilder):
             mana_cost = "{0}"  # the sacrifice is the whole cost
         self._cost_sacrifice = (given[0].get("where"),) if given else None
         try:
-            self.cast(side, name, definition, f"@{kind}", [(window, const(1))], extra, mana_cost, zone="gy",
-                      after=GRAVEYARD_CASTS[kind])
+            if types:
+                self._escape_types(side, name, definition, kind, reads, extra, mana_cost, types, asked_out)
+            else:
+                self.cast(side, name, definition, f"@{kind}", reads, extra, mana_cost, zone="gy", after=GRAVEYARD_CASTS[kind],
+                          paid_out=asked_out)
         finally:
             self._cost_sacrifice = None
+
+    def _escape_types(self, side: str, name: str, definition: Mapping[str, Any], kind: str, reads: list[tuple[str, Expr]],
+                      extra: list[tuple[str, Expr]], mana_cost: Any, least: int, paid_out: list[tuple[str, Expr]]) -> None:
+        """"Exile any number of other cards from your graveyard with four or more card types among them" (CR 702.138): one
+        cast per set of four types, each asking the exile of a card that has it (`delveReq:side:type`, `delves`). It needs
+        another card of each of these types there."""
+        by_type = self.graveyard_cards_by_type(side)
+        for chosen in combinations(sorted(by_type), least):
+            before = set(self.net.transitions)
+            self.cast(side, name, definition, f"@{kind}:{'+'.join(chosen)}", reads, extra, mana_cost, zone="gy",
+                      after=GRAVEYARD_CASTS[kind], paid_out=[*paid_out, *(
+                          (self.net.place(f"delveReq:{side}:{t}", "rule", side), const(1)) for t in chosen)])
+            for card_type in chosen:
+                first, *rest = by_type[card_type]
+                there = Guard(first, ">=", Lin(1.0 + (f"gy:{side}:{name}" in by_type[card_type]),
+                                               tuple((-1.0, p, False) for p in rest), floor=-BIG_GUARD))
+                for tid in set(self.net.transitions) - before:
+                    self.net.transitions[tid].guards = [*self.net.transitions[tid].guards, there]
 
     def entry_discard_casts(self, side: str, name: str, definition: Mapping[str, Any], suffix: str,
                             reads: list[tuple[str, Expr]], extra: list[tuple[str, Expr]], mana_cost: Any, where: Any, *,
