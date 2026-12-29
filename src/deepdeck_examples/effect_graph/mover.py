@@ -896,6 +896,8 @@ def _form(t: Transition, a: str = "", b: str = "") -> tuple[Any, ...]:
 
     def weight(w: Any) -> str:
         text = repr(w)
+        if a == b or a not in text and b not in text:
+            return text  # (it names neither card: most weights, some of them of a hundred places)
         moved = [(q, _swap(q, a, b)) for q in sorted(expr_places(w)) if _swap(q, a, b) != q]
         for i, (q, _) in enumerate(moved):
             text = text.replace(repr(q), f"<{i}>")
@@ -911,6 +913,25 @@ def _form(t: Transition, a: str = "", b: str = "") -> tuple[Any, ...]:
                for arc in arcs]
     generic = (t.generic[0], weight(t.generic[1])) if t.generic is not None else None
     return (t.kind, t.side, t.urgent, t.priority, t.batch, t.max_fires, generic, tuple(sorted(map(repr, swapped))))
+
+
+def _names(place: str, a: str, b: str) -> bool:
+    """Whether `_swap` changes `place`."""
+    return (a in place or b in place) and _swap(place, a, b) != place
+
+
+def _own_image(t: Transition, a: str, b: str) -> bool:
+    """Whether renaming card `a` to `b` and back only trades arcs of `t` for one another (the untap step, that untaps
+    both): `t` is its own image. Read from the arcs that name either: such a step has thousands that name neither."""
+    if any(_names(p, a, b) for arcs in (t.inputs, t.reads, t.outputs) for p, _ in arcs) or \
+            any(_names(q, a, b) for arcs in (t.inputs, t.reads, t.outputs) for _, w in arcs for q in expr_places(w)) or \
+            any(_names(q, a, b) for g in t.guards for q in (g.place, *expr_places(g.rhs))) or \
+            t.generic is not None and any(_names(q, a, b) for q in expr_places(t.generic[1])):
+        return False  # (not known: its whole form tells)
+    resets = [p for p in t.resets if _names(p, a, b)]
+    moves = [m for m in t.transfers if _names(m[0], a, b) or _names(m[1], a, b)]
+    return sorted(resets) == sorted(_swap(p, a, b) for p in resets) and \
+        sorted(moves) == sorted((_swap(x, a, b), _swap(y, a, b)) for x, y in moves)
 
 
 def _shape(t: Transition) -> tuple[Any, ...]:
@@ -948,6 +969,8 @@ def mana_classes(net: PetriNet, mana: Sequence[Transition]) -> tuple[dict[str, i
     known: dict[tuple[Any, ...], set[tuple[Any, ...]]] = {}
 
     def has_image(t: Transition, a: str, b: str) -> bool:
+        if _own_image(t, a, b):
+            return True
         shape = _shape(t)
         if shape not in known:
             known[shape] = {_form(x) for x in shapes[shape]}

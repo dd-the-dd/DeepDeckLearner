@@ -78,6 +78,7 @@ from .effect_graph.comparator import hidden_keys
 from .effect_graph.components import ARBITERS, EVALUATORS
 from .effect_graph.deck_lines import DeckLines, Potential
 from .effect_graph.first_to_win import DeckAnswers, FirstToWinPotential
+from .effect_graph.pace import paced
 from .effect_graph.petri import PetriNet, marking_from_decision
 from .effect_graph.petri_kinds import UNKNOWN_KIND, UNKNOWN_TOKEN
 from .effect_graph.premove import END, PASS, Plan, Point, make_plan
@@ -116,6 +117,9 @@ _DECK_LINES: dict[str, DeckLines] = {}
 """The lines of the decks played in this process, found once per list (`_lines_of`)."""
 _DECK_ANSWERS: dict[int, tuple[DeckLines, DeckAnswers]] = {}
 """The answers of the same decks, by their lines (`_answers_of`)."""
+AT_HAND = "atHand"
+"""In the key of a net of the cards that are there only (`_at_hand`): no other position's net."""
+_MY_ZONES = ("hand", "battlefield", "graveyard", "exile", "command")
 
 
 @dataclass
@@ -203,6 +207,8 @@ class NetValueAgent(Agent):
         """Read Playbook v2's line and its simplest rivals before all the lines are listed
         (`ScenarioSearch._early`), and always leave a reading `EARLY_MS`."""
         self.ahead = Ahead()
+        self.parts = True
+        """Whether a decision with no net made yet reads the net of the cards there (`_at_hand`)."""
         self._bare: tuple[tuple[int, frozenset[str]], tuple[PetriNet, NetSearch]] | None = None
         """The net made before the game (the thread's own: `_asked`)."""
         self._rest: _Rest | None = None
@@ -550,24 +556,68 @@ class NetValueAgent(Agent):
         job = self._asked(decision.game.raw, decision.player_id)
         if job is not None:
             left = WAITING * self._left()
-            known = self._closest(key) if self.stale else None
-            if known is None or self.ahead.remaining(job) <= left:
+            known = (self._closest(key) or self._at_hand(decision)) if self.stale else None
+            if known is None or self.ahead.remaining(job) <= left and self.ahead.job_ms:
                 with planner.clock.phase("waitNet"):
-                    self.ahead.wait(job, left)
+                    self.ahead.wait(job, min(left, self._left()))
                 self.value_counters["net.waited"] += 1
                 self._collect()
-                known = self._closest(key) if self.stale else None
+                known = self._closest(key) or known if self.stale else None
             if key not in planner._nets and key not in self._failed:
                 if known is None:
                     raise _NoNet
                 self.value_counters["net.stale"] += 1
                 return known
         if key not in planner._nets:  # (it could not be made: failing again here would only take time)
-            known = self._closest(key) if self.stale else None
+            known = (self._closest(key) or self._at_hand(decision)) if self.stale else None
             if known is None:
                 raise _NoNet
             return known
         return planner._net(decision)[0]
+
+    def _at_hand(self, decision: Decision) -> PetriNet | None:
+        """While no net of my deck is made yet (it may take minutes on a busy machine): the net of the cards that
+        are there, mine in every zone I see and what the opponent showed, with my deck's lands (a fetch finds
+        them). A play made on it is weighed as on the whole one, which only adds the moves of cards still to come;
+        with no net at all the turn was passed, its land drop lost. None when even that takes the decision's time."""
+        if not self.parts:
+            return None
+        planner = self.planner
+        raw, player_id = decision.game.raw, decision.player_id
+        me = next((p for p in raw.get("players") or [] if str(p.get("id")) == player_id), {})
+        there = {face for zone in _MY_ZONES for c in me.get(zone) or [] for face in _faces(c.get("definition"))}
+        shown = {face for p in raw.get("players") or [] for zone in _MY_ZONES[1:] for c in p.get(zone) or []
+                 for face in _faces(c.get("definition"))}
+        deck = [c for c in planner._deck if "Land" in str(c.get("typeLine") or "")
+                or there & _faces(c)]
+        _, mine, seen = planner._listed(raw, player_id)
+        seen = [c for c in seen if shown & _faces(c)]
+        key = frozenset({AT_HAND, *(str(c.get("name")) for c in deck), *(f"token:{c.get('name')}" for c in mine),
+                         *(f"seen:{c.get('name')}" for c in seen), f"knownDepth:{planner._known_depth}"})
+        if key not in planner._nets:
+            until = time.perf_counter() + WAITING * self._left()
+
+            def in_time() -> None:
+                if time.perf_counter() > until:
+                    raise OutOfTime
+
+            try:
+                with planner.clock.phase("netAtHand"), paced(in_time):
+                    ready = _Ready(planner._built(deck, mine, seen, planner._known_depth), lines=self._lines)
+                    marking = marking_from_decision(ready.built[0], {"playerId": player_id, "observation": raw},
+                                                    decks={"me": planner._deck})
+                    self._adopt(key, self._fitted(ready, marking))
+            except OutOfTime:
+                # the one of the cards there a turn ago lacks only the card drawn since
+                self.value_counters["net.atHandLate"] += 1
+                before = [k for k in planner._nets if AT_HAND in k]
+                last = max(before, key=lambda k: len(k & key) - len(k - key), default=None)
+                return planner._nets[last][0] if last is not None else None
+            except Exception as error:  # noqa: BLE001 - as with no net
+                self._note(error)
+                return None
+        self.value_counters["net.atHand"] += 1
+        return planner._nets[key][0]
 
     def _refit(self, net: PetriNet, marking: dict[str, float]) -> Pruned:
         """`net` pruned again for `marking`, with its tables: made by the thread and waited for like a net
@@ -611,9 +661,9 @@ class NetValueAgent(Agent):
 
     def _closest(self, key: frozenset[str]) -> PetriNet | None:
         """The net made so far that knows the most of what `key` names, and the least besides."""
-        nets = self.planner._nets
+        nets = [k for k in self.planner._nets if AT_HAND not in k]
         best = max(nets, key=lambda k: len(k & key) - len(k - key), default=None)
-        return nets[best][0] if best is not None else None
+        return self.planner._nets[best][0] if best is not None else None
 
     def _asked(self, raw: Mapping[str, Any], player_id: str) -> Job | None:
         """The job that makes the net of an observation and its tables (None: the net is known already).
@@ -1023,6 +1073,10 @@ class NetValueAgent(Agent):
                     "valueMs": {how: _spread(ms) for how, ms in self.decision_ms.items()},
                     "netValue": dict(self.value_counters), "netValueErrors": list(self.value_errors)})
         return out
+
+
+def _faces(card: Mapping[str, Any] | None) -> set[str]:
+    return {name.casefold() for name in str((card or {}).get("name") or "").split(" // ") if name}
 
 
 class _NoNet(Exception):

@@ -463,6 +463,7 @@ class TurnTreeAgent(NetValueAgent):
         asked = Decision("opening", "me", {"id": "opening", "kind": "priority", "playerId": "me", "options": []}, Game(raw, "me"))
         self._started, self._budget = time.perf_counter(), 1000 * MULLIGAN_SECONDS
         assumed, planner.assumed = planner.assumed, []  # (the net of my deck alone)
+        self.parts = False  # (and all of it: the draws are weighed)
         try:
             with self.ahead.held():
                 seat = self._seat(asked)
@@ -476,6 +477,7 @@ class TurnTreeAgent(NetValueAgent):
         except _NoNet:
             self.value_counters["mulligan.noNet"] += 1
         finally:
+            self.parts = True
             planner.assumed = assumed
 
     async def _answer(self, decision: Decision) -> DecisionResponse:
