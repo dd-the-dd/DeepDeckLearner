@@ -899,6 +899,8 @@ class EffectsBuilder(StaticsBuilder):
             return inputs, outputs, picks
         picks += self.grants(side, name, index)
         outputs += self._library_seen(side, name, index)
+        if 0 <= index < len(own_rules) and "'repeatProcess'" in repr(own_rules[index]):
+            self.net.unclassified["repeatProcess"] += 1  # its effects are done once: a first pass, never more than the game does
         if amassed is not None:
             army = self.token_kinds.get((side, _token_key(amassed[1])))
             if army is None:

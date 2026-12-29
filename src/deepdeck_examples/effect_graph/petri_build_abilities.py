@@ -725,6 +725,8 @@ class AbilitiesBuilder(CastsBuilder):
                 label = "becomes blocked" if block[0] == "blockedBy" else "blocks"
             elif kind == "permanentDealtDamage" and obj == "self" and not item.get("firstTimeEachTurn"):
                 label = "is dealt damage"
+            elif kind == "becameTarget" and obj == "self":
+                label = "becomes a target"
             elif _destroys_damaged(rule):
                 continue  # read as its kind's keyword in combat (`DESTROYS_DAMAGED`)
             elif kind == "sagaChapterReached" and obj == "self":
@@ -801,6 +803,8 @@ class AbilitiesBuilder(CastsBuilder):
                                       "yard": rule.get("triggerZone") == "graveyard"})
             elif kind == "permanentDealtDamage":
                 self.damage_triggers.append((place, side, name, item))  # `damage_signals`
+            elif kind == "becameTarget":
+                self.targeted.append((place, side, name, item))  # `targeted_signals`
             elif kind == "sagaChapterReached":
                 self.saga_chapters[(side, name)] += [(chapter, place) for chapter in sorted(chapters)]  # `sagas`
             elif kind in LEAVE_EVENTS:

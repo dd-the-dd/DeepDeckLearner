@@ -23,6 +23,7 @@ from .petri_ir import (
     _cascade,
     _controller_of_self,
     _counter_lock,
+    _entry_discard,
     _event_cost,
     _exiled_to_play,
     _gives_free_casts,
@@ -240,6 +241,8 @@ PLAYED_FROM = {"hand": "", "gy": "@gy", "playable": "@exiled"}
 class CastsBuilder(AttachmentsBuilder):
     _cost_sacrifice: tuple[Any] | None = None
     """The filter of the creature the graveyard cast being built sacrifices, when its cost does."""
+    _entry_paid: str | None = None
+    """The card the cast being built discards as its permanent enters (`entry_discard_casts`), "" for none; None outside it."""
 
     """Casts and land plays."""
 
@@ -614,6 +617,27 @@ class CastsBuilder(AttachmentsBuilder):
         finally:
             self._cost_sacrifice = None
 
+    def entry_discard_casts(self, side: str, name: str, definition: Mapping[str, Any], suffix: str,
+                            reads: list[tuple[str, Expr]], extra: list[tuple[str, Expr]], mana_cost: Any, where: Any, *,
+                            zone: str, after: str, card: str | None) -> None:
+        """A permanent whose controller discards a card as it enters, or it goes to the graveyard instead
+        (`_entry_discard`): one cast per card of my hand it accepts (any card of the opponent's), and one that discards
+        none, whose permanent never enters."""
+        cards = [c for c, d in sorted(self.definitions[side].items()) if c not in self.pieces[side] and c not in self.faces[side]
+                 and self._matches(d, where)] if side == "me" else ["a card"]
+        gone = self.net.place(f"discarded:{side}", "event", side)
+        try:
+            for given in cards:
+                self._entry_paid = given
+                named = [(f"hand:{side}:{given}", const(1))] if side == "me" else []
+                self.cast(side, name, definition, f"{suffix}+discard:{given}", reads, [*extra, (f"hand:{side}", const(1)), *named],
+                          mana_cost, zone=zone, after=after, card=card,
+                          paid_out=[(f"gy:{side}", const(1)), (gone, const(1)), *([(f"gy:{side}:{given}", const(1))] if named else [])])
+            self._entry_paid = ""
+            self.cast(side, name, definition, f"{suffix}+discard:none", reads, extra, mana_cost, zone=zone, after=after, card=card)
+        finally:
+            self._entry_paid = None
+
     def modal_casts(self, side: str, name: str, definition: Mapping[str, Any], suffix: str,
                     reads: list[tuple[str, Expr]], extra: list[tuple[str, Expr]], mana_cost: Any,
                     choice: tuple[str, list[str], int, int], *, zone: str, after: str, card: str | None,
@@ -718,7 +742,11 @@ class CastsBuilder(AttachmentsBuilder):
             self.modal_casts(side, name, definition, suffix, reads, extra, mana_cost, choice,
                              zone=zone, after=after, card=card, kicker=kicker)
             return
-        permanent = not (_is_type(definition, "Instant") or _is_type(definition, "Sorcery"))
+        discards = _entry_discard(definition)
+        if discards is not None and self._entry_paid is None:
+            self.entry_discard_casts(side, name, definition, suffix, reads, extra, mana_cost, discards, zone=zone, after=after, card=card)
+            return
+        permanent = not (_is_type(definition, "Instant") or _is_type(definition, "Sorcery")) and self._entry_paid != ""
         quiet, always = self._quiet_places(side, name, side) if permanent and (
             self.etb.get(f"{side}:{name}") or self.etb_if.get(f"{side}:{name}")) else ([], False)
         if quiet and not always and not self._quiet:
@@ -754,6 +782,8 @@ class CastsBuilder(AttachmentsBuilder):
                         **({"faceOf": card} if card and card != name else {}),  # a face of the card `card`
                         **({"modePlayers": players} if players else {}),
                         **({"kicked": True} if self._kicked else {}),
+                        **({"discardNamed": side, "entryPaid": True} if self._entry_paid else {}),
+                        **({"discards": self._entry_paid} if self._entry_paid and side == "me" else {}),
                         **({"free": suffix.split("@free:", 1)[1].split("#")[0]} if "@free:" in suffix else {}),
                         **({"pitches": suffix.split(EXILING, 1)[1]} if EXILING in suffix else {}),
                         **({"returns": returned} if returned else {}),

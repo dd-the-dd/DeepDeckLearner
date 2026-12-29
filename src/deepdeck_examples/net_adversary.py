@@ -2617,7 +2617,7 @@ def _plan_discards(net: PetriNet, plan: Sequence[Step], step: Step | None) -> li
         return out
     move = net.transitions[plan[start].transition]
     if move.provenance.get("discardNamed") == "me" and isinstance(move.provenance.get("discards"), str):
-        out.append((_fold(_acting_card(net, move)), _fold(move.provenance["discards"]), False))  # (named by the move itself)
+        out.append((_fold(_acting_card(net, move)), _fold(move.provenance["discards"]), bool(move.provenance.get("entryPaid"))))  # (named by the move itself)
     for s in plan[start + 1:]:
         t = net.transitions[s.transition]
         if t.kind not in NOT_ACTIONS:

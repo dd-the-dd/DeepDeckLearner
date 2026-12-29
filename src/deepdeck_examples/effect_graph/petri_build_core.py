@@ -493,6 +493,8 @@ class BuilderCore:
         self.more_drawn: list[tuple[str, str, float, float]] = []
         """"If you would draw one or more cards, draw that many plus one instead" (`draws_replaced`): whose, the
         card, how many more, and with how many cards in hand at most."""
+        self.targeted: list[tuple[str, str, str, Mapping[str, Any]]] = []
+        """The triggers of a permanent on becoming a target: their place, side, card and event (`targeted_signals`)."""
         self.finders: dict[str, str] = {}
         """The owed picks (`owed_picks`) only the controller of the permanent a move targets has: whose each is."""
         self.owed_picks: dict[str, tuple[Mapping[str, Any], str, str, str]] = {}
