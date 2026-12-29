@@ -638,6 +638,57 @@ def _earthbent(rule: Mapping[str, Any]) -> Any:
     return count
 
 
+class Swap(NamedTuple):
+    """A permanent sacrificed as a card of its controller's graveyard enters, both chosen as targets (Goblin Welder)."""
+
+    leaves: Any
+    """The filter of the permanent."""
+    enters: Any
+    """The filter of the card."""
+
+
+def _swap(rule: Any) -> Swap | None:
+    """The swap an ability does, and nothing else; None for another ability."""
+    if not isinstance(rule, Mapping):
+        return None
+    done = [e for e in rule.get("effects") or [] if isinstance(e, Mapping)]
+    while len(done) == 1 and done[0].get("kind") in {"conditional", "simultaneous"} and not done[0].get("else"):
+        if done[0]["kind"] == "conditional" and "targetLegal" not in str(done[0].get("condition")):
+            return None
+        done = [e for e in done[0].get("then" if done[0]["kind"] == "conditional" else "effects") or [] if isinstance(e, Mapping)]
+    moved = next((e for e in done if e.get("kind") == "moveCards"), None)
+    gone = next((e for e in done if e.get("kind") == "sacrificePermanent"), None)
+    if len(done) != 2 or moved is None or gone is None:
+        return None
+    chosen = {str(d.get("id")): d.get("candidates") or {} for d in (rule.get("declaration") or {}).get("decisions") or []
+              if isinstance(d, Mapping) and d.get("kind") == "chooseTargets"}
+    permanent = str((gone.get("permanent") or {}).get("id"))
+    card = str((moved.get("cards") or {}).get("id"))
+    owner = {"kind": "controllerOf", "object": {"kind": "chosenTarget", "id": permanent}}
+    to = moved.get("to") or {}
+    if {permanent, card} != set(chosen) or chosen[card].get("zone") != {"kind": "graveyard", "player": owner} or \
+            to.get("kind") != "battlefield" or to.get("player") != owner or to.get("tapped") or \
+            chosen[permanent].get("kind") != "permanents" or chosen[permanent].get("controller"):
+        return None
+    return Swap(chosen[permanent].get("where"), chosen[card].get("where"))
+
+
+def _raises(definition: Mapping[str, Any]) -> bool:
+    """An Aura cast on a creature card in a graveyard, which it puts onto the battlefield and stays on (Animate Dead)."""
+    return any(isinstance(rule, Mapping) and (ability := rule.get("ability") or {}).get("kind") == "enchant" and
+               (ability.get("zone") or {}).get("kind") in {"graveyard", "anyGraveyard"} and "Creature" in str(ability.get("where"))
+               for rule in definition.get("rules") or [])
+
+
+def _sacrifices_linked(definition: Mapping[str, Any]) -> bool:
+    """"When this leaves the battlefield, that creature's controller sacrifices it": the one it is on."""
+    return any(isinstance(rule, Mapping) and rule.get("kind") == "triggeredAbility" and
+               (rule.get("event") or {}).get("kind") == "permanentLeftBattlefield" and
+               any(isinstance(e, Mapping) and e.get("kind") == "sacrificePermanent" and
+                   (e.get("permanent") or {}).get("kind") == "linkedObject" for e in rule.get("effects") or [])
+               for rule in definition.get("rules") or [])
+
+
 def _bends_earth(node: Any) -> bool:
     if not isinstance(node, Mapping):
         return False

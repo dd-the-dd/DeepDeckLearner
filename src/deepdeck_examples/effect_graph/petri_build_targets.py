@@ -20,6 +20,7 @@ from .petri_combat import defender_of
 from .petri_ir import (
     OPTIONAL_EFFECTS,
     OWN_REMOVALS,
+    Swap,
     _castable_from_exile,
     _counted_value,
     _flicker,
@@ -197,7 +198,7 @@ class TargetsBuilder(CountersBuilder):
         an opponent's creature: `expand_targets`."""
         targets = [p for p in picks if p[1] == "target"]
         grants = [p for p in picks if p[1] == "grant"]
-        out = self._expand_picked(base, [p for p in picks if p[1] not in {"target", "grant", "ownLand", "discard"}])
+        out = self._expand_alternatives(base, [p for p in picks if p[1] not in {"target", "grant", "ownLand", "discard"}])
         if any(p[1] == "ownLand" for p in picks):
             out = [variant for t in out for variant in self._own_land_returns(t)]
         for owner in sorted({p[2] for p in picks if p[1] == "discard"}):
@@ -1386,6 +1387,71 @@ class TargetsBuilder(CountersBuilder):
                         provenance={**base.provenance, "target": name, "effect": effect,
                                     **({"picks": card} if again else {})}))
         return out
+
+    def swap_variants(self, base: Transition, swap: Swap) -> list[Transition]:
+        """A swap (`_swap`): a variant per permanent of a player's the filter keeps, wherever it is on the battlefield,
+        and per card of that player's graveyard, which enters under its control. No move without both (CR 602.2b)."""
+        out: list[Transition] = []
+        for q in self.net.players:
+            leaving: list[tuple[str, str, str, list[tuple[str, Expr]], list[tuple[str, Expr]]]] = []
+            for (owner, kind), info in sorted(self.net.kinds.items()):
+                if owner != q or kind in UNKNOWN_KINDS or not self.kind_accepts(self.definition_of(q, kind, info), info, swap.leaves):
+                    continue
+                to = owner_of(q, kind)
+                buried = [(f"gy:{to}", const(1)), (f"gy:{to}:{info['card']}", const(1))] if info.get("cardCopy") else []
+                leaving += [(kind, zone, str(info.get("card") or kind), [(f"creatures:{q}", const(1))], buried)
+                            for zone in BATTLEFIELD_ZONES]
+            for name, definition in sorted(self.definitions[q].items()):
+                if _is_type(definition, "Creature") or not self._matches(definition, swap.leaves):
+                    continue
+                counts = [(f"{place}:{q}", const(1)) for card_type, place in (("Land", "lands"), ("Artifact", "artifacts"))
+                          if _is_type(definition, card_type)]
+                buried = [] if name in self.pieces[q] else [(f"gy:{q}", const(1)), (f"gy:{q}:{name}", const(1))]
+                leaving += [(name, zone, name, counts, buried) for zone in ("bf", "tapped")]
+            entering = [(name, definition) for name, definition in sorted(self.definitions[q].items())
+                        if name not in self.pieces[q] and not _is_type(definition, "Instant") and not _is_type(definition, "Sorcery")
+                        and self._matches(definition, swap.enters)]
+            for kind, zone, gone, counts, buried in leaving:
+                if f"{zone}:{q}:{kind}" not in self.net.places:
+                    continue
+                for name, definition in entering:
+                    out.append(replace(
+                        base, id=f"{base.id}@{kind}{'' if zone == 'bf' else '@' + zone}:{name}{'' if q == base.side else ':theirs'}",
+                        label=f"{base.label}: {gone} for {name}", reads=list(base.reads), guards=list(base.guards),
+                        resets=list(base.resets), transfers=list(base.transfers),
+                        inputs=[*base.inputs, (f"{zone}:{q}:{kind}", const(1)), (f"perms:{q}", const(1)), *counts,
+                                (f"gy:{q}:{name}", const(1)), (f"gy:{q}", const(1))],
+                        outputs=[*base.outputs, *buried, *self.enter_arcs(q, name, definition)],
+                        provenance={**base.provenance, "target": kind, "effect": "sacrificePermanent", "picks": f"{gone}+{name}"}))
+        return out
+
+    def _expand_alternatives(self, base: Transition, picks: list[tuple[Mapping[str, Any], str, str]]) -> list[Transition]:
+        """The cards one choice may take from more than one player's zone ("a creature card from a graveyard",
+        Reanimate): a variant per card of each, mine first. Another choice of the same move is not taken, and said."""
+        def where_from(pick: tuple[Mapping[str, Any], str, str]) -> tuple[str, str, str]:
+            return str(pick[0].get("provenance", {}).get("path", "")), pick[1], pick[2]
+
+        ways = [p for p in picks if where_from(p) == where_from(picks[0])]
+        for _, source, target in picks:
+            if len(ways) < len(picks) and (source, target) not in {p[1:] for p in ways}:
+                self.net.unclassified[f"pick:{source}->{target}:another"] += 1
+        if len(ways) < 2 or ways[0][1] not in {"graveyard", "exile"}:
+            return self._expand_picked(base, picks)
+        said = Counter(self.net.unclassified)
+        found: dict[str, Transition] = {}
+        for way in ways:
+            owner = str(way[0]["from"]).split(":")[1]
+            for t in self._expand_picked(base, [way]):
+                if t.id == base.id:
+                    continue  # no card of that player's matches
+                found[t.id if t.id not in found else f"{t.id}:{owner}"] = t if t.id not in found else \
+                    replace(t, id=f"{t.id}:{owner}")
+        if not found:
+            return [base]
+        for key in [k for k in self.net.unclassified if k.endswith(":noMatch")]:
+            self.net.unclassified[key] = said[key]  # one of the players has such a card
+        self.net.unclassified += Counter()
+        return list(found.values())
 
     def _expand_picked(self, base: Transition, picks: list[tuple[Mapping[str, Any], str, str]]) -> list[Transition]:
 

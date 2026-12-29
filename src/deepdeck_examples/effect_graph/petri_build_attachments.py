@@ -13,7 +13,7 @@ from dataclasses import replace
 from typing import Any
 
 from .petri_build_zones import ZonesBuilder
-from .petri_ir import _is_type, _number
+from .petri_ir import _is_type, _number, _raises, _sacrifices_linked
 from .petri_kinds import (
     LIFE_ON_DAMAGE,
     RESTRICTIONS,
@@ -120,6 +120,8 @@ class AttachmentsBuilder(ZonesBuilder):
         entered this turn (`new`). An Aura that gives nothing the net reads: `_link_variants`."""
         if _enchants_land(self.definitions.get(side, {}).get(name) or {}):
             return self.land_attach_variants(base, side, name)
+        if _raises(self.definitions.get(side, {}).get(name) or {}):
+            return self._raise_variants(base, side, name)
         attached = getattr(self, "attached", {}).get(f"{side}:{name}")
         if (side, name) in self.net.equipment or _is_type(self.definitions.get(side, {}).get(name) or {}, "Equipment"):
             return [base]  # an Equipment enters attached to nothing (`equipment_moves`)
@@ -194,6 +196,23 @@ class AttachmentsBuilder(ZonesBuilder):
                     generic=base.generic, max_fires=base.max_fires, provenance=provenance,
                 ))
         return out or [base]
+
+    def _raise_variants(self, base: Transition, side: str, name: str) -> list[Transition]:
+        """An Aura that puts the creature card it enchants onto the battlefield (`_raises`): the cast that takes that
+        card (its enter trigger's pick) leaves the Aura on it. With no card to enchant it cannot be cast (CR 303.4a)."""
+        put = next(((q, kind) for place, _ in base.outputs for zone, _, rest in [place.partition(":")] if zone in {"new", "bf"}
+                    for q, _, kind in [rest.partition(":")] if (q, kind) in self.net.kinds and kind != name), None)
+        if put is None:
+            return []
+        q, kind = put
+        self._linked_sacrifice(side, name, q, kind)  # its place, before `sacrifices_asked`
+        power, toughness = self._aura_bonus(side, name, q, kind)
+        link = self.net.place(f"enchants:{side}:{name}:{q}:{kind}", "rule", side)
+        return [replace(
+            base, inputs=list(base.inputs), reads=list(base.reads), guards=list(base.guards), resets=list(base.resets),
+            transfers=list(base.transfers), provenance={**base.provenance, "enchants": kind}, outputs=[
+                *base.outputs, (link, const(1)), *([(f"boost:{q}:{kind}", carried_const(power))] if power else []),
+                *([(f"tough:{q}:{kind}", carried_const(toughness))] if toughness else [])])]
 
     def _link_variants(self, base: Transition, side: str, name: str) -> list[Transition]:
         """An Aura that gives its creature nothing the net reads but watches it ("when enchanted
@@ -446,6 +465,7 @@ class AttachmentsBuilder(ZonesBuilder):
             pairs[owner].append(place)
         for place in sorted(p for p in self.net.places if p.startswith("enchants:")):
             _, side, aura, q, kind = place.split(":", 4)
+            linked = self._linked_sacrifice(side, aura, q, kind)
             left = Lin(1.0, tuple((1.0, p, False) for p in (*(f"{zone}:{q}:{kind}" for zone in held),
                                                           *pairs.get((q, kind), []))), floor=-1e9)
             there = Least(const(1), tokens(f"bf:{side}:{aura}"))
@@ -467,8 +487,15 @@ class AttachmentsBuilder(ZonesBuilder):
                 f"falls:{side}:{aura}:{q}:{kind}:protection", "fall", side, aura,
                 f"{aura} falls off {kind} (protection from its colour)", urgent=True,
                 inputs=[(place, const(1)), (f"bf:{side}:{aura}", there), (f"perms:{side}", there)],
-                outputs=[*buried, *([(f"boost:{q}:{kind}", carried_const(-power))] if power else []),
+                outputs=[*buried, *linked, *([(f"boost:{q}:{kind}", carried_const(-power))] if power else []),
                          *([(f"tough:{q}:{kind}", carried_const(-toughness))] if toughness else [])]))
+
+    def _linked_sacrifice(self, side: str, aura: str, q: str, kind: str) -> list[tuple[str, Expr]]:
+        """The creature an Aura that has left was on is sacrificed (`_sacrifices_linked`): asked at once (`sacReq:`),
+        with no answer to the trigger in between."""
+        if (q, kind) not in self.net.kinds or not _sacrifices_linked(self.definitions.get(side, {}).get(aura) or {}):
+            return []
+        return [(self.net.place(f"sacReq:{q}:{kind}", "rule", q), const(1))]
 
     def _aura_bonus(self, side: str, aura: str, q: str, kind: str) -> tuple[float, float]:
         """The power and toughness an Aura gives the creature of a kind it enchants: its own
@@ -519,7 +546,7 @@ class AttachmentsBuilder(ZonesBuilder):
                     f"unattach:{side}:{aura}:{q}:{holder}", "fall", side, aura, label, urgent=True, guards=[gone],
                     inputs=[(place, const(1))],
                     outputs=[(f"boost:{q}:{holder}", carried_const(-power)),
-                             (f"tough:{q}:{holder}", carried_const(-toughness))]))
+                             (f"tough:{q}:{holder}", carried_const(-toughness)), *self._linked_sacrifice(side, aura, q, holder)]))
 
     def attach_to_entered(self, t: Transition, place: str, side: str, name: str, index: int, where: Any,
                           optional: bool) -> None:
