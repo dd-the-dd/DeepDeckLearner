@@ -14,7 +14,7 @@ from . import numbers
 from .graph import other
 from .petri_build_core import _counters_entered_with
 from .petri_build_legends import LegendsBuilder
-from .petri_build_processes import ProcessesBuilder
+from .petri_build_wards import WardsBuilder
 from .petri_ir import (
     _animation,
     _counter_lock,
@@ -44,7 +44,7 @@ from .petri_turn import add_control_net
 from .petri_zones import COMBAT_ZONES
 
 
-class NetBuilder(ProcessesBuilder, LegendsBuilder):
+class NetBuilder(WardsBuilder, LegendsBuilder):
     """Compiles two decklists (with their Engine `rules`) into a `PetriNet`, through the v1 graph."""
 
     def graveyards_exiled(self) -> None:
@@ -269,6 +269,7 @@ class NetBuilder(ProcessesBuilder, LegendsBuilder):
         self.graveyard_enter_returns()
         self.until_returns()
         self.draws_at_once()
+        self.targeting_paid()
         self.discard_requests()
         self.put_back_requests()
         self.look_requests()

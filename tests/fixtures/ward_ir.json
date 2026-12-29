@@ -1,0 +1,498 @@
+{
+ "cards": {
+  "Reality Smasher": {
+   "name": "Reality Smasher",
+   "typeLine": "Creature — Eldrazi",
+   "manaCost": "{4}{C}",
+   "power": "5",
+   "toughness": "5",
+   "rules": [
+    {
+     "abilities": [
+      {
+       "kind": "trample"
+      },
+      {
+       "kind": "haste"
+      }
+     ],
+     "kind": "keywordAbilityGroup",
+     "source": {
+      "kind": "self"
+     }
+    },
+    {
+     "effects": [
+      {
+       "cost": {
+        "kind": "discardCard",
+        "where": null
+       },
+       "id": "unlessPayment0",
+       "kind": "tryPayCost",
+       "player": {
+        "kind": "controllerOf",
+        "object": {
+         "kind": "triggeringStackObject"
+        }
+       }
+      },
+      {
+       "condition": {
+        "decisionId": "unlessPayment0",
+        "kind": "costWasPaid",
+        "required": true,
+        "value": false
+       },
+       "else": [],
+       "kind": "conditional",
+       "then": [
+        {
+         "kind": "counterSpell",
+         "spell": {
+          "kind": "triggeringStackObject"
+         }
+        }
+       ]
+      }
+     ],
+     "event": {
+      "kind": "becameTarget",
+      "object": {
+       "kind": "self"
+      },
+      "targetingStackObject": {
+       "controller": {
+        "kind": "opponentsOf",
+        "player": {
+         "kind": "controllerOf",
+         "object": {
+          "kind": "self"
+         }
+        }
+       },
+       "kind": "stackItems",
+       "where": {
+        "kind": "isSpell"
+       }
+      }
+     },
+     "kind": "triggeredAbility",
+     "source": {
+      "kind": "self"
+     }
+    }
+   ]
+  },
+  "Kappa Cannoneer": {
+   "name": "Kappa Cannoneer",
+   "typeLine": "Artifact Creature — Turtle Warrior",
+   "manaCost": "{5}{U}",
+   "power": "4",
+   "toughness": "4",
+   "rules": [
+    {
+     "ability": {
+      "kind": "improvise"
+     },
+     "kind": "keywordAbility",
+     "source": {
+      "kind": "self"
+     }
+    },
+    {
+     "ability": {
+      "cost": {
+       "kind": "payMana",
+       "manaCost": "{4}"
+      },
+      "kind": "ward"
+     },
+     "kind": "keywordAbility",
+     "source": {
+      "kind": "self"
+     }
+    },
+    {
+     "effects": [
+      {
+       "count": {
+        "kind": "integer",
+        "value": 1
+       },
+       "counter": "+1/+1",
+       "kind": "putCounters",
+       "permanent": {
+        "kind": "self"
+       }
+      },
+      {
+       "duration": {
+        "kind": "untilEndOfCurrentTurn"
+       },
+       "keyword": "cantBeBlocked",
+       "kind": "grantKeyword",
+       "object": {
+        "kind": "self"
+       }
+      }
+     ],
+     "event": {
+      "events": [
+       {
+        "kind": "enterBattlefield",
+        "object": {
+         "kind": "self"
+        }
+       },
+       {
+        "excludeSource": true,
+        "kind": "permanentEntered",
+        "player": {
+         "kind": "controllerOf",
+         "object": {
+          "kind": "self"
+         }
+        },
+        "where": {
+         "kind": "cardTypeContains",
+         "value": "Artifact"
+        }
+       }
+      ],
+      "kind": "oneOf"
+     },
+     "kind": "triggeredAbility",
+     "source": {
+      "kind": "self"
+     }
+    }
+   ]
+  },
+  "Hexing Squelcher": {
+   "name": "Hexing Squelcher",
+   "typeLine": "Creature — Goblin Sorcerer",
+   "manaCost": "{1}{R}",
+   "power": "2",
+   "toughness": "2",
+   "rules": [
+    {
+     "activeWhile": {
+      "kind": "inZone",
+      "object": {
+       "kind": "self"
+      },
+      "zone": {
+       "kind": "stack"
+      }
+     },
+     "kind": "staticAbility",
+     "modifiers": [
+      {
+       "kind": "cantBeCountered",
+       "object": {
+        "kind": "self"
+       }
+      }
+     ],
+     "source": {
+      "kind": "self"
+     }
+    },
+    {
+     "ability": {
+      "cost": {
+       "amount": {
+        "kind": "integer",
+        "value": 2
+       },
+       "kind": "payLife"
+      },
+      "kind": "ward"
+     },
+     "kind": "keywordAbility",
+     "source": {
+      "kind": "self"
+     }
+    },
+    {
+     "activeWhile": {
+      "kind": "inZone",
+      "object": {
+       "kind": "self"
+      },
+      "zone": {
+       "kind": "battlefield"
+      }
+     },
+     "kind": "staticAbility",
+     "modifiers": [
+      {
+       "kind": "cantBeCountered",
+       "objects": {
+        "controller": {
+         "kind": "controllerOf",
+         "object": {
+          "kind": "self"
+         }
+        },
+        "kind": "spells"
+       }
+      }
+     ],
+     "source": {
+      "kind": "self"
+     }
+    },
+    {
+     "activeWhile": {
+      "kind": "inZone",
+      "object": {
+       "kind": "self"
+      },
+      "zone": {
+       "kind": "battlefield"
+      }
+     },
+     "kind": "staticAbility",
+     "modifiers": [
+      {
+       "cost": {
+        "amount": {
+         "kind": "integer",
+         "value": 2
+        },
+        "kind": "payLife"
+       },
+       "kind": "grantWard",
+       "objects": {
+        "controller": {
+         "kind": "controllerOf",
+         "object": {
+          "kind": "self"
+         }
+        },
+        "excludeSource": true,
+        "kind": "permanents",
+        "where": {
+         "kind": "cardTypeContains",
+         "value": "Creature"
+        }
+       }
+      }
+     ],
+     "source": {
+      "kind": "self"
+     }
+    }
+   ]
+  },
+  "Lightning Bolt": {
+   "name": "Lightning Bolt",
+   "typeLine": "Instant",
+   "manaCost": "{R}",
+   "rules": [
+    {
+     "declaration": {
+      "decisions": [
+       {
+        "candidates": {
+         "kind": "anyTarget"
+        },
+        "id": "targetDamageable",
+        "kind": "chooseTargets",
+        "maximum": 1,
+        "minimum": 1
+       }
+      ],
+      "kind": "castingDeclaration"
+     },
+     "effects": [
+      {
+       "amount": {
+        "kind": "integer",
+        "value": 3
+       },
+       "kind": "dealDamage",
+       "recipient": {
+        "id": "targetDamageable",
+        "kind": "chosenTarget"
+       },
+       "source": {
+        "kind": "self"
+       }
+      }
+     ],
+     "kind": "spellAbility",
+     "source": {
+      "kind": "self"
+     }
+    }
+   ]
+  },
+  "Flametongue Kavu": {
+   "name": "Flametongue Kavu",
+   "typeLine": "Creature — Kavu",
+   "manaCost": "{3}{R}",
+   "power": "4",
+   "toughness": "2",
+   "rules": [
+    {
+     "declaration": {
+      "decisions": [
+       {
+        "candidates": {
+         "kind": "permanents",
+         "where": {
+          "kind": "cardTypeContains",
+          "value": "Creature"
+         }
+        },
+        "id": "targetPermanent",
+        "kind": "chooseTargets",
+        "maximum": 1,
+        "minimum": 1
+       }
+      ],
+      "kind": "castingDeclaration"
+     },
+     "effects": [
+      {
+       "amount": {
+        "kind": "integer",
+        "value": 4
+       },
+       "kind": "dealDamage",
+       "recipient": {
+        "id": "targetPermanent",
+        "kind": "chosenTarget"
+       },
+       "source": {
+        "kind": "self"
+       }
+      }
+     ],
+     "event": {
+      "kind": "enterBattlefield",
+      "object": {
+       "kind": "self"
+      }
+     },
+     "kind": "triggeredAbility",
+     "source": {
+      "kind": "self"
+     }
+    }
+   ]
+  },
+  "Walking Ballista": {
+   "name": "Walking Ballista",
+   "typeLine": "Artifact Creature — Construct",
+   "manaCost": "{X}{X}",
+   "power": "0",
+   "toughness": "0",
+   "rules": [
+    {
+     "event": {
+      "kind": "wouldEnterBattlefield",
+      "object": {
+       "kind": "self"
+      }
+     },
+     "kind": "replacementEffect",
+     "replacement": [
+      {
+       "count": {
+        "decisionId": "xValue",
+        "kind": "decisionResult"
+       },
+       "counter": "+1/+1",
+       "kind": "putEnteringCounters"
+      }
+     ],
+     "source": {
+      "kind": "self"
+     }
+    },
+    {
+     "costs": [
+      {
+       "kind": "payMana",
+       "manaCost": "{4}"
+      }
+     ],
+     "declaration": {
+      "decisions": [],
+      "kind": "castingDeclaration"
+     },
+     "effects": [
+      {
+       "count": {
+        "kind": "integer",
+        "value": 1
+       },
+       "counter": "+1/+1",
+       "kind": "putCounters",
+       "permanent": {
+        "kind": "self"
+       }
+      }
+     ],
+     "kind": "activatedAbility",
+     "source": {
+      "kind": "self"
+     }
+    },
+    {
+     "costs": [
+      {
+       "count": {
+        "kind": "integer",
+        "value": 1
+       },
+       "counter": "+1/+1",
+       "kind": "removeCounters",
+       "permanent": {
+        "kind": "self"
+       }
+      }
+     ],
+     "declaration": {
+      "decisions": [
+       {
+        "candidates": {
+         "kind": "anyTarget"
+        },
+        "id": "targetDamageable",
+        "kind": "chooseTargets",
+        "maximum": 1,
+        "minimum": 1
+       }
+      ],
+      "kind": "castingDeclaration"
+     },
+     "effects": [
+      {
+       "amount": {
+        "kind": "integer",
+        "value": 1
+       },
+       "kind": "dealDamage",
+       "recipient": {
+        "id": "targetDamageable",
+        "kind": "chosenTarget"
+       },
+       "source": {
+        "kind": "self"
+       }
+      }
+     ],
+     "kind": "activatedAbility",
+     "source": {
+      "kind": "self"
+     }
+    }
+   ]
+  }
+ }
+}

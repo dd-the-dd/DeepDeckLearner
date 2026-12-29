@@ -1002,6 +1002,28 @@ def _unless_paid(rule: Mapping[str, Any]) -> Mapping[str, Any] | None:
     return cost if isinstance(cost, Mapping) else None
 
 
+SPELL, ACTIVATED, TRIGGERED = "isSpell", "isActivatedAbility", "isTriggeredAbility"
+
+
+def _counter_unless(rule: Mapping[str, Any]) -> tuple[Mapping[str, Any], frozenset[str]] | None:
+    """The cost of "becomes the target of a spell or ability an opponent controls, counter it unless its controller
+    pays", and what it watches; None for any other rule."""
+    event = rule.get("event") or {}
+    effects = [e for e in rule.get("effects") or [] if isinstance(e, Mapping)]
+    if event.get("kind") != "becameTarget" or (event.get("object") or {}).get("kind") != "self" or event.get("turnOrdinal") or \
+            len(effects) != 2 or effects[0].get("kind") != "tryPayCost" or effects[1].get("kind") != "conditional":
+        return None
+    by = event.get("targetingStackObject") or {}
+    condition, then = effects[1].get("condition") or {}, effects[1].get("then") or []
+    if (by.get("controller") or {}).get("kind") != "opponentsOf" or condition.get("kind") != "costWasPaid" or \
+            condition.get("value") is not False or condition.get("decisionId") != effects[0].get("id") or effects[1].get("else") or \
+            len(then) != 1 or then[0].get("kind") not in {"counterSpell", "counterStackObject"} or \
+            "'triggeringStackObject'" not in repr(then[0]):
+        return None
+    asked = frozenset(n for n in (SPELL, ACTIVATED, TRIGGERED) if f"'{n}'" in repr(by.get("where")))
+    return effects[0].get("cost") or {}, asked or frozenset({SPELL, ACTIVATED, TRIGGERED})
+
+
 def _counters_abilities(definition: Mapping[str, Any]) -> bool:
     """A spell that counters a triggered ability (Stifle, Consign to Memory)."""
     for rule in definition.get("rules") or []:
