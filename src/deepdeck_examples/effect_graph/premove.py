@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import contextlib
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from .comparator import Divergence, compare, favourable, view
 from .petri import STEPS, PetriNet
@@ -71,12 +71,21 @@ class Plan:
                 return point
         return None
 
-    def played(self) -> None:
-        """The point found last is done. Once it is a play, nothing is refused any more: a move put off for
+    def played(self, floated: str | None = None) -> None:
+        """The point found last is done, or only the mana move `floated` its steps begin with: the rest of them is then
+        still to do, with that mana there. Once it is a play, nothing is refused any more: a move put off for
         it (a land after a creature) may be as good as a pass now, and is weighed again if the policy
         still wants it. A move refused for a pass stays refused, since a pass brings nothing new."""
         if self.index < len(self.points) and self.points[self.index].kind == PLAY:
             self.refused.clear()
+            point = self.points[self.index]
+            at = next((i for i, step in enumerate(point.steps) if step.transition == floated), None)
+            if floated is not None and at is not None and self.net.enabled(point.marking, self.net.transitions[floated]):
+                step = point.steps[at]
+                left = (replace(step, times=step.times - 1),) if step.times > 1 else ()
+                self.points[self.index] = Point(PLAY, self.net.settle(self.net.fire(point.marking, floated)),
+                                                (*point.steps[:at], *left, *point.steps[at + 1:]))
+                return
         self.index += 1
 
     def _off(self, point: Point, observed: Mapping[str, float], skip: tuple[str, ...]) -> list[Divergence]:

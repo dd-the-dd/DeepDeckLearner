@@ -415,6 +415,32 @@ def _counter_lock(rule: Mapping[str, Any]) -> str | None:
     return str(right.get("counter"))
 
 
+def _free_lock(rule: Mapping[str, Any]) -> str | None:
+    """"Whenever a player casts a spell, if no mana was spent to cast it, counter that spell" (Lavinia, Vexing Bauble): `any`;
+    "if no colored mana was spent" (Void Mirror): `colored`."""
+    event, effects, condition = rule.get("event") or {}, rule.get("effects") or [], rule.get("condition") or {}
+    if rule.get("kind") != "triggeredAbility" or event.get("kind") != "spellCast" or event.get("where") or len(effects) != 1 or \
+            not isinstance(effects[0], Mapping) or effects[0].get("kind") != "counterSpell" or \
+            (effects[0].get("spell") or {}).get("kind") != "triggeringStackObject" or \
+            condition.get("kind") != "compare" or condition.get("operator") not in {"==", "<="} or \
+            condition.get("right") != {"kind": "integer", "value": 0}:
+        return None
+    asked: list[Any] = []
+
+    def spent(node: Any) -> bool:
+        if not isinstance(node, Mapping):
+            return False
+        if node.get("kind") == "add":
+            return spent(node.get("left")) and spent(node.get("right"))
+        asked.append(node.get("symbol"))
+        return node.get("kind") == "manaSpentToCast" and (node.get("spell") or {}).get("kind") == "triggeringSpell" and \
+            not set(node) - {"kind", "spell", "symbol"}
+
+    if not spent(condition.get("left")):
+        return None
+    return "any" if asked == [None] else "colored" if sorted(map(str, asked)) == sorted("WUBRG") else None
+
+
 def _counted_value(where: Any) -> tuple[str, Any] | None:
     """"With mana value equal to the number of charge counters on this": the counter, and the rest of the filter."""
     parts = [w for w in where.get("operands") or [] if isinstance(w, Mapping)] if isinstance(where, Mapping) and \
@@ -1153,6 +1179,20 @@ def _own_counter(node: Any) -> str | None:
     if not isinstance(on, Mapping) or on.get("kind") != "self" or not counter or counter in OWN_COUNTERS_ELSEWHERE:
         return None
     return counter
+
+
+def _counters_put_before(rules: Any, path: str) -> dict[str, float]:
+    """The counters an ability has put on its own permanent when the effect at `path` happens (CR 608.2c, in the order
+    written): "put a burden counter on it, then draw a card for each burden counter on it" counts the new one."""
+    at = re.match(r"rules\[(\d+)\]\.effects\[(\d+)\]", path)
+    if at is None or not isinstance(rules, Sequence) or int(at.group(1)) >= len(rules) or not isinstance(rules[int(at.group(1))], Mapping):
+        return {}
+    out: dict[str, float] = {}
+    for effect in (rules[int(at.group(1))].get("effects") or [])[:int(at.group(2))]:
+        counter = _own_counter(effect)
+        if counter is not None and effect["kind"] == "putCounters" and (effect.get("count") or {}).get("kind") == "integer":
+            out[counter] = out.get(counter, 0.0) + _number(effect["count"].get("value"))
+    return out
 
 
 def _mana_value(definition: Mapping[str, Any]) -> float:

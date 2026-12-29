@@ -58,6 +58,7 @@ from oracle_ai.decision_choices import LOOP_SHORTCUT_ITERATIONS, PROPOSE_LOOP_SH
 
 from .card_sets import admits
 from .effect_graph.combat_search import CombatSearch
+from .effect_graph.comparator import ON_BATTLEFIELD
 from .effect_graph.holdings import Holdings
 from .effect_graph.petri_ir import _dig, _wished
 from .effect_graph.petri_marking import ONCE_PER_TURN_FLAGS
@@ -1018,6 +1019,28 @@ class TurnTreeAgent(NetValueAgent):
 
     async def _offered(self, decision: Decision, net: PetriNet, steps: Sequence[Step]) -> list[Action] | None:
         """The Engine's actions for a line's first move: its card is opened first when nothing is listed."""
+        self._floated = None
+        actions = await self._asked_for(decision, net, steps)
+        if actions:
+            return actions
+        # The Engine pays with what taps, or sacrifices itself, for mana. The mana the line makes any other way (a Spirit
+        # Guide exiled from the hand) is made first, on its own; what it is for is played with it floating. A card the
+        # Engine lets me play, but not with these targets or modes, lacks no mana: nothing is given up for it.
+        if not _short_of_mana(decision, net, self.planner._action_step(net, steps)):
+            return None
+        for made in given_mana(net, steps):
+            t = net.transitions[made.transition]
+            if decision.deferred:
+                for card in _sources(decision, net, t):
+                    if await decision.open(card.id):
+                        break
+            if found := self.planner._matching(decision, net, Step(made.transition)):
+                self._floated = made.transition
+                self.value_counters["mana.first"] += 1
+                return found[:1]
+        return None
+
+    async def _asked_for(self, decision: Decision, net: PetriNet, steps: Sequence[Step]) -> list[Action] | None:
         step = self.planner._action_step(net, steps) if decision.deferred else None
         if step is None or net.transitions[step.transition].kind in PASSES:
             return self.planner._action_for(decision, net, steps)
@@ -1042,10 +1065,18 @@ class TurnTreeAgent(NetValueAgent):
             return "pass", "Pass"
         step = self.planner._action_step(net, line.steps) if decision.deferred else None
         if step is not None:
-            move = net.transitions[step.transition]
-            return move.id.split("~")[0], move.label or move.id
+            return self._key(net, line)
         actions = self.planner._action_for(decision, net, line.steps)
+        if not actions and any(self.planner._matching(decision, net, Step(s.transition)) for s in given_mana(net, line.steps)):
+            return self._key(net, line)  # (its mana is made first)
         return (str(actions[0].id), actions[0].label or str(actions[0].id)) if actions else None
+
+    def _key(self, net: PetriNet, line: Line) -> tuple[str, str] | None:
+        step = self.planner._action_step(net, line.steps)
+        if step is None:
+            return None
+        move = net.transitions[step.transition]
+        return move.id.split("~")[0], move.label or move.id
 
     def _unlined(self, decision: Decision, seat: _Seat, lines: Sequence[Line]) -> list[tuple[Any, str]]:
         """The cards of my hand that stay in play (with their kind) and that no line starts with, each name once; a
@@ -1638,6 +1669,7 @@ class TurnTreeAgent(NetValueAgent):
         idle = max((li.value for li in lines if self._waits(seat.net, li)), default=choice.standing if choice else 0.0)
         unread = [] if decision.deferred else self._unread(decision, seat, marking, lines, idle)
         actions: list[Action] = []
+        missed: list[dict[str, Any]] = []
         played: Line | None = None
         for line in ranked:
             if best is None and line.value < idle:
@@ -1648,6 +1680,7 @@ class TurnTreeAgent(NetValueAgent):
                 played, actions = line, list(found)
                 break
             self.value_counters["score.unmapped"] += 1
+            missed.append({"line": line.label, "value": round(line.value, 4), "why": decision.refusal})
         if decision.deferred:
             opened = decision.raw
             other = await self._unread_offered(decision, seat, marking, lines, idle, played.value if played is not None else idle)
@@ -1676,7 +1709,8 @@ class TurnTreeAgent(NetValueAgent):
             "nothing has a better score"
         self._explanation = {"kind": decision.kind, "choice": label, "reason": f"{label}: {said}",
                              "netPlan": {"model": V5, **({"winShare": choice.explain()} if choice is not None else {}),
-                                         "unread": [[round(v, 4), a[0].label] for v, a in unread]}}
+                                         "unread": [[round(v, 4), a[0].label] for v, a in unread],
+                                         **({"notOffered": missed} if missed else {})}}
         return out
 
     def _unread(self, decision: Decision, seat: _Seat, marking: Mapping[str, float], lines: Sequence[Line],
@@ -1894,6 +1928,34 @@ class TurnTreeAgent(NetValueAgent):
             except (KeyError, ValueError):
                 continue
         return max(found, key=lambda x: x[:2])[2] if found else None
+
+
+def _short_of_mana(decision: Decision, net: PetriNet, step: Step | None) -> bool:
+    """Whether the lack of mana may be why the Engine does not offer this move."""
+    if step is None:
+        return False
+    if decision.deferred:
+        return decision.refusal in {"noLegalAction", "illegalNumber"}
+    cards = {str(card.id) for card in _sources(decision, net, net.transitions[step.transition])}
+    return not any(str(a.raw.get("cardInstanceId")) in cards for a in decision.actions)
+
+
+def given_mana(net: PetriNet, steps: Sequence[Step]) -> list[Step]:
+    """The mana a line makes before its first move with something else than the source itself: a card of the hand, other
+    permanents tapped or given up, a counter put on the source. The Engine does not pay with it by itself. What a sacrifice names no place for (which
+    creature goes) is not told by the net: it is left out."""
+    out: list[Step] = []
+    for step in steps:
+        t = net.transitions[step.transition]
+        if t.kind != "mana":
+            break
+        took = [(p.split(":", 2), w) for p, w in t.inputs if p.count(":") >= 2 and p.split(":")[0] in (*ON_BATTLEFIELD, "hand")]
+        own = [zone in ON_BATTLEFIELD and w.constant() == 1 and _names(t.card) & _names(
+            str((net.kinds.get((side, kind)) or {}).get("card") or kind)) for (zone, side, kind), w in took]
+        counted = any(p.startswith("pctr:") for p, _ in t.outputs)
+        if took and (len(took) > 1 or not all(own) or counted):
+            out.append(step)
+    return out
 
 
 def _sources(decision: Decision, net: PetriNet, move: Transition) -> list[Any]:

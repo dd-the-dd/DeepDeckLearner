@@ -68,6 +68,12 @@ describe("Pixi local-seat projection", () => {
     expect(bear).toMatchObject({ chosenValues: [], name: "Grizzly Bears" });
     expect(scene.events).toBe(events);
   });
+  test("a player carries their pool and their sources, for the watched table", () => {
+    const players = [{ key: "a", role: "ai", zones: { manaPool: { B: 3 }, manaSources: { ready: 1, total: 4 } } }, { key: "b", role: "ai", zones: {} }];
+    const scene = pixiScene({ players } as never, {}, "global", "spectator");
+    expect(scene.players[0]).toMatchObject({ mana: [{ amount: 3, symbol: "B" }], manaSources: { ready: 1, total: 4 } });
+    expect(scene.players[1]).toMatchObject({ mana: [], manaSources: null });
+  });
   test("a finished game's scene names its winner for the outcome banner and the to-play tag", () => {
     const players = [
       { key: "a", name: "Ada", role: "ai", zones: {} },
