@@ -123,6 +123,137 @@
      }
     }
    ]
+  },
+  "Cabal Pit": {
+   "name": "Cabal Pit",
+   "typeLine": "Land",
+   "rules": [
+    {
+     "costs": [
+      {
+       "kind": "tap",
+       "object": {
+        "kind": "self"
+       }
+      }
+     ],
+     "effects": [
+      {
+       "kind": "addMana",
+       "mana": "{B}",
+       "player": {
+        "kind": "controllerOf",
+        "object": {
+         "kind": "self"
+        }
+       }
+      },
+      {
+       "amount": {
+        "kind": "integer",
+        "value": 1
+       },
+       "kind": "dealDamage",
+       "recipient": {
+        "kind": "controllerOf",
+        "object": {
+         "kind": "self"
+        }
+       },
+       "source": {
+        "kind": "self"
+       }
+      }
+     ],
+     "kind": "manaAbility",
+     "source": {
+      "kind": "self"
+     }
+    },
+    {
+     "activationCondition": {
+      "kind": "compare",
+      "left": {
+       "kind": "countCards",
+       "where": null,
+       "zone": {
+        "kind": "graveyard",
+        "player": {
+         "kind": "controllerOf",
+         "object": {
+          "kind": "self"
+         }
+        }
+       }
+      },
+      "operator": ">=",
+      "right": {
+       "kind": "integer",
+       "value": 7
+      }
+     },
+     "costs": [
+      {
+       "kind": "payMana",
+       "manaCost": "{B}"
+      },
+      {
+       "kind": "tap",
+       "object": {
+        "kind": "self"
+       }
+      },
+      {
+       "kind": "sacrificePermanent",
+       "permanent": {
+        "kind": "self"
+       }
+      }
+     ],
+     "declaration": {
+      "decisions": [
+       {
+        "candidates": {
+         "kind": "permanents",
+         "where": {
+          "kind": "cardTypeContains",
+          "value": "Creature"
+         }
+        },
+        "id": "targetPermanent",
+        "kind": "chooseTargets",
+        "maximum": 1,
+        "minimum": 1
+       }
+      ],
+      "kind": "castingDeclaration"
+     },
+     "effects": [
+      {
+       "duration": {
+        "kind": "untilEndOfCurrentTurn"
+       },
+       "kind": "modifyPowerToughness",
+       "object": {
+        "id": "targetPermanent",
+        "kind": "chosenTarget"
+       },
+       "power": {
+        "kind": "integer",
+        "value": -2
+       },
+       "toughness": {
+        "kind": "integer",
+        "value": -2
+       }
+      }
+     ],
+     "kind": "activatedAbility",
+     "source": {
+      "kind": "self"
+     }
+    }
+   ]
   }
  }
 }

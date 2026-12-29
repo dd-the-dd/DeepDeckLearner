@@ -17,8 +17,9 @@ from deepdeck_examples.effect_graph.petri import (
 )
 
 NAME = "Broadside Bombardiers"
-CARD: dict[str, Any] = json.loads(
-    (Path(__file__).parent / "fixtures" / "attacked_this_turn_ir.json").read_text(encoding="utf-8"))["cards"][NAME]
+CARDS: dict[str, dict[str, Any]] = json.loads(
+    (Path(__file__).parent / "fixtures" / "attacked_this_turn_ir.json").read_text(encoding="utf-8"))["cards"]
+CARD, PIT = CARDS[NAME], CARDS["Cabal Pit"]
 BEAR = {"name": "Bear", "typeLine": "Creature — Bear", "manaCost": "{G}", "power": "2", "toughness": "2", "rules": []}
 SIDES = pytest.mark.parametrize("side", ["me", "opponent"])
 
@@ -60,7 +61,7 @@ def test_only_after_it_attacked(net: PetriNet, side: str, attacker: str | None) 
     second = until(net, marking, f"{side}:main2")
     assert boasts(net, second, side) == (attacker == NAME)
     foe = "opponent" if side == "me" else "me"
-    assert not boasts(net, until(net, second, f"{foe}:main1"), side)  # another turn
+    assert not boasts(net, until(net, second, f"{foe}:upkeep"), side)  # another turn
 
 
 @pytest.mark.parametrize(("kind", "turn", "open_"), [("attackerDeclared", 3, True), ("attackerDeclared", 2, False), ("blockerDeclared", 3, False)])
@@ -76,3 +77,15 @@ def test_the_attacks_the_engine_lists(net: PetriNet, kind: str, turn: int, open_
                        {"kind": kind, "turnNumber": turn, "playerId": "p1", "cardInstanceId": "b", "detail": {}}]}
     marking = marking_from_decision(net, {"playerId": "p1", "observation": observation})
     assert bool(marking.get(f"attackedThisTurn:me:{NAME}")) == open_
+
+
+@SIDES
+@pytest.mark.parametrize(("cards", "open_"), [(6, False), (7, True)])
+def test_an_activation_with_a_target_waits_for_its_condition(side: str, cards: int, open_: bool) -> None:
+    # threshold: "activate only if there are seven or more cards in your graveyard", for the move held on the stack too
+    net = build_petri_net([PIT, BEAR] * 4, [PIT, BEAR] * 4)
+    marking = net.settle(initial_marking(net, active=side, step="main1", life=20) | {
+        f"bf:{side}:Cabal Pit": 1.0, f"lands:{side}": 1.0, f"bf:{side}:Bear": 1.0, f"creatures:{side}": 1.0, f"perms:{side}": 2.0,
+        f"mana:{side}:B": 1.0, f"mana:{side}": 1.0, f"gy:{side}": float(cards), f"gy:{side}:Bear": 3.0, f"gy:{side}:Cabal Pit": 1.0})
+    aimed = [t for t in net.enabled_transitions(marking) if t.kind == "activate" and t.side == side and t.provenance.get("target")]
+    assert bool(aimed) == open_

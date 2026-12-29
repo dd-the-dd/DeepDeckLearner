@@ -1508,10 +1508,11 @@ class StaticsBuilder(NamesBuilder):
                     guards += read
             if not guards:
                 continue
-            for t in self.net.transitions.values():
+            # the untargeted moves too: the activations with a target are held on the stack from them (`held_targets`)
+            for t in (*self.net.transitions.values(), *self.target_bases.values()):
                 if t.kind in {"activate", "mana"} and t.side == side and t.provenance.get("card") == name and \
                         t.provenance.get("ability") == index:
-                    t.guards.extend(guards)
+                    t.guards = [*t.guards, *guards]
 
     def _activation_gate(self, side: str, name: str, index: int, condition: Mapping[str, Any]) -> Guard | None:
         """The guard of one conjunct of an `activationCondition`, or None when the net cannot read it."""
