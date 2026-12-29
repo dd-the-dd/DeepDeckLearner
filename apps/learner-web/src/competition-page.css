@@ -136,6 +136,10 @@ h3.fold-heading .fold-title { font-size:17px; }
   .player-header.is-compact h1 { font-size:19px; }
   .player-header.is-compact + .player-content { padding-top:10px; }
   .competition-page { gap:10px; }
+  /* On a phone the top of the standings stays on the first screen: the errors come right after. */
+  .competition-now { gap:10px; }
+  .competition-now-main { display:contents; }
+  .competition-now .is-attention { order:1; }
   .competition-header { gap:6px 10px; }
   .competition-title { flex-basis:100%; order:-1; }
   .competition-history .competition-title h2 { font-size:21px; }
