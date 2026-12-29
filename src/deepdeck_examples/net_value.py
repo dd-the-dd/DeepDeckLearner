@@ -556,14 +556,17 @@ class NetValueAgent(Agent):
         job = self._asked(decision.game.raw, decision.player_id)
         if job is not None:
             left = WAITING * self._left()
-            known = (self._closest(key) or self._at_hand(decision)) if self.stale else None
-            if known is None or self.ahead.remaining(job) <= left and self.ahead.job_ms:
+            known = self._closest(key) if self.stale else None
+            # (one that has taken longer than that already is no closer to its end: the cards at hand are read)
+            if self.ahead.remaining(job) <= left if known is not None else self.ahead.spent(job) <= left or not self.stale:
                 with planner.clock.phase("waitNet"):
-                    self.ahead.wait(job, min(left, self._left()))
+                    self.ahead.wait(job, left)
                 self.value_counters["net.waited"] += 1
                 self._collect()
-                known = self._closest(key) or known if self.stale else None
+                known = self._closest(key) if self.stale else None
             if key not in planner._nets and key not in self._failed:
+                if known is None and self.stale:
+                    known = self._at_hand(decision)
                 if known is None:
                     raise _NoNet
                 self.value_counters["net.stale"] += 1
@@ -584,7 +587,7 @@ class NetValueAgent(Agent):
             return None
         planner = self.planner
         raw, player_id = decision.game.raw, decision.player_id
-        me = next((p for p in raw.get("players") or [] if str(p.get("id")) == player_id), {})
+        me: Mapping[str, Any] = next((p for p in raw.get("players") or [] if str(p.get("id")) == player_id), {})
         there = {face for zone in _MY_ZONES for c in me.get(zone) or [] for face in _faces(c.get("definition"))}
         shown = {face for p in raw.get("players") or [] for zone in _MY_ZONES[1:] for c in p.get(zone) or []
                  for face in _faces(c.get("definition"))}
