@@ -1,76 +1,92 @@
-"""Life lost this turn, and an Aura that only restricts its creature, read from hand-built IR."""
+"""The life a player gained, or lost, this turn, as a number and as a condition; rules as compiled."""
 
 from __future__ import annotations
 
+import json
+from pathlib import Path
 from typing import Any
 
-from deepdeck_examples.effect_graph.petri import (
-    build_petri_net,
-    initial_marking,
-    marking_from_decision,
-)
+import pytest
 
-SELF = {"kind": "self"}
-CONTROLLER = {"kind": "controllerOf", "object": SELF}
-TARGET = {"kind": "chosenTarget", "id": "targetPermanent"}
-CREATURE = {"kind": "cardTypeContains", "value": "Creature"}
-MARTYR: dict[str, Any] = {  # sacrifice it: gain life equal to the life you lost this turn
-    "name": "Martyr", "typeLine": "Creature — Cleric", "manaCost": "{W}", "power": "1", "toughness": "1",
-    "rules": [{"kind": "activatedAbility", "source": SELF,
-               "costs": [{"kind": "sacrificePermanent", "permanent": SELF}],
-               "declaration": {"kind": "castingDeclaration", "decisions": []},
-               "effects": [{"kind": "gainLife", "player": CONTROLLER,
-                            "amount": {"kind": "countEventsThisTurn", "event": "lifeLost", "measure": "amount",
-                                       "player": CONTROLLER, "where": None}}]}]}
-BEAR: dict[str, Any] = {"name": "Bear", "typeLine": "Creature — Bear", "manaCost": "{1}{G}", "power": "2",
-                        "toughness": "2", "rules": []}
-SHACKLE: dict[str, Any] = {  # Aura: enchanted creature can't attack or block
-    "name": "Shackle", "typeLine": "Enchantment — Aura", "manaCost": "{1}{W}",
-    "rules": [{"kind": "keywordAbility", "source": SELF, "ability": {"kind": "enchant", "where": CREATURE}},
-              {"kind": "staticAbility", "source": SELF,
-               "activeWhile": {"kind": "inZone", "object": SELF, "zone": {"kind": "battlefield"}},
-               "modifiers": [{"kind": "grantKeyword", "keyword": "cantBlock",
-                              "objects": {"kind": "attachedPermanent", "attachment": SELF}}]}]}
-BANISH: dict[str, Any] = {"name": "Banish", "typeLine": "Instant", "manaCost": "{1}{W}",
-                          "rules": [{"kind": "spellAbility", "source": SELF,
-                                     "declaration": {"kind": "castingDeclaration", "decisions": [
-                                         {"kind": "chooseTargets", "id": "targetPermanent", "minimum": 1,
-                                          "maximum": 1, "candidates": {"kind": "permanents", "where": CREATURE}}]},
-                                     "effects": [{"kind": "exilePermanent", "permanent": TARGET}]}]}
+from deepdeck_examples.effect_graph.petri import build_petri_net, initial_marking
+from deepdeck_examples.effect_graph.petri_net import PetriNet
+
+CARDS: dict[str, dict[str, Any]] = json.loads(
+    (Path(__file__).parent / "fixtures" / "life_this_turn_ir.json").read_text(encoding="utf-8"))["cards"]
+WURM, ALCHEMIST, STRIKER = (
+    "Voracious Wurm", "Accomplished Alchemist", "Thornfist Striker")
+SIDES = pytest.mark.parametrize("side", ["me", "opponent"])
 
 
-def test_life_lost_this_turn_counts_from_the_turn_start_and_the_read() -> None:
-    net = build_petri_net([BEAR] * 20, [MARTYR] * 20)
-    gain = dict(net.transitions["act:opponent:Martyr:0"].outputs)["lifeGained:opponent"]
-    marking = initial_marking(net, active="me", step="main1")
-    marking.update({"lifeLost:opponent": 3})
-    assert gain.value(marking) == 3  # lost since the read, this turn
-    marking["lostAtTurn:opponent"] = -2  # and 2 more before the read
-    assert gain.value(marking) == 5
-    marking.update({"lifeLost:opponent": 3, "lostAtTurn:opponent": 3})  # all of it on an earlier turn
-    assert gain.value(marking) == 0
+@pytest.fixture(scope="module")
+def net() -> PetriNet:
+    deck = [c for c in CARDS.values() if c["name"] not in {"Foolish Fate", "Rix Maadi Guildmage"} for _ in range(4)]
+    bear = {"name": "Bear", "typeLine": "Creature — Bear", "manaCost": "{G}", "power": "4", "toughness": "4", "rules": []}
+    return build_petri_net([*deck, bear], [*deck, bear])
 
 
-def test_the_reader_counts_the_life_lost_before_it_this_turn() -> None:
-    net = build_petri_net([BEAR] * 20, [MARTYR] * 20)
-    events = [{"kind": "damageDealt", "playerId": "p2", "turnNumber": 3, "detail": {"amount": 2, "combat": True}},
-              {"kind": "lifeLost", "playerId": "p2", "turnNumber": 3, "detail": {"amount": 1}},
-              {"kind": "lifeLost", "playerId": "p2", "turnNumber": 2, "detail": {"amount": 5}},
-              {"kind": "damageDealt", "playerId": "p2", "turnNumber": 3, "cardInstanceId": "c", "detail": {"amount": 4}}]
-    observation = {"turnNumber": 3, "activePlayer": 0, "step": "precombatMain", "events": events,
-                   "players": [{"id": "p1", "life": 20, "battlefield": [], "hand": [], "graveyard": [], "library": []},
-                               {"id": "p2", "life": 17, "battlefield": [], "hand": [], "graveyard": [], "library": []}]}
-    marking = marking_from_decision(net, {"playerId": "p1", "observation": observation})
-    assert marking.get("lostAtTurn:opponent") == -3
+def position(net: PetriNet, side: str, gained: float, before: float = 0, hand: str = "", **board: int) -> dict[str, float]:
+    """`gained` life gained this turn, `before` of it earlier in the game."""
+    pool = {f"mana:{side}:{c}": 4.0 for c in "WUBRG"} | {f"mana:{side}": 20.0}
+    return net.settle(initial_marking(net, active=side, step="main1", life=20) | pool | {
+        f"bf:{side}:{n.replace('_', ' ')}": float(k) for n, k in board.items()} | {
+        f"creatures:{side}": float(sum(board.values())), f"perms:{side}": float(sum(board.values())),
+        f"lifeGained:{side}": gained + before, f"gainedAtTurn:{side}": before,
+        **({f"hand:{side}": 1.0, f"hand:{side}:{hand}": 1.0} if hand else {})})
 
 
-def test_an_aura_that_only_restricts_falls_with_its_creature() -> None:
-    net = build_petri_net([SHACKLE] * 10 + [BANISH] * 10, [BEAR] * 20)
-    place = "enchants:me:Shackle:opponent:Bear"
-    assert place in net.places
-    marking = initial_marking(net, active="me", step="main1")
-    marking.update({"bf:opponent:Bear": 1, "creatures:opponent": 1, "perms:opponent": 1, "bf:me:Shackle": 1,
-                    "perms:me": 1, place: 1, "hand:me:Banish": 1, "hand:me": 1, "mana:me": 2, "mana:me:W": 1})
-    banish = next(t for t in net.transitions if t.startswith("cast:me:Banish@Bear") and "~" not in t)
-    after = net.settle(net.fire(net.settle(marking), banish))
-    assert not after.get("bf:me:Shackle") and after.get("gy:me") == 2  # Banish and the Aura
+def cast(net: PetriNet, marking: dict[str, float], side: str, card: str) -> dict[str, float]:
+    move = next(t for t in net.enabled_transitions(marking) if t.kind == "cast" and t.side == side and t.card == card)
+    after = net.settle(net.fire(marking, move))
+    if any(p.startswith("held:") and v for p, v in after.items()):  # on the stack: nobody answers, it resolves
+        after = net.settle(net.fire(after, next(t for t in net.transitions.values() if t.id.endswith("~resolve") and net.enabled(after, t))))
+    return after
+
+
+@SIDES
+@pytest.mark.parametrize(("gained", "before", "lost"), [(0, 0, 0), (0, 5, 0), (1, 0, 3), (2, 5, 3)])
+def test_an_effect_only_once_life_was_gained(side: str, gained: int, before: int, lost: int) -> None:
+    # "destroy target creature. If you gained life this turn, that creature's controller loses 3 life"
+    foe = "opponent" if side == "me" else "me"
+    bear = {"name": "Bear", "typeLine": "Creature — Bear", "manaCost": "{G}", "power": "4", "toughness": "4", "rules": []}
+    net = build_petri_net([CARDS["Foolish Fate"], bear] * 4, [CARDS["Foolish Fate"], bear] * 4)
+    marking = position(net, side, gained, before, "Foolish Fate") | {f"bf:{foe}:Bear": 1.0, f"creatures:{foe}": 1.0, f"perms:{foe}": 1.0}
+    after = cast(net, marking, side, "Foolish Fate")
+    assert after.get(f"lifeLost:{foe}", 0) == lost
+
+
+@SIDES
+@pytest.mark.parametrize(("gained", "before"), [(3, 0), (2, 4), (0, 4)])
+def test_a_creature_enters_with_the_life_gained(net: PetriNet, side: str, gained: int, before: int) -> None:
+    after = cast(net, position(net, side, gained, before, WURM), side, WURM)
+    assert after.get(f"boost:{side}:{WURM}", 0) == gained and after.get(f"tough:{side}:{WURM}", 0) == gained
+
+
+@SIDES
+@pytest.mark.parametrize(("gained", "before"), [(3, 0), (2, 4)])
+def test_as_much_mana_as_life_gained(net: PetriNet, side: str, gained: int, before: int) -> None:
+    marking = position(net, side, gained, before, Accomplished_Alchemist=1)
+    made = [net.fire(marking, t)[f"mana:{side}"] - marking[f"mana:{side}"] for t in net.enabled_transitions(marking)
+            if t.kind == "mana" and t.side == side and t.card == ALCHEMIST and t.provenance.get("ability") == 1]
+    assert made and set(made) == {gained}
+
+
+@SIDES
+@pytest.mark.parametrize(("gained", "before", "more"), [(1, 0, 1), (0, 3, 0)])
+def test_a_static_as_long_as_life_was_gained(net: PetriNet, side: str, gained: int, before: int, more: int) -> None:
+    marking = position(net, side, gained, before, Thornfist_Striker=1)
+    assert any(p.startswith(f"on:{side}:{STRIKER}") and v for p, v in marking.items()) == bool(more)
+
+
+@SIDES
+def test_the_count_starts_again_each_turn(net: PetriNet, side: str) -> None:
+    marking = position(net, side, 3)
+    turn = next(t for t in net.transitions.values() if t.kind == "pass" and any(p == f"gainedAtTurn:{side}" for p, _ in t.outputs))
+    after = {**marking, **{p: 0.0 for p in turn.resets}}
+    for place, weight in turn.outputs:
+        after[place] = after.get(place, 0.0) + weight.value(marking)
+    assert after[f"lifeGained:{side}"] - after[f"gainedAtTurn:{side}"] == 0
+
+
+def test_nothing_of_it_is_left_unread(net: PetriNet) -> None:
+    assert not any("lifeGained" in k or k in {"staticCondition:compare", "condition:compare"} for k in net.unclassified)

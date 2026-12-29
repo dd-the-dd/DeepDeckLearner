@@ -847,6 +847,13 @@ class BuilderCore:
                     else None
                 if q is not None:
                     return Lin(0.0, ((1.0, f"lifeLost:{q}", False), (-1.0, f"lostAtTurn:{q}", False)), floor=0.0)
+            if kind in {"lifeGainedThisTurn", "lifeLostThisTurn"} and (quantity.get("player") or {}).get("kind") in {
+                    "controllerOf", "you", "opponentsOf", "opponent"}:
+                # what a player gained, or lost, less what they had when the turn started
+                q = self._player_side(quantity["player"], side)
+                counted, before = ("lifeGained", "gainedAtTurn") if kind == "lifeGainedThisTurn" else ("lifeLost", "lostAtTurn")
+                since = self.net.place(f"{before}:{q}", "rule", q, conserved=False)
+                return Lin(0.0, ((1.0, f"{counted}:{q}", False), (-1.0, since, False)), floor=0.0)
             if kind == "countEventsThisTurn" and quantity.get("event") == "damageDealt" and quantity.get("measure") == "amount" \
                     and not quantity.get("where") and (quantity.get("player") or {}).get("kind") in {"controllerOf", "opponentsOf"}:
                 # the damage dealt to a player this turn (`damage_dealt`), which is not all the life they lost
