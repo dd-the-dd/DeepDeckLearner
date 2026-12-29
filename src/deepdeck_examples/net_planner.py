@@ -89,11 +89,17 @@ as the state the Engine shows it in (`_permanent_state`): an attacker is attacki
 after its combat damage."""
 
 
+def _given_as_cost(t: Transition) -> str | None:
+    """The kind of the permanent the move gives up: sacrificed, or returned to its owner's hand as a cost."""
+    kind = t.provenance.get("sacrifices") or t.provenance.get("returnsCost")
+    return kind if isinstance(kind, str) else None
+
+
 def _sacrificed_state(t: Transition) -> str | None:
-    """The state the move's sacrifice (`sacrifices`) takes its permanent in: the zone of its
+    """The state the move's sacrifice (`_given_as_cost`) takes its permanent in: the zone of its
     input place `<zone>:<side>:<kind>` (`SACRIFICED_STATES`). None when it sacrifices nothing."""
-    kind = t.provenance.get("sacrifices")
-    if not isinstance(kind, str):
+    kind = _given_as_cost(t)
+    if kind is None:
         return None
     own = f"{t.side or 'me'}:{kind}"
     zones = [zone for zone, _, rest in (place.partition(":") for place, _ in t.inputs)
@@ -522,7 +528,7 @@ class NetPlannerAgent(Agent):
 
     def _match_actions(self, decision: Decision, net: PetriNet, step: Step) -> list[Action]:
         t = net.transitions[step.transition]
-        sacrificed = t.provenance.get("sacrifices")
+        sacrificed = _given_as_cost(t)
         info = net.kinds.get(("me", sacrificed)) if isinstance(sacrificed, str) else None
         self._sacrifice = str((info or {}).get("card") or sacrificed) if sacrificed else None
         self._sacrifice_state = _sacrificed_state(t) if sacrificed else None

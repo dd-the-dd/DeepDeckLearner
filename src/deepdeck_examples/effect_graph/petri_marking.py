@@ -360,6 +360,11 @@ def marking_from_decision(net: PetriNet, decision: Mapping[str, Any], *,
             creature = "Creature" in str(definition.get("typeLine") or "")
             if creature and f"bf:{side}:{name}{RETURNED_AS}" in net.places and _types_set(definition, "Creature"):
                 name, creature = name + RETURNED_AS, False  # returned as no creature (`returned_as`)
+            # a land or an artifact turned into a creature: the Engine writes "Creature" in its type line, but no
+            # kind has its bare name (`Forest+earth`, `animated_variants`); it is read below, not as an unknown one
+            turned = creature and (side, name) not in net.kinds and any(
+                (side, name + suffix) in net.kinds for suffix in (EARTH, ANIMATED))
+            creature = creature and not turned
             owner = str(card.get("owner") or "")
             stolen = bool(owner) and owner != str(card.get("controller") or owner) and (side, f"stolen:{name}") in net.kinds
             kind = f"stolen:{name}" if stolen else \
@@ -379,10 +384,11 @@ def marking_from_decision(net: PetriNet, decision: Mapping[str, Any], *,
                 kind = f"{kind} [-1]"  # returned with its -1/-1 counter (persist)
             engine_stats = stats.get(str(card.get("instanceId") or ""))
             # a noncreature permanent the Engine shows with a power is a creature now (`_animation`)
-            animated = not creature and isinstance(engine_stats, Mapping) and "currentPower" in engine_stats \
-                and (side, name + ANIMATED) in net.kinds
-            if not creature and plus_on and (side, name + EARTH) in net.kinds:
-                kind, creature = name + EARTH, True  # an earthbent land
+            animated = not creature and (side, name + ANIMATED) in net.kinds and \
+                (turned or isinstance(engine_stats, Mapping) and "currentPower" in engine_stats)
+            earthbent = not creature and (side, name + EARTH) in net.kinds and bool(plus_on or turned and not animated)
+            if earthbent:
+                kind, creature = name + EARTH, True  # an earthbent land, whatever counters it has left
             elif animated:
                 kind, creature = name + ANIMATED, True
             elif not creature and f"fresh:{side}:{name}" in net.places and \
@@ -460,8 +466,8 @@ def marking_from_decision(net: PetriNet, decision: Mapping[str, Any], *,
                 if card_type in str(definition.get("typeLine") or card.get("typeLine") or "") and \
                         not (card_type == "Creature" and name.endswith(RETURNED_AS)):
                     marking[f"{count}:{side}"] += 1
-            if animated:
-                marking[f"creatures:{side}"] += 1
+            if creature and (animated or earthbent) and not turned:
+                marking[f"creatures:{side}"] += 1  # its type line does not say it
             if named_by[side, name]:
                 chosen = _chosen_name(card, definition, observation)
                 told = next((p for p in named_by[side, name] if _same_card(p.split(":", 3)[3], chosen)), None)
