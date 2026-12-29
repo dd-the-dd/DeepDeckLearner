@@ -1,42 +1,29 @@
-import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type Dispatch, type ReactNode, type SetStateAction } from 'react';
 import AgentPicker from './AgentPicker';
 import { defaultAgentChoice, latestGeneralAgent, mastersDeck } from './agent-choices';
 import AsyncActionButton from './AsyncActionButton';
-import ConfirmPanel from './ConfirmPanel';
 import { agentOptionValue, agentUnavailable, formatAgents, parseAgentOption, playbookSuffix, supportsPlaybookVariant, type PlaybookChoice } from './playbook-variant';
-import PlaySettings, { DEFAULT_MATCH_LIMIT, DEFAULT_PLAY_SETTINGS, MATCH_LIMITS, matchLimitLabel, playSettingsPayload } from './PlaySettings';
+import PlaySettings, { DEFAULT_MATCH_LIMIT, DEFAULT_PLAY_SETTINGS, playSettingsPayload } from './PlaySettings';
 import { DeckArtwork } from './DeckVisuals';
 import DeckLegalityNotice from './DeckLegalityNotice';
 import { isFlaggedDeck } from './deck-readiness';
 import DeckTagSeries from './DeckTagSeries';
 import { DRAFT_TAG, allTags, tagClass } from './deck-library';
 import './deck-library.css';
-import { agentOptions, bracketLayout, drawDistinct, reseededLayout, seededRandom, type BracketNode, type EntrantOption } from './competition-helpers';
+import { agentOptions, drawDistinct, seededRandom, type EntrantOption } from './competition-helpers';
 import HelpTip from './HelpTip';
-import { hasTranslations, inEnglish, readEnglishNames, saveEnglishNames } from './entrant-translation';
-import { EntrantBadge } from './PlayerPortrait';
+import { readEnglishNames, saveEnglishNames } from './entrant-translation';
+import CompetitionPage from './CompetitionPage';
+import { Skeleton } from './CompetitionParts';
+import { COMPETITION_FORMATS, competitionLabel } from './competition-labels';
 import { ParticipantKindPicker, ParticipantDeckPicker } from './ParticipantPicker';
 import Notice from './Notice';
 import FormatPicker from './FormatPicker';
 import { formatLabel, isBestOfThree, seatCount, type DeckFormat } from './deck-search';
 import EmptyState from './EmptyState';
-import { ApiError, controlLocalCompetition, retryCompetitionMatch, endCompetitionMatch, disqualifyCompetitionEntrant, setCompetitionMatchLimit, setCompetitionParallelMatches, createLocalCompetition, deleteLocalCompetition, loadJob, loadLocalCompetition, loadLocalCompetitions, loadStatus, planLocalCompetition, watchRoute,
-  type CompetitionEntrant, type CompetitionMatch, type CompetitionPlan, type CompetitionStanding, type DeckSummary, type Job, type LocalCompetition, type LocalCompetitionKind, type ProgrammaticAgent, type Range } from './api';
+import { COMPETITION_CARDS_PATH, createLocalCompetition, loadCompetitionCards, loadStatus, planLocalCompetition, watchRoute,
+  type CompetitionCard, type CompetitionPlan, type DeckSummary, type Job, type LocalCompetition, type LocalCompetitionKind, type ProgrammaticAgent, type Range } from './api';
 
-export const COMPETITION_FORMATS: Array<{id: LocalCompetitionKind; name: string; description: string}> = [
-  {id: 'single', name: 'Single elimination', description: 'One loss eliminates an entrant. Winners advance through a seeded bracket.'},
-  {id: 'double', name: 'Double elimination', description: 'A winners bracket and a losers bracket. Two losses eliminate an entrant. The grand final resets if the undefeated finalist loses.'},
-  {id: 'round_robin', name: 'Round robin', description: 'Everyone faces everyone. Choose one or several legs; the final standings determine the winner.'},
-  {id: 'round_robin_cut', name: 'Round robin → playoffs', description: 'Everyone faces everyone first. The highest-ranked entrants qualify and their standings seed a single-elimination bracket.'},
-  {id: 'swiss', name: 'Swiss', description: 'A fixed number of rounds, paired by similar match points. Nobody is eliminated. Repeat opponents are avoided where possible.'},
-  {id: 'swiss_cut', name: 'Swiss → playoffs', description: 'A fixed number of Swiss rounds, paired by similar match points, with repeat opponents avoided where possible. The highest-ranked entrants qualify and their Swiss standings seed a single-elimination bracket.'},
-  {id: 'loss_limit', name: 'Elimination after N losses', description: 'Entrants keep playing until they reach your loss limit. The last remaining entrant wins. This is not a traditional double-elimination bracket.'},
-  {id: 'groups_cut', name: 'Groups → playoffs', description: 'Play within balanced seeded groups, then qualify the best entrants in each group for playoffs.'},
-  {id: 'random_season', name: 'Random season', description: 'Opponents are independent of standings. Legacy uses rounds; Commander uses a match quota per player, with balanced four-player tables and optional byes.'},
-  {id: 'random_season_cut', name: 'Random season → playoffs', description: 'Play a season against random opponents, then use its standings to seed the playoffs.'},
-];
-const label = (kind: LocalCompetitionKind) => COMPETITION_FORMATS.find(f => f.id === kind)?.name ?? kind;
-const stageLabel: Record<string, string> = { winners: 'Winners bracket', losers: 'Losers bracket', final: 'Grand final', round_robin: 'Round robin', swiss: 'Swiss rounds', loss_limit: 'Survival rounds', groups: 'Group matches', season: 'Season matches' };
 /** `manual`: the agent was chosen on the row, so a new Default agent leaves it as it is. */
 type DraftEntrant = { key: number; agent_id: string; deck_id: string; name: string; kind?: 'human' | 'agent'; playbook?: PlaybookChoice; manual?: boolean };
 type Pilot = { agent: ProgrammaticAgent; playbook: PlaybookChoice };
@@ -76,28 +63,36 @@ export function CompetitionSize({plan}: {plan: CompetitionPlan}) {
   </div>;
 }
 
-export function CompetitionBuilder({ agents, decks = [], refreshDecks, engineUrl, ready, onCreated, onStartEngine, enginePreparing = false, engineError }: { agents: ProgrammaticAgent[]; decks?: DeckSummary[]; refreshDecks?: () => void | Promise<void>; engineUrl: string; ready: boolean; onCreated: (competition: LocalCompetition) => void; onStartEngine?: () => Promise<void>; enginePreparing?: boolean; engineError?: string }) {
-  const [format, setFormat] = useState<DeckFormat>('legacy');
+/** The form's answers, kept by the app while the form is closed; forgotten once it created its competition. */
+export type CompetitionDraft = Map<string, unknown>;
+function useDraftState<T>(draft: CompetitionDraft | undefined, key: string, initial: T): [T, Dispatch<SetStateAction<T>>] {
+  const [value, setValue] = useState<T>(() => draft?.has(key) ? draft.get(key) as T : initial);
+  useEffect(() => { draft?.set(key, value); }, [draft, key, value]);
+  return [value, setValue];
+}
+
+export function CompetitionBuilder({ draft, agents, decks = [], refreshDecks, engineUrl, ready, onCreated, onStartEngine, enginePreparing = false, engineError }: { draft?: CompetitionDraft; agents: ProgrammaticAgent[]; decks?: DeckSummary[]; refreshDecks?: () => void | Promise<void>; engineUrl: string; ready: boolean; onCreated: (competition: LocalCompetition) => void; onStartEngine?: () => Promise<void>; enginePreparing?: boolean; engineError?: string }) {
+  const [format, setFormat] = useDraftState<DeckFormat>(draft, 'format', 'legacy');
   const eligible = formatAgents(agents, format);
   const available = eligible.filter(a => !agentUnavailable(a));
-  const [kind, setKind] = useState<LocalCompetitionKind>('single');
-  const [name, setName] = useState('My local competition');
-  const [entrants, setEntrants] = useState<DraftEntrant[]>([]);
-  const [seeding, setSeeding] = useState('random');
-  const [legs, setLegs] = useState(1);
-  const [rounds, setRounds] = useState<string | null>(null);
-  const [allowSeasonByes, setAllowSeasonByes] = useState(false);
-  const [losses, setLosses] = useState(3);
-  const [cut, setCut] = useState<string | null>(null);
-  const [groups, setGroups] = useState(2);
-  const [qualifiers, setQualifiers] = useState(1);
-  const [playoffWins, setPlayoffWins] = useState(1);
-  const [reseed, setReseed] = useState(true);
-  const [seedAdvantage, setSeedAdvantage] = useState(true);
-  const [officialTiebreakers, setOfficialTiebreakers] = useState(false);
+  const [kind, setKind] = useDraftState<LocalCompetitionKind>(draft, 'kind', 'single');
+  const [name, setName] = useDraftState(draft, 'name', 'My local competition');
+  const [entrants, setEntrants] = useDraftState<DraftEntrant[]>(draft, 'entrants', []);
+  const [seeding, setSeeding] = useDraftState(draft, 'seeding', 'random');
+  const [legs, setLegs] = useDraftState(draft, 'legs', 1);
+  const [rounds, setRounds] = useDraftState<string | null>(draft, 'rounds', null);
+  const [allowSeasonByes, setAllowSeasonByes] = useDraftState(draft, 'allowSeasonByes', false);
+  const [losses, setLosses] = useDraftState(draft, 'losses', 3);
+  const [cut, setCut] = useDraftState<string | null>(draft, 'cut', null);
+  const [groups, setGroups] = useDraftState(draft, 'groups', 2);
+  const [qualifiers, setQualifiers] = useDraftState(draft, 'qualifiers', 1);
+  const [playoffWins, setPlayoffWins] = useDraftState(draft, 'playoffWins', 1);
+  const [reseed, setReseed] = useDraftState(draft, 'reseed', true);
+  const [seedAdvantage, setSeedAdvantage] = useDraftState(draft, 'seedAdvantage', true);
+  const [officialTiebreakers, setOfficialTiebreakers] = useDraftState(draft, 'officialTiebreakers', false);
   const [engineBusy, setEngineBusy] = useState(false);
-  const [settings, setSettings] = useState({...DEFAULT_PLAY_SETTINGS, matchLimit: DEFAULT_MATCH_LIMIT});
-  const chosenMatchLimit = useRef<string|null>(null);
+  const [settings, setSettings] = useDraftState(draft, 'settings', {...DEFAULT_PLAY_SETTINGS, matchLimit: DEFAULT_MATCH_LIMIT});
+  const chosenMatchLimit = useRef<string|null>(draft?.get('chosenMatchLimit') as string | undefined ?? null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const errorNotice = useRef<HTMLElement>(null);
@@ -107,14 +102,14 @@ export function CompetitionBuilder({ agents, decks = [], refreshDecks, engineUrl
       errorNotice.current?.scrollIntoView?.({block: 'nearest'});
     }
   }, [error]);
-  const [randomCount, setRandomCount] = useState(4);
+  const [randomCount, setRandomCount] = useDraftState(draft, 'randomCount', 4);
   const [fieldNote, setFieldNote] = useState('');
   /** Tags the decks of the field must carry (any of them); none, every deck may enter. */
-  const [chosenTags, setChosenTags] = useState<string[]>([]);
+  const [chosenTags, setChosenTags] = useDraftState<string[]>(draft, 'chosenTags', []);
   const [defaultAgents, setDefaultAgents] = useState(readDefaultAgents);
   const defaultChoice = parseAgentOption(defaultAgents[format] ?? '');
   const general = latestGeneralAgent(available);
-  const [includeFlagged, setIncludeFlagged] = useState(false);
+  const [includeFlagged, setIncludeFlagged] = useDraftState(draft, 'includeFlagged', false);
   /** The Default agent a picker value names: the chosen agent, none for Automatic, else the latest general agent. */
   function preferredPilot(value: string): Pilot | null {
     const choice = parseAgentOption(value);
@@ -335,6 +330,7 @@ export function CompetitionBuilder({ agents, decks = [], refreshDecks, engineUrl
         official_tiebreakers: officialTiebreakers, include_flagged_decks: includeFlagged, ...(deckTags.length ? {deck_tags: deckTags} : {}),
         engine_url: engineUrl, ...playSettingsPayload(settings, hasHuman, seatCount(format)),
       });
+      draft?.clear();
       onCreated(competition);
     } catch (reason) { setError(reason instanceof Error ? reason.message : 'Could not create the competition.'); }
     finally { setBusy(false); }
@@ -393,7 +389,7 @@ export function CompetitionBuilder({ agents, decks = [], refreshDecks, engineUrl
         <button type="button" className="entrant-remove" aria-label={`Remove entrant ${index + 1}`} onClick={() => setEntrants(current => current.filter(item => item.key !== p.key))}>Remove</button>
         {openIssues.has(p.key) && <div className="entrant-issues" id={`entrant-issues-${p.key}`}>{entrantDecks(p).map(deck => <DeckLegalityNotice key={deck.id} legality={deck.legality} name={deck.name} />)}</div>}</li>;})}</ol>
     </section>
-    <PlaySettings value={settings} onChange={next=>{if(next.matchLimit!==settings.matchLimit)chosenMatchLimit.current=next.matchLimit;setSettings(next);}} hasHuman={hasHuman} seats={seatCount(format)} />
+    <PlaySettings value={settings} onChange={next=>{if(next.matchLimit!==settings.matchLimit){chosenMatchLimit.current=next.matchLimit;draft?.set('chosenMatchLimit',next.matchLimit);}setSettings(next);}} hasHuman={hasHuman} seats={seatCount(format)} />
     {flaggedDecks.length > 0 && <p className="muted entrant-issue-count" role="status">{flaggedDecks.length} deck{flaggedDecks.length === 1 ? '' : 's'} with {flaggedDecks.some(d => d.legality?.status === 'illegal') ? 'errors or warnings' : 'warnings'}: open the icon on an entrant to see details.</p>}
     {validation && <p id="competition-start-validation" className="competition-validation" role="status">{validation}</p>}
     <section className="launch-bar"><div><strong>{expected}</strong>{plan && <CompetitionSize plan={plan} />}{planError && <small role="status">Size estimate unavailable: {planError}</small>}<small>{ready ? 'Engine ready' : 'Engine status will be checked before starting'}</small><small>Keep the app open. Errors pause the competition; completed results remain saved.</small></div><AsyncActionButton className="launch-button" loading={busy} loadingLabel="Creating competition…" aria-describedby={validation ? 'competition-start-validation' : undefined} onClick={() => void launch()}>Start competition</AsyncActionButton></section>
@@ -401,395 +397,37 @@ export function CompetitionBuilder({ agents, decks = [], refreshDecks, engineUrl
   </div>;
 }
 
-/** What an AI entrant plays (its pilot's technical name, under its memorable name), marking what
- * was drawn at random when the competition started. */
-export function EntrantDraw({entrant}: {entrant?: CompetitionEntrant}) {
-  if (!entrant || entrant.kind === 'human') return null;
-  if (!(entrant.randomAgent || entrant.randomDeck)) return entrant.pilotName && entrant.pilotName !== entrant.name ? <small className="entrant-draw">{entrant.pilotName}</small> : null;
-  const agent = entrant.agentName ?? entrant.agent_id;
-  return <small className="entrant-draw">{entrant.randomAgent ? `Random agent: ${agent}` : agent}{entrant.deckName ? ` · ${entrant.randomDeck ? 'random deck: ' : ''}${entrant.deckName}` : ''}</small>;
-}
-
-/** An entrant's "⋯": it opens on the actions, so none of them reads as the entrant's status. */
-function EntrantOptions({name, onDisqualify}: {name: string; onDisqualify: () => void}) {
-  const [open, setOpen] = useState(false);
-  if (!open) return <button type="button" className="standing-options" aria-label={`Options for ${name}`} aria-expanded={false} title="Options" onClick={() => setOpen(true)}>⋯</button>;
-  return <button type="button" autoFocus className="standing-disqualify" aria-label={`Disqualify ${name}`} title="Give every match they have left to the opponent" onBlur={() => setOpen(false)} onKeyDown={event => { if (event.key === 'Escape') setOpen(false); }} onClick={() => { setOpen(false); onDisqualify(); }}>Disqualify…</button>;
-}
-
-const showConfirm = (cell: HTMLElement | null) => cell?.scrollIntoView?.({block: 'nearest'});
-/** `confirm` opens right under the entrant it is about: above a long table nobody would see it. */
-function Standings({rows, people, onDisqualify, confirm}: {rows: CompetitionStanding[]; people?: Map<string, CompetitionEntrant>; onDisqualify?: (id: string) => void; confirm?: {id: string; panel: ReactNode}}) {
-  return <div className="competition-table-scroll"><table className="competition-standings"><thead><tr><th>Rank</th><th>Entrant</th><th>W–L–D</th><th>Points</th><th>Games</th><th>Byes</th><th title="Game-win percentage">Game %</th><th title="Opponents’ match-win percentage">Opp. match %</th><th title="Opponents’ game-win percentage">Opp. game %</th></tr></thead><tbody>{rows.map(r => <Fragment key={r.id}><tr><td>{r.rank}</td><th scope="row"><EntrantBadge name={r.name} persona={people?.get(r.id)?.persona}><EntrantDraw entrant={people?.get(r.id)} /></EntrantBadge>{people?.get(r.id)?.disqualified ? <span className="slot-badge disqualified">Disqualified</span> : onDisqualify && <EntrantOptions name={r.name} onDisqualify={() => onDisqualify(r.id)} />}</th><td>{r.wins}–{r.losses}–{r.draws}</td><td><strong>{r.points}</strong></td><td>{r.gameWins}–{r.gameLosses}</td><td>{r.byes}</td><td>{(r.gwp * 100).toFixed(1)}%</td><td>{(r.omw * 100).toFixed(1)}%</td><td>{(r.ogw * 100).toFixed(1)}%</td></tr>{confirm?.id === r.id && <tr className="standing-confirm"><td colSpan={9} ref={showConfirm}>{confirm.panel}</td></tr>}</Fragment>)}</tbody></table></div>;
-}
-
-
-const isBye = (node: BracketNode) => node.match?.status === 'bye';
-const ordinal = (n: number) => `${n}${n % 100 >= 11 && n % 100 <= 13 ? 'th' : ['th', 'st', 'nd', 'rd'][n % 10] ?? 'th'}`;
-/** How a reseeded pairing was made: the k-th best surviving seed meets the k-th worst. */
-const reseedPairing = (index: number) => index === 0 ? 'Best seed vs worst seed' : `${ordinal(index + 1)} best vs ${ordinal(index + 1)} worst`;
-
-type BracketEdge = {from: string; to: string; slot?: number; advanced: boolean};
-/** Each feeder line: from a match to the seat its winner takes in the next match. A bye draws no
- * box; a bye fed by an earlier match passes that feeder straight on to the match after it. */
-function bracketEdges(columns: BracketNode[][]): BracketEdge[] {
-  const edges: BracketEdge[] = [];
-  const add = (child: BracketNode, target: BracketNode, slot?: number) => {
-    if (isBye(child)) { child.children.forEach(feeder => add(feeder, target, slot)); return; }
-    const winner = child.match?.winner;
-    edges.push({from: child.key, to: target.key, slot, advanced: !!winner && ['done', 'bye', 'skipped'].includes(child.match!.status) && !!target.match?.players.includes(winner)});
-  };
-  for (const node of columns.flat()) if (!isBye(node)) node.children.forEach(child => add(child, node, child.slot));
-  return edges.sort((a, b) => Number(a.advanced) - Number(b.advanced));
-}
-
-type DrawnEdge = BracketEdge & {d: string};
-/** A bracket stage.
- * Fixed bracket: every match's winner already knows its next match, so a line leaves each match
- * level with the rule between its two players and ends in the middle of the seat its winner takes.
- * A match fed by one real match and one bye shifts so that seat sits level with its feeder.
- * Reseeded playoff: the next pairing is not known before a round ends, so there are no lines; the
- * boxes sit level with the boxes they follow, each says which seeds it pairs, and a rule separates
- * the rounds. */
-export function BracketStage({matches, tableSize = 2, extend = false, reseeded = false, seedOf = () => Infinity, title, renderMatch}: {matches: CompetitionMatch[]; tableSize?: number; extend?: boolean; reseeded?: boolean; seedOf?: (player: string) => number; title: (round: number, last: boolean) => string; renderMatch: (match: CompetitionMatch, pairing?: string) => ReactNode}) {
-  const {columns, rounds, rows} = reseeded ? reseededLayout(matches, {seedOf, tableSize, extend}) : bracketLayout(matches, {tableSize, extend});
-  const edges = reseeded ? [] : bracketEdges(columns);
-  const root = useRef<HTMLDivElement>(null);
-  const [drawn, setDrawn] = useState<DrawnEdge[]>([]);
-  const signature = JSON.stringify(edges) + columns.flat().map(n => `${n.key}:${n.start}-${n.end}`).join(',');
-  useLayoutEffect(() => {
-    const box = root.current;
-    if (!box) return;
-    const draw = () => {
-      const origin = box.getBoundingClientRect();
-      const card = (key: string) => box.querySelector<HTMLElement>(`.bracket-slot[data-match="${CSS.escape(key)}"] > .competition-match, .bracket-slot[data-match="${CSS.escape(key)}"] > article`);
-      const seats = (el: HTMLElement) => [...el.querySelectorAll<HTMLElement>(':scope > [data-slot]')].map(seat => seat.getBoundingClientRect());
-      // The middle of a match: the rule between its two players (or the middle of its seats).
-      const middle = (el: HTMLElement) => {
-        const r = seats(el);
-        if (r.length === 2) return (r[0].bottom + r[1].top) / 2 - origin.top;
-        const rect = r.length ? {top: r[0].top, bottom: r[r.length - 1].bottom} : el.getBoundingClientRect();
-        return (rect.top + rect.bottom) / 2 - origin.top;
-      };
-      const seat = (el: HTMLElement, slot?: number) => {
-        const rect = slot === undefined ? undefined : seats(el)[slot];
-        return rect ? (rect.top + rect.bottom) / 2 - origin.top : middle(el);
-      };
-      box.querySelectorAll<HTMLElement>('.bracket-slot > .competition-match, .bracket-slot > article').forEach(el => { el.style.transform = ''; });
-      const byTarget = new Map<string, BracketEdge[]>();
-      for (const edge of edges) byTarget.set(edge.to, [...byTarget.get(edge.to) ?? [], edge]);
-      // Left to right, so a shifted match's own line leaves from where it now sits.
-      for (const node of columns.flat().sort((a, b) => a.column - b.column)) {
-        const feeders = byTarget.get(node.key) ?? [];
-        const el = card(node.key), from = feeders[0] && card(feeders[0].from);
-        if (feeders.length !== 1 || feeders[0].slot === undefined || !el || !from) continue;
-        const slotBox = el.parentElement!.getBoundingClientRect(), rect = el.getBoundingClientRect();
-        const wanted = middle(from) - seat(el, feeders[0].slot);
-        const shift = Math.max(slotBox.top - rect.top, Math.min(slotBox.bottom - rect.bottom, wanted));
-        if (shift) el.style.transform = `translateY(${shift.toFixed(1)}px)`;
-      }
-      setDrawn(edges.flatMap(edge => {
-        const from = card(edge.from), to = card(edge.to);
-        if (!from || !to) return [];
-        const x1 = from.getBoundingClientRect().right - origin.left, x2 = to.getBoundingClientRect().left - origin.left;
-        const y1 = middle(from), y2 = seat(to, edge.slot), xm = (x1 + x2) / 2;
-        return [{...edge, d: `M${x1.toFixed(1)} ${y1.toFixed(1)} H${xm.toFixed(1)} V${y2.toFixed(1)} H${x2.toFixed(1)}`}];
-      }));
-    };
-    draw();
-    if (typeof ResizeObserver === 'undefined') return;
-    const observer = new ResizeObserver(() => draw());
-    observer.observe(box);
-    box.querySelectorAll('.bracket-slot').forEach(el => observer.observe(el));
-    return () => observer.disconnect();
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [signature]);
-  const pairings = new Map(reseeded && tableSize === 2 ? columns.flatMap(column => column.map(node => [node.key, reseedPairing(node.index)] as const)) : []);
-  return <div ref={root} className={`competition-bracket${reseeded ? ' is-reseeded' : ''}`} style={{minWidth: `calc(${columns.length} * 220px + ${Math.max(columns.length - 1, 0)} * var(--bracket-gap))`, gridTemplateColumns: `repeat(${columns.length}, minmax(220px, 1fr))`, gridTemplateRows: `auto repeat(${Math.max(rows, 1)}, minmax(0, 1fr))`}}>
-    {rounds.map((round, i) => <h4 key={`round-${i}`} style={{gridColumn: i + 1, gridRow: 1}}>{title(round, columns.length > 1 && i === columns.length - 1)}</h4>)}
-    {reseeded && rounds.slice(1).map((_, i) => <div key={`rule-${i}`} className="bracket-round-rule" aria-hidden="true" style={{gridColumn: i + 2, gridRow: `1 / ${Math.max(rows, 1) + 2}`}} />)}
-    {columns.flat().map(node => {
-      if (isBye(node) && !node.children.length) return null;
-      return <div key={node.key} className="bracket-slot" data-match={node.key} style={{gridColumn: node.column + 1, gridRow: `${node.start + 2} / ${node.end + 2}`}}>
-        {isBye(node) ? null : node.match ? renderMatch(node.match, pairings.get(node.key)) : <article className="competition-match pending bracket-upcoming"><header><small>{pairings.get(node.key) ?? 'Next round'}</small><span>pending</span></header>
-          {Array.from({length: tableSize}, (_, i) => <div key={i} data-slot={i}><span>To be determined</span><strong>–</strong></div>)}</article>}
-      </div>;
-    })}
-    {!!drawn.length && <svg className="bracket-connector" aria-hidden="true" focusable="false">
-      {drawn.map(edge => <path key={`${edge.from}-${edge.to}`} data-from={edge.from} data-to={edge.to} data-slot={edge.slot} className={edge.advanced ? 'is-advanced' : undefined} d={edge.d} />)}
-    </svg>}
-  </div>;
-}
-
-export function RoundRobinMatrix({competition, onReplays}: {competition: LocalCompetition; onReplays: (id?: string) => void}) {
-  const pairs = new Map<string, LocalCompetition['matches']>();
-  for (const match of competition.matches) {
-    if (match.stage !== 'round_robin' || !match.players[0] || !match.players[1]) continue;
-    for (const [row, column] of [[match.players[0], match.players[1]], [match.players[1], match.players[0]]]) {
-      const key = JSON.stringify([row, column]);
-      pairs.set(key, [...(pairs.get(key) ?? []), match]);
-    }
-  }
-  return <section className="setup-card competition-matrix-section"><h3>Head-to-head results</h3>
-    <p className="muted">Read each score from the row entrant’s perspective. Each leg is shown separately. Playoff matches are not included.</p>
-    <div className="competition-table-scroll" role="region" aria-label="Round-robin results" tabIndex={0}>
-      <table className="competition-matrix"><caption>Round-robin head-to-head results</caption><thead><tr><th scope="col">Entrant</th>{competition.entrants.map(p => <th scope="col" key={p.id}>#{p.seed}<span>{p.name}</span></th>)}</tr></thead>
-        <tbody>{competition.entrants.map(row => <tr key={row.id}><th scope="row"><EntrantBadge name={`#${row.seed} ${row.name}`} persona={row.persona} size={22} /></th>{competition.entrants.map(column => <td key={column.id}>
-          {row.id === column.id ? <span aria-label="Same entrant">—</span> : (pairs.get(JSON.stringify([row.id, column.id])) ?? []).map(match => {
-            const seat = match.players.indexOf(row.id);
-            const result = match.status !== 'done' ? match.status === 'playing' ? `Live${match.liveScore ? ` ${match.liveScore.wins[seat]}–${match.liveScore.wins[1 - seat]}` : ''}` : match.status === 'error' ? 'Needs attention' : 'Not played'
-              : match.winner === row.id ? 'Win' : match.winner ? 'Loss' : 'Draw';
-            const score = match.status === 'done' && match.score ? `${match.score[seat]}–${match.score[1 - seat]}` : null;
-            const text = `${result}${score ? ` ${score}` : ''}`;
-            const description = `${row.name} against ${column.name}, round ${match.round}: ${text}`;
-            return match.status === 'done' && match.replayId
-              ? <button type="button" key={match.id} className={`matrix-result matrix-${result.toLowerCase()}`} aria-label={`${description}. Watch replay`} onClick={() => onReplays(match.replayId!)}>{text}</button>
-              : <span key={match.id} className={`matrix-result matrix-${result.toLowerCase().replaceAll(' ', '-')}`} aria-label={description}>{text}</span>;
-          })}
-        </td>)}</tr>)}</tbody>
-      </table>
-    </div>
-  </section>;
-}
-
-export default function CompetitionHistory({initialId, onCreate, onWatch, onReplays, onSelect}: {initialId?: string; onCreate: () => void; onWatch: (job: Job) => void; onReplays: (id?: string) => void; onSelect?: (id: string) => void}) {
-  const [storedItems, setItems] = useState<LocalCompetition[]>([]);
+/** The list of competitions, or the page of the one that is open. */
+export default function CompetitionHistory({initialId, onCreate, form, onWatch, onReplays, onSelect}: {initialId?: string; onCreate: () => void; /** The creation form, shown here only while there is no competition at all. */ form?: ReactNode; onWatch: (job: Job) => void; onReplays: (id?: string) => void; onSelect?: (id: string) => void}) {
+  const [items, setItems] = useState<CompetitionCard[]>([]);
   const [english, setEnglish] = useState(readEnglishNames);
-  const items = useMemo(() => english ? storedItems.map(inEnglish) : storedItems, [english, storedItems]);
   const [selectedId, setSelectedId] = useState(initialId ?? '');
-  // The URL (initialId) can change under us: back/forward between competitions.
-  useEffect(() => { setSelectedId(current => { if (current === (initialId ?? '')) return current; setSelected(null); return initialId ?? ''; }); }, [initialId]);
-  function choose(id: string) { setSelected(null); setSelectedId(id); onSelect?.(id); }
-  const [stored, setSelected] = useState<LocalCompetition | null>(null);
-  const selected = useMemo(() => stored && english ? inEnglish(stored) : stored, [english, stored]);
   const [loadError, setLoadError] = useState('');
-  const [actionError, setActionError] = useState('');
   const [loading, setLoading] = useState(true);
-  const [busy, setBusy] = useState(false);
   const [retry, setRetry] = useState(0);
-  const [confirmDelete, setConfirmDelete] = useState(false);
-  const [deleting, setDeleting] = useState(false);
-  const [deleteError, setDeleteError] = useState('');
-  const [needsForce, setNeedsForce] = useState(false);
-  /** The match being ended (with the chosen outcome), or the entrant being disqualified. */
-  const [decision, setDecision] = useState<{match: string; winner?: string | null} | {entrant: string} | null>(null);
-  const [deciding, setDeciding] = useState(false);
-  const [decisionError, setDecisionError] = useState('');
-  const openDecision = (value: typeof decision) => { setDecision(value); setDecisionError(''); };
-  useEffect(() => { setConfirmDelete(false); setDeleteError(''); setNeedsForce(false); setDecision(null); setDecisionError(''); }, [selectedId]);
-  const requestEpoch = useRef(0);
-  const viewEpoch = useRef(0);
-  const controlPending = useRef(false);
-  const mounted = useRef(false);
-  useEffect(() => {mounted.current = true; return () => {mounted.current = false;};}, []);
+  // The URL (initialId) can change under us: back/forward between competitions.
+  useEffect(() => { setSelectedId(initialId ?? ''); }, [initialId]);
+  function choose(id: string) { setSelectedId(id); onSelect?.(id); }
   useEffect(() => {
+    // An open competition follows itself: the list is not read behind it.
+    if (selectedId) return;
     let active = true;
-    setLoading(true);
-    setLoadError('');
-    setActionError('');
-    const stale = new Error('stale');
-    const fail = (reason: Error) => { if (active && reason !== stale) { setLoadError(reason.message || 'Could not load competitions.'); setLoading(false); } };
-    const fresh = () => active && !controlPending.current;
-    // A read started before a pause/resume must not overwrite its confirmed answer.
-    const current = <T,>(load: () => Promise<T>) => async () => { const epoch = requestEpoch.current; const value = await load(); if (epoch !== requestEpoch.current) throw stale; return value; };
-    // Progress is pushed over the page's live socket (short polls if it is down).
-    const stopList = watchRoute('/api/v1/local-competitions', 2000, current(loadLocalCompetitions), raw => (raw as {items: LocalCompetition[]}).items,
-      history => { if (fresh()) { setItems(history); setLoadError(''); } if (active) setLoading(false); }, fail);
-    const stopDetail = selectedId ? watchRoute(`/api/v1/local-competitions/${encodeURIComponent(selectedId)}`, 2000, current(() => loadLocalCompetition(selectedId)), raw => raw as LocalCompetition,
-      detail => { if (fresh()) setSelected(detail); }, fail) : (setSelected(null), () => {});
-    return () => {active = false; viewEpoch.current += 1; stopList(); stopDetail();};
+    const stop = watchRoute(COMPETITION_CARDS_PATH, 2000, loadCompetitionCards, raw => (raw as {items: CompetitionCard[]}).items,
+      cards => { if (active) { setItems(cards); setLoadError(''); setLoading(false); } },
+      reason => { if (active) { setLoadError(reason.message || 'Could not load competitions.'); setLoading(false); } });
+    return () => { active = false; stop(); };
   }, [selectedId, retry]);
-  async function retryMatch(matchId: string) {
-    if (!selected) return;
-    const view = viewEpoch.current;
-    setActionError('');
-    try {
-      const updated = await retryCompetitionMatch(selected.id, matchId);
-      if (view === viewEpoch.current) setSelected(updated);
-    }
-    catch (reason) {
-      if (view === viewEpoch.current) setActionError(reason instanceof Error ? reason.message : 'Could not retry the match.');
-    }
-  }
-  async function decide() {
-    if (!selected || !decision || controlPending.current) return;
-    if ('match' in decision && decision.winner === undefined) { setDecisionError('Choose how this match ends.'); return; }
-    controlPending.current = true;
-    requestEpoch.current += 1;
-    const view = viewEpoch.current;
-    setDeciding(true); setDecisionError('');
-    try {
-      const updated = 'match' in decision ? await endCompetitionMatch(selected.id, decision.match, decision.winner ?? null) : await disqualifyCompetitionEntrant(selected.id, decision.entrant);
-      if (view === viewEpoch.current) { setSelected(updated); setDecision(null); }
-    }
-    catch (reason) {
-      if (view === viewEpoch.current) setDecisionError(reason instanceof Error ? reason.message : 'The change is not confirmed. Check the competition before retrying.');
-    }
-    finally {
-      requestEpoch.current += 1;
-      controlPending.current = false;
-      if (mounted.current) setDeciding(false);
-    }
-  }
-  async function changeParallel(value: number) {
-    if (!selected || !Number.isInteger(value) || value < 1 || value > 8) return;
-    const view = viewEpoch.current;
-    setActionError('');
-    try {
-      const updated = await setCompetitionParallelMatches(selected.id, value);
-      if (view === viewEpoch.current) setSelected(updated);
-    }
-    catch (reason) {
-      if (view === viewEpoch.current) setActionError(reason instanceof Error ? reason.message : 'Could not change the parallel matches.');
-    }
-  }
-  async function changeMatchLimit(seconds: number) {
-    if (!selected) return;
-    const view = viewEpoch.current;
-    setActionError('');
-    try {
-      const updated = await setCompetitionMatchLimit(selected.id, seconds);
-      if (view === viewEpoch.current) setSelected(updated);
-    }
-    catch (reason) {
-      if (view === viewEpoch.current) setActionError(reason instanceof Error ? reason.message : 'Could not change the time per match.');
-    }
-  }
-  async function control(action: 'pause' | 'resume') {
-    if (!selected || controlPending.current) return;
-    controlPending.current = true;
-    requestEpoch.current += 1;
-    const view = viewEpoch.current;
-    setBusy(true); setActionError('');
-    try {
-      const updated = await controlLocalCompetition(selected.id, action);
-      if (view === viewEpoch.current) setSelected(updated);
-    }
-    catch (reason) {
-      if (view === viewEpoch.current) setActionError(`${reason instanceof Error ? reason.message : 'Could not update competition.'} The change is not confirmed. Check the current status before retrying.`);
-    }
-    finally {
-      requestEpoch.current += 1;
-      controlPending.current = false;
-      if (mounted.current) setBusy(false);
-    }
-  }
-  async function remove(force: boolean) {
-    if (!selected) return;
-    const id = selected.id;
-    setDeleting(true); setDeleteError('');
-    try {
-      await deleteLocalCompetition(id, force);
-      if (!mounted.current) return;
-      setItems(current => current.filter(c => c.id !== id));
-      setConfirmDelete(false);
-      choose('');
-    } catch (reason) {
-      if (!mounted.current) return;
-      if (reason instanceof ApiError && reason.status === 409) {
-        setNeedsForce(true);
-        setDeleteError('A player is playing a match of this competition. Finish or leave that match, or stop it to delete anyway.');
-      } else setDeleteError(`${reason instanceof Error ? reason.message : 'The competition could not be deleted.'} Nothing was deleted if the competition is still listed.`);
-    } finally { if (mounted.current) setDeleting(false); }
-  }
-  async function watch(id: string) {
-    const view = viewEpoch.current;
-    try {const job = await loadJob(id); if (view === viewEpoch.current) onWatch(job);}
-    catch (reason) {if (view === viewEpoch.current) setActionError(reason instanceof Error ? reason.message : 'Could not open the live match.');}
-  }
-  const people = new Map(selected?.entrants.map(p => [p.id, p]) ?? []);
-  const completed = selected?.matches.filter(m => m.status === 'done').length ?? 0;
-  const projection = selected?.projection ?? [];
-  const projectedById = new Map(projection.map(m => [m.id, m]));
-  const stages = [...new Set([...(selected?.matches ?? []), ...projection].map(m => m.stage))];
-  /** A stage's matches, an undecided slot filled with the server's projection. */
-  const stageMatches = (stage: string) => {
-    const real = (selected?.matches ?? []).filter(m => m.stage === stage).map(m => m.status === 'pending' ? projectedById.get(m.id) ?? m : m);
-    const known = new Set(real.map(m => m.id));
-    return [...real, ...projection.filter(m => m.stage === stage && !known.has(m.id))];
-  };
-  const slotBadge = (state?: string) => state === 'qualified'
-    ? <span className="slot-badge qualified" title="This entrant won its way here and no pending result can move it">Seed confirmed</span>
-    : state === 'clinched' ? <span className="slot-badge qualified" title="Sure to make the playoffs; the seed can still change">Qualified</span>
-    : state === 'projected' ? <span className="slot-badge projected" title="Estimated from the current results: subject to change">Seed estimated</span> : null;
-  const playoffSeed = (p: string) => selected?.playoffSeeds?.includes(p) ? selected.playoffSeeds.indexOf(p) + 1 : people.get(p)?.seed ?? Infinity;
-  const isOpen = !!selected && !['completed', 'deleting'].includes(selected.status);
-  const canDisqualify = isOpen && selected.format !== 'commander' && selected.entrants.filter(p => !p.disqualified).length > 1;
-  /** Under a match: how should it end? Nothing changes before the confirmation. */
-  const endPanel = (m: CompetitionMatch) => decision && 'match' in decision && decision.match === m.id ? <ConfirmPanel className="end-match-panel" title="End this match now?" confirmLabel="End match" busyLabel="Ending…" busy={deciding} error={decisionError || undefined} onConfirm={() => void decide()} onCancel={() => openDecision(null)}>
-      <p>{m.status === 'playing' ? 'The running game stops; what was played stays in Replays. ' : ''}The competition goes on.</p>
-      {m.players.filter((p): p is string => !!p).map(p => <label key={p}><input type="radio" name={`end-${m.id}`} checked={decision.winner === p} onChange={() => setDecision({match: m.id, winner: p})} /> {people.get(p)?.name} wins</label>)}
-      {!['winners', 'losers', 'final'].includes(m.stage) && <label><input type="radio" name={`end-${m.id}`} checked={decision.winner === null} onChange={() => setDecision({match: m.id, winner: null})} /> No result: no points for anybody</label>}
-    </ConfirmPanel> : null;
-  const matchCard = (m: CompetitionMatch, pairing?: string) => selected ? <article key={m.id} className={`competition-match ${m.status}${m.projected ? ' projected' : ''}`}>
-          <header><small>{m.group ? `${selected.groupStandings?.find(g => g.id === m.group)?.name ?? m.group} · ` : ''}{pairing ? `${m.projected && !selected.matches.some(r => r.id === m.id) ? 'Projected · ' : ''}${pairing}` : m.projected && !selected.matches.some(r => r.id === m.id) ? 'Projected' : m.id}{m.rematch ? ' · repeat opponent' : ''}</small><span className="match-header-end">{m.status==='dispatching'?'Preparing table…':m.cancelled?'no result':m.forfeit?'forfeit':m.status==='playing'&&m.liveScore?.gameNumber?`playing · game ${m.liveScore.gameNumber}`:m.status}
-            {m.status === 'playing' && m.jobId && (() => {const human = m.players.some(p=>p && people.get(p)?.kind==='human'); return <button type="button" className="match-icon live" aria-label={human ? 'Play match' : 'Watch live'} title={human ? 'Play match' : 'Watch live'} onClick={() => void watch(m.jobId!)}>●</button>;})()}
-            {m.replayId && <button type="button" className="match-icon replay" aria-label="Watch replay" title="Watch replay" onClick={() => onReplays(m.replayId!)}><svg viewBox="0 0 10 10" aria-hidden="true" focusable="false"><path d="M2.5 1.5 L8.5 5 L2.5 8.5 Z" /></svg>Replay</button>}</span></header>
-          {m.status==='dispatching' && <p role="status">Preparing decks and Oracle rules. The first launch can take longer; this match is already queued.</p>}
-          {m.seriesWins && <small>Series match wins · first to {selected.parameters.playoffWins}</small>}
-          {m.seriesWins && m.liveScore && <small>Match being played: {m.liveScore.wins.join('–')}</small>}
-          {(m.players.length ? m.players : [null, null]).map((p, i) => <div key={i} data-slot={i} className={p && p === m.winner ? 'match-winner' : ''}><span>{p ? <><small>#{['winners', 'losers', 'final'].includes(m.stage) && selected.playoffSeeds?.includes(p) ? selected.playoffSeeds.indexOf(p) + 1 : people.get(p)?.seed}</small> <EntrantBadge name={people.get(p)?.name ?? ''} persona={people.get(p)?.persona} size={22} />{m.projected && slotBadge(m.slotStates?.[i])}{m.deckNames?.[i] && !people.get(p)?.name?.includes(m.deckNames[i]) && <small className="match-deck-name">{m.deckNames[i]}</small>}</> : m.status === 'pending' || m.status === 'skipped' ? 'To be determined' : 'Bye'}</span><strong>{m.seriesWins?.[i] ?? m.liveScore?.wins[i] ?? m.score?.[i] ?? (p && p === m.winner ? '✓' : '–')}</strong></div>)}
-          {m.projected && m.slotStates?.some(state => state === 'projected' || state === 'clinched') && <small className="projection-note">Projection · subject to change</small>}
-          {!!m.seriesGames?.length && <details><summary>Series matches & replays</summary><div className="match-log-popover">{m.seriesGames.map((game, i) => <p key={i}>Match {i + 1}: {people.get(game.winner)?.name}{game.score ? ` · ${game.score.join('–')}` : ''}{game.replayId && <button type="button" onClick={() => onReplays(game.replayId!)}>Replay match {i + 1}</button>}</p>)}</div></details>}
-          {!!m.attempts?.some(attempt=>attempt.error && attempt.replayId) && <details><summary>Interrupted attempts & recordings</summary><div className="match-log-popover">{m.attempts.map((attempt,index)=>attempt.error && attempt.replayId ? <p key={index}>Attempt {index+1}: {attempt.error} <button type="button" onClick={()=>onReplays(attempt.replayId!)}>Replay interrupted attempt {index+1}</button></p> : null)}</div></details>}
-          {m.status === 'error' && <button type="button" className="secondary" title="Forget this match's failed attempts and queue it again; their recordings stay in Replays" onClick={() => void retryMatch(m.id)}>Retry match</button>}
-          {isOpen && !m.projected && ['ready', 'playing', 'error'].includes(m.status) && !(decision && 'match' in decision && decision.match === m.id) && <button type="button" className="danger subtle match-end" onClick={() => openDecision({match: m.id})}>End match…</button>}
-          {endPanel(m)}
-          {m.status === 'skipped' && <small>Not needed: the undefeated finalist won.</small>}
-        </article> : null;
+  if (selectedId) return <div className="competition-history"><CompetitionPage key={selectedId} id={selectedId} preview={items.find(c => c.id === selectedId)} english={english} onEnglish={on => { saveEnglishNames(on); setEnglish(on); }}
+    onBack={() => choose('')} onDeleted={id => { setItems(current => current.filter(c => c.id !== id)); choose(''); }} onWatch={onWatch} onReplays={onReplays} /></div>;
+  const empty = !loading && !loadError && !items.length;
   return <div className="competition-history">
-    {loadError && <Notice tone="error" onRetry={() => setRetry(value => value + 1)} retryLabel="Retry loading" retryDisabled={busy}>{loadError} {selected || items.length ? 'Previously loaded results remain visible.' : 'Saved competitions could not be loaded.'} Retrying automatically.</Notice>}
-    {actionError && <Notice tone="error">{actionError}</Notice>}
-    {!selectedId ? <><section className="feature-heading"><div><span className="section-kicker">On this computer</span><h2>Competition history</h2><p>Brackets, standings and results remain here after your agents finish playing.</p></div><button type="button" className="primary-action" onClick={onCreate}>New competition</button></section>
-      {loading && <p role="status">Loading your competitions…</p>}
-      {!loading && !loadError && !items.length && <EmptyState className="setup-card" title="Let your agents compete." action={<button type="button" onClick={onCreate}>Create your first competition</button>}>Run a bracket, a round robin or a Swiss event, then follow the results here.</EmptyState>}
-      <div className="competition-history-grid">{items.map(c => {
-        const winner = c.entrants.find(p => p.id === c.champion);
-        const encounters = c.matches.filter(m => m.status === 'done').length;
-        const matchesPlayed = c.matches.reduce((count, match) => count + (
-          match.seriesGames?.length ?? (match.status === 'done' ? 1 : 0)
-        ), 0);
-        return <button type="button" className="competition-history-card" key={c.id} onClick={() => choose(c.id)}><small>{label(c.type)} · {new Date(c.createdAt).toLocaleDateString()}</small><h3>{c.name}</h3><span className={`competition-status ${c.status}`}>{c.status}</span><p>{c.entrants.length} entrants · {encounters} encounter{encounters === 1 ? '' : 's'} completed · {matchesPlayed} match{matchesPlayed === 1 ? '' : 'es'} played</p><strong>{winner ? `Winner · ${winner.name}` : c.error ? 'Needs attention' : 'Open competition →'}</strong></button>;
-      })}</div></> : <>
-      <button type="button" onClick={() => choose('')}>← All competitions</button>
-      {!selected && <p role="status">{loadError ? 'Competition details are unavailable. You can retry or return to your history.' : 'Loading competition…'}</p>}
-      {selected && <><section className="setup-card competition-summary"><div><span className="section-kicker">{label(selected.type)} · {selected.format === 'commander' ? 'Commander · four-player games' : selected.format === 'open' ? 'Open · single games' : 'Legacy · best-of-three games'}</span><h2>{selected.name}</h2><span className={`competition-status ${selected.status}`}>{selected.status}</span><p>{selected.entrants.length} entrants · {completed} encounters completed · seed {selected.playSettings.firstSeed}</p>{(selected.parameters.playoffWins ?? 1) > 1 && <p>Playoff series: first to {selected.parameters.playoffWins} match wins. Each match is recorded separately.</p>}{selected.parameters.reseed && <p>Playoff seeds are preserved; surviving entrants are reseeded each round.</p>}{selected.parameters.officialTiebreakers && <p>Official Magic tiebreakers (33% floor).</p>}{selected.champion && <h3 className="competition-champion">Winner · {people.get(selected.champion)?.name}</h3>}</div><div className="competition-actions">
-        {selected.activeJobId && <button type="button" className="primary-action" onClick={() => void watch(selected.activeJobId!)}>{selected.matches.find(m => m.status === 'playing')?.players.some(p => p && people.get(p)?.kind === 'human') ? 'Play current match' : 'Watch current match'}</button>}
-        {!['completed', 'deleting'].includes(selected.status) && !selected.entrants.some(p => p.kind === 'human') && <label className="competition-parallel">Matches at once
-          <select aria-label="Matches at once" value={selected.parallelMatches ?? 1} onChange={event => void changeParallel(Number(event.target.value))}>
-            {[1, 2, 3, 4, 5, 6, 7, 8].map(n => <option key={n} value={n}>{n}</option>)}
-          </select>
-          <small>Fewer is smoother: each match gets more of the Engine. Running matches always finish.</small></label>}
-        {!['completed', 'deleting'].includes(selected.status) && selected.playSettings.matchTimeoutSeconds && <label className="competition-parallel">Time per match
-          <select aria-label="Time per match" value={String(selected.playSettings.matchTimeoutSeconds)} onChange={event => void changeMatchLimit(Number(event.target.value))}>
-            {[...new Set([...MATCH_LIMITS, String(selected.playSettings.matchTimeoutSeconds)])].map(seconds => <option key={seconds} value={seconds}>{matchLimitLabel(seconds)}</option>)}
-          </select>
-          <small>A match still going after this is stopped. For the matches that start from now on.</small></label>}
-        {selected.status === 'running' && <AsyncActionButton loading={busy} loadingLabel="Pausing…" onClick={() => void control('pause')}>Pause after this match</AsyncActionButton>}
-        {selected.status === 'pausing' && <span>Finishing the current match before pausing…</span>}
-        {(selected.status === 'paused' || selected.status === 'pausing') && <AsyncActionButton loading={busy} loadingLabel="Resuming…" onClick={() => void control('resume')}>Resume competition</AsyncActionButton>}
-        {stored && hasTranslations(stored) && <button type="button" aria-pressed={english} title="Each AI player is named in a language of their country" onClick={() => { saveEnglishNames(!english); setEnglish(!english); }}>{english ? 'Show original names' : 'Show names in English'}</button>}
-        <button type="button" onClick={() => onReplays()}>Open saved replays</button>
-        {!confirmDelete && selected.status !== 'deleting' && <button type="button" className="danger subtle" onClick={() => {setConfirmDelete(true); setDeleteError(''); setNeedsForce(false);}}>Delete</button>}</div></section>
-        {confirmDelete && <ConfirmPanel title={`Delete “${selected.name}”?`} confirmLabel={needsForce ? 'Stop the match and delete' : 'Delete permanently'} busyLabel="Deleting…" busy={deleting} error={deleteError || undefined}
-          onConfirm={() => void remove(needsForce)} onCancel={() => {setConfirmDelete(false); setDeleteError(''); setNeedsForce(false);}}>
-          <p>This cannot be undone. The competition, its bracket, its standings and its match history are deleted{selected.status === 'running' || selected.status === 'pausing' ? ', and its running matches are stopped' : ''}. Replays of finished games, favourites and statistics are kept.</p>
-        </ConfirmPanel>}
-        {selected.error && <Notice tone="error">Competition paused: {selected.error} Completed matches are preserved. Resume retries only an unfinished match.</Notice>}
-        {selected.type.includes('round_robin') && <RoundRobinMatrix competition={selected} onReplays={onReplays} />}
-        {selected.groupStandings?.map(group => <section className="setup-card" key={group.id}><h3>{group.name} standings</h3><Standings rows={group.standings} people={people} /></section>)}
-        {['round_robin_cut', 'swiss_cut', 'groups_cut', 'random_season_cut'].includes(selected.type) && !!selected.qualifyingStandings?.length && <section className="setup-card"><h3>Qualification standings · playoff seeds</h3><Standings rows={selected.qualifyingStandings} people={people} /></section>}
-        <section className="setup-card"><h3>{selected.type.includes('round_robin') || selected.type.startsWith('swiss') ? 'Standings' : 'Entrant statistics'}</h3>
-        <Standings rows={selected.standings ?? []} people={people} onDisqualify={canDisqualify ? id => { openDecision({entrant: id}); } : undefined} confirm={decision && 'entrant' in decision ? {id: decision.entrant, panel: <ConfirmPanel title={`Disqualify “${people.get(decision.entrant)?.name}”?`} confirmLabel="Disqualify" busyLabel="Disqualifying…" busy={deciding} error={decisionError || undefined} onConfirm={() => void decide()} onCancel={() => openDecision(null)}>
-          <p>This cannot be undone. Their running match stops, and every match they have left goes to the opponent. Results already played stay. They rank last and cannot reach the playoffs.</p>
-        </ConfirmPanel>} : undefined} /><details><summary>How are standings calculated?</summary><p>Match win: 3 points; draw: 1; loss: 0. Byes award 3 points and count as 2–0 for percentage tiebreakers, but are not played matches. Ties: opponents’ match percentage, game percentage, opponents’ game percentage, then initial seed. Percentages use a 33% floor. Unknown game scores are not invented.</p><p>Recreational Swiss pairing minimizes repeat opponents first, then score differences. This is not an EventLink-certified pairing system. Elimination champions are determined by the bracket, not by accumulated points.</p></details></section>
-        {stages.map(stage => {const matches = stageMatches(stage); const rounds = [...new Set(matches.map(m => m.round))]; const bracket = ['winners', 'losers', 'final'].includes(stage);
-          const title = (round: number, last = false) => stage === 'final' && round === 2 ? 'Final reset · if needed' : last && stage === 'winners' && selected.type !== 'double' ? 'Final' : `Round ${round}`;
-          return <section className="setup-card competition-stage" key={stage}><h3>{stageLabel[stage] ?? stage}{!selected.matches.some(m => m.stage === stage) && ' · projection'}</h3>
-          {bracket && stage === 'winners' && selected.format !== 'commander' && selected.parameters.reseed && <p className="bracket-reseed-note">Reseeded after every round: the best surviving seed plays the worst, the 2nd best plays the 2nd worst, and so on. The next pairings depend on who wins, so no line shows where a winner goes.</p>}
-          {bracket ? <div className="competition-rounds is-bracket" role="region" aria-label={`${stageLabel[stage] ?? stage} bracket`} tabIndex={0}><BracketStage matches={matches} tableSize={selected.format === 'commander' ? 4 : 2} extend={stage === 'winners' && selected.status !== 'completed'} reseeded={stage === 'winners' && (selected.format === 'commander' || !!selected.parameters.reseed)} seedOf={playoffSeed} title={title} renderMatch={matchCard} /></div>
-          : <div className="competition-rounds">{rounds.map(round => <div className="competition-round" key={round}><h4>{title(round)}</h4><div className="competition-round-matches">{matches.filter(m => m.round === round).map(m => matchCard(m))}</div></div>)}</div>}</section>;})}
-      </>}
-    </>}
+    <header className="competition-list-heading"><h2>{empty ? 'Your first competition' : 'Your competitions'}</h2>{(!empty || !form) && <button type="button" className="primary-action" onClick={onCreate}>New competition</button>}</header>
+    {loadError && <Notice tone="error" onRetry={() => { setLoading(!items.length); setLoadError(''); setRetry(value => value + 1); }} retryLabel="Retry loading">{loadError} {items.length ? 'Previously loaded results remain visible.' : 'Saved competitions could not be loaded.'} Retrying automatically.</Notice>}
+    {loading && !loadError && <Skeleton label="your competitions" rows={3} height={92} />}
+    {empty && (form ?? <EmptyState className="setup-card" title="Let your agents compete.">Run a bracket, a round robin or a Swiss event, then follow the results here.</EmptyState>)}
+    <div className="competition-history-grid">{items.map(c => {
+      const winner = english && c.winnerEnglishName || c.winnerName;
+      return <button type="button" className="competition-history-card" key={c.id} onClick={() => choose(c.id)}><small>{competitionLabel(c.type)} · {new Date(c.createdAt).toLocaleDateString()}</small><h3>{c.name}</h3><span className={`competition-status ${c.status}`}>{c.status}</span><p>{c.entrantCount} entrants · {c.encounters} encounter{c.encounters === 1 ? '' : 's'} completed · {c.matchesPlayed} match{c.matchesPlayed === 1 ? '' : 'es'} played</p><strong>{winner ? `Winner · ${winner}` : c.error ? 'Needs attention' : 'Open competition →'}</strong></button>;
+    })}</div>
   </div>;
 }

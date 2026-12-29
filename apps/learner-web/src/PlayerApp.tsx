@@ -40,7 +40,7 @@ import LocalDiagnostics from './LocalDiagnostics';
 import SoundSettingsSection from './SoundSettingsSection';
 import LiveMatchViewer from './LiveMatchViewer';
 import { playerFlags } from './liveTable';
-import CompetitionHistory, { CompetitionBuilder } from './LocalCompetitions';
+import CompetitionHistory, { CompetitionBuilder, type CompetitionDraft } from './LocalCompetitions';
 import { ParticipantKindPicker } from './ParticipantPicker';
 import type { LocalCompetition } from './api';
 import { loadProviderModels, type LlmProvider } from './api';
@@ -109,8 +109,9 @@ const NAV: Array<{ id: Page; label: string; shortLabel?: string; hint: string; i
   { id: "lab", label: "Labo du playbook", shortLabel: "Labo", hint: "Tester chaque étape", icon: "flask" },
 ];
 
-const TITLES: Record<Page, { eyebrow: string; title: string; copy: string }> = {
-  competitions: { eyebrow: 'Local competitions', title: 'Follow the field. Find your champion.', copy: 'Your tournaments, brackets and standings — saved on this computer.' },
+/** Without an eyebrow and a copy, the header is one line: the page's content comes first. */
+const TITLES: Record<Page, { eyebrow?: string; title: string; copy?: string }> = {
+  competitions: { title: 'Competitions' },
   play: {
     eyebrow: "Local play",
     title: "Set the table. Play your way.",
@@ -172,6 +173,12 @@ function Pill({ state, children }: { state?: "ready" | "busy" | "quiet" | "warn"
 }
 
 
+/** The form that creates a competition, with what it needs to start the Engine. */
+function CompetitionSetup({ status, agents, decks, jobs, refreshDecks, onStarted, onCreated, draft }: { status: CapabilityStatus | null; agents: ProgrammaticAgent[]; decks: DeckSummary[]; jobs: Job[]; refreshDecks: () => void | Promise<void>; onStarted: (job: Job) => boolean | void; onCreated: (competition: LocalCompetition) => void; draft?: CompetitionDraft }) {
+  const engineJobs = jobs.filter(job => ['dependency.engine.start', 'dependency.stack.prepare'].includes(job.kind));
+  return <CompetitionBuilder draft={draft} agents={agents} decks={decks} refreshDecks={refreshDecks} engineUrl={status?.engine.url ?? 'http://127.0.0.1:8787'} ready={Boolean(status?.engine.healthy)} enginePreparing={engineJobs.some(job => ['queued', 'running'].includes(job.status))} engineError={engineJobs[0]?.status === 'failed' ? engineJobs[0].logs?.at(-1) ?? 'The local worker failed.' : undefined} onStartEngine={async () => {onStarted(await startJob({kind: 'dependency.engine.start'}));}} onCreated={onCreated} />;
+}
+
 export function PlayHub({
   status,
   agents,
@@ -188,6 +195,7 @@ export function PlayHub({
   onCompetitionCreated,
   initialDraft,
   onDraftChange,
+  competitionDraft,
 }: {
   status: CapabilityStatus | null;
   agents: ProgrammaticAgent[];
@@ -204,6 +212,7 @@ export function PlayHub({
   onCompetitionCreated?: (competition: LocalCompetition) => void;
   initialDraft?: PlayHubDraft | null;
   onDraftChange?: (draft: PlayHubDraft) => void;
+  competitionDraft?: CompetitionDraft;
 }) {
   const preferredAgent = agents.find((agent) => agent.id === preferredAgentId);
   const [loadingPosition, setLoadingPosition] = useState(false);
@@ -328,7 +337,7 @@ export function PlayHub({
   }
 
   if (loadingPosition) return <PositionLoader agents={agents} engineUrl={status?.engine.url ?? 'http://127.0.0.1:8787'} ready={Boolean(status?.engine.healthy)} onStarted={onStarted} onBack={() => setLoadingPosition(false)} />;
-  if (mode === 'competition') return <div className="play-hub"><section className="setup-card competition-mode-bar"><div className="competition-actions"><button type="button" onClick={() => setMode('table')}>← Play a game</button><button type="button" onClick={() => setMode('batch')}>Simple AI batch</button><strong>Competition batch</strong></div></section><CompetitionBuilder agents={agents} decks={decks} refreshDecks={refreshDecks ?? refresh} engineUrl={status?.engine.url ?? 'http://127.0.0.1:8787'} ready={Boolean(status?.engine.healthy)} enginePreparing={Boolean(engineJob)} engineError={latestEngineJob?.status === 'failed' ? latestEngineJob.logs?.at(-1) ?? 'The local worker failed.' : undefined} onStartEngine={async () => {onStarted(await startJob({kind: 'dependency.engine.start'}));}} onCreated={competition => onCompetitionCreated?.(competition)} /></div>;
+  if (mode === 'competition') return <div className="play-hub"><section className="setup-card competition-mode-bar"><div className="competition-actions"><button type="button" onClick={() => setMode('table')}>← Play a game</button><button type="button" onClick={() => setMode('batch')}>Simple AI batch</button><strong>Competition batch</strong></div></section><CompetitionSetup status={status} agents={agents} decks={decks} jobs={jobs} refreshDecks={refreshDecks ?? refresh} onStarted={onStarted} draft={competitionDraft} onCreated={competition => onCompetitionCreated?.(competition)} /></div>;
   return <div className="play-hub">
     <button type="button" className="competition-entry" onClick={() => setLoadingPosition(true)}><Icon name="play" /><span><strong>Load a position</strong><small>Play a set position yourself, or watch an agent play it</small></span><span>Choose →</span></button>
     <button type="button" className="competition-entry" onClick={() => setMode('competition')}><Icon name="trophy" /><span><strong>Organize a competition</strong><small>Elimination · Round robin · Swiss · Custom loss limit</small></span><span>Configure →</span></button>
@@ -728,6 +737,8 @@ export default function PlayerApp() {
   const [games, setGames] = useState<ActiveGame[]>([]);
   const [batchPreset, setBatchPreset] = useState(0);
   const [competitionPreset, setCompetitionPreset] = useState(false);
+  /** The creation form's answers: leaving the form does not lose them. */
+  const [competitionDraft] = useState<CompetitionDraft>(() => new Map());
   const [preferredAgentId, setPreferredAgentId] = useState("");
   const [preferredLeagueAgentId, setPreferredLeagueAgentId] = useState("");
   const [agentCreationDeck,setAgentCreationDeck] = useState<AgentCreationDeck | null>(null);
@@ -897,12 +908,12 @@ export default function PlayerApp() {
       <div className="nav-bottom"><button type="button" aria-label="Settings Accounts & storage" title="Settings — Accounts & storage" onClick={openSettings}><Icon name="settings" /><span><strong>Settings</strong><small>Accounts & storage</small></span></button><div className="workspace-health"><span className={status?.engine.healthy ? "online" : ""}><i />{!status ? "Checking Engine…" : status.engine.healthy ? "Ready to play" : "Setup needed"}</span><small>Local · private by default</small></div></div>
     </aside>
     <main className="player-main">
-      <header className="player-header"><div><span className="page-eyebrow">{heading.eyebrow}</span><h1>{heading.title}</h1><p>{heading.copy}</p></div><div className="header-actions"><Pill state={account?.valid ? "ready" : "quiet"}>{account?.valid ? "League connected" : connection?.reachable ? "League sign-in needed" : "League offline"}</Pill>{jobs.some((job) => ["running", "queued"].includes(job.status)) && <Pill state="busy">{jobs.filter((job) => ["running", "queued"].includes(job.status)).length} active</Pill>}<button type="button" className="avatar-button" onClick={openSettings}>YOU</button></div></header>
+      <header className={`player-header ${heading.copy ? "" : "is-compact"}`.trim()}><div>{heading.eyebrow && <span className="page-eyebrow">{heading.eyebrow}</span>}<h1>{heading.title}</h1>{heading.copy && <p>{heading.copy}</p>}</div><div className="header-actions"><Pill state={account?.valid ? "ready" : "quiet"}>{account?.valid ? "League connected" : connection?.reachable ? "League sign-in needed" : "League offline"}</Pill>{jobs.some((job) => ["running", "queued"].includes(job.status)) && <Pill state="busy">{jobs.filter((job) => ["running", "queued"].includes(job.status)).length} active</Pill>}<button type="button" className="avatar-button" onClick={openSettings}>YOU</button></div></header>
       {loadError && <p className="controller-banner" role="alert">{loadError}</p>}
       {routeNotice && <p className="controller-banner" role="status">{routeNotice}</p>}
       <div className="player-content">
-        {page === "play" && <PlayHub status={status} agents={agents} decks={decks} jobs={jobs} initialDraft={playDraft.current} onDraftChange={rememberPlayDraft} refresh={refresh} refreshDecks={refreshLocalLibrary} openAgents={() => navigate('agents')} preferredAgentId={preferredAgentId} initialBatchSize={batchPreset} onStarted={openJob} onWatch={openWatch} initialCompetition={competitionPreset} onCompetitionCreated={competition => { setCompetitionPreset(false); navigateTo({ page: 'competitions', competitionId: competition.id }); }} />}
-        {page === 'competitions' && <CompetitionHistory initialId={route.page === 'competitions' ? route.competitionId : undefined} onSelect={showCompetition} onCreate={() => { if (playDraft.current) playDraft.current = {...playDraft.current, mode: 'competition'}; setCompetitionPreset(true); navigate('play'); }} onWatch={job => {if (job.kind === 'playtest.table') openJob(job); else openWatch(job);}} onReplays={id => { navigateTo(id ? { page: 'replays', replayId: id } : { page: 'replays' }); }} />}
+        {page === "play" && <PlayHub competitionDraft={competitionDraft} status={status} agents={agents} decks={decks} jobs={jobs} initialDraft={playDraft.current} onDraftChange={rememberPlayDraft} refresh={refresh} refreshDecks={refreshLocalLibrary} openAgents={() => navigate('agents')} preferredAgentId={preferredAgentId} initialBatchSize={batchPreset} onStarted={openJob} onWatch={openWatch} initialCompetition={competitionPreset} onCompetitionCreated={competition => { setCompetitionPreset(false); navigateTo({ page: 'competitions', competitionId: competition.id }); }} />}
+        {page === 'competitions' && <CompetitionHistory form={<CompetitionSetup status={status} agents={agents} decks={decks} jobs={jobs} refreshDecks={refreshLocalLibrary} onStarted={openJob} draft={competitionDraft} onCreated={competition => navigateTo({ page: 'competitions', competitionId: competition.id })} />} initialId={route.page === 'competitions' ? route.competitionId : undefined} onSelect={showCompetition} onCreate={() => { if (playDraft.current) playDraft.current = {...playDraft.current, mode: 'competition'}; setCompetitionPreset(true); navigate('play'); }} onWatch={job => {if (job.kind === 'playtest.table') openJob(job); else openWatch(job);}} onReplays={id => { navigateTo(id ? { page: 'replays', replayId: id } : { page: 'replays' }); }} />}
         {page === "decks" && <DeckWorkshop downloaded={decks} revisionKey={deckRevisionKey} onImported={refreshLocalLibrary} openAssistant={() => openAssistant("deck")} account={account} openSettings={openSettings} onDirtyChange={setDeckDraftDirty} deckId={route.page === 'decks' ? route.deckId : undefined} onDeckChange={showDeck} onCreateAgent={deck=>{if(navigate('agents')) setAgentCreationDeck({id:deck.id,name:deck.name,format:deck.format});}} />}
         {page === "agents" && <div className="agent-workshop-shell"><div className="agent-value-strip"><div><Icon name="spark" /><span><strong>A shared strategy</strong><small>Reusable weighted decisions</small></span></div><div><Icon name="cards" /><span><strong>Deck specialists</strong><small>Card and tag rules</small></span></div><div><Icon name="replay" /><span><strong>Saved versions</strong><small>Review and restore strategies</small></span></div><button type="button" onClick={() => openAssistant("agent")}><Icon name="spark" />Open strategy copilot</button></div><AgentStudio initialDeck={agentCreationDeck} onInitialDeckUsed={consumeAgentCreationDeck} refresh={refreshLocalLibrary} revisionKey={agents.map((agent) => `${agent.id}:${agent.revision}`).join("|")} openAssistant={() => openAssistant("agent")} onDirtyChange={setAgentDraftDirty} agentId={route.page === 'agents' ? route.agentId : undefined} onAgentChange={showAgent} openLeague={(agent) => { setPreferredLeagueAgentId(agent.id); go({ page: 'league' }); }} openPlaytest={(agent) => { playDraft.current = agentPlayDraft(playDraft.current, agent); setPreferredAgentId(agent?.id ?? ""); setBatchPreset(0); go({ page: 'play' }); }} /></div>}
         {page === "league" && <LeagueHub account={account} connection={connection} agents={agents} decks={decks} competitions={competitions} jobs={jobs} refresh={refreshLocalLibrary} openSettings={openSettings} preferredAgentId={preferredLeagueAgentId} capacity={leagueCapacity} />}

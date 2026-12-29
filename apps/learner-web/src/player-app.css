@@ -86,7 +86,6 @@
 .insight-curve td,.insight-curve th { padding:8px; border-bottom:1px solid var(--dd-line); }
 @media(max-width:1000px) { .advanced-insights-layout { grid-template-columns:minmax(0,1fr); } .advanced-evidence { border-left:0; border-top:1px solid var(--dd-line); padding:24px 0 0; } }
 .competition-builder .setup-card,.competition-history .setup-card,.play-hub .competition-mode-bar { display:block; min-width:0; padding:24px; }
-.competition-history .competition-summary { display:flex; }
 .competition-builder > *,.competition-history > * { min-width:0; }
 .competition-builder button:not(.launch-button),.competition-history button:not(.primary-action):not(.competition-history-card),.competition-mode-bar button { border:1px solid var(--dd-line); border-radius:6px; background:var(--dd-paper); padding:9px 13px; cursor:pointer; font-size:12px; }
 .competition-builder button:disabled { opacity:.55; cursor:not-allowed; }
@@ -157,10 +156,8 @@
 .competition-status.running { background:#dfeade; color:#37583d; }
 .competition-status.paused { background:#f2e0d8; color:var(--dd-burgundy); }
 .competition-status.completed { background:#ede0c9; color:#715125; }
-.competition-summary { display:flex; gap:20px; justify-content:space-between; flex-wrap:wrap; }
 .competition-champion { color:var(--dd-burgundy); font:400 28px Georgia,serif; }
 .competition-actions { display:flex; gap:12px; flex-wrap:wrap; align-items:center; }
-.competition-summary .competition-actions { align-content:center; max-width:330px; }
 .competition-size { display:grid; gap:2px; }
 .competition-size strong { font-size:13px; }
 .competition-table-scroll { overflow:auto; max-width:100%; }
@@ -262,7 +259,7 @@
 @media(max-width:700px) { .competition-builder .setup-card,.competition-history .setup-card { padding:16px; } }
 @media(max-width:1100px) { .competition-entrants > li { grid-template-columns:28px 48px minmax(0,1fr) 32px auto; grid-template-areas:"seed art kind issue remove" "name name name name name" "deck deck deck deck deck" "agent agent agent agent agent"; } .competition-entrants > li > .seat-kind { align-self:center; justify-self:start; } .competition-entrants > li > .seat-kind,.competition-entrants > li > .entrant-remove,.competition-entrants > li > .entrant-issue-toggle,.competition-entrants > li > .entrant-issue-slot { margin-top:0; align-self:center; } }
 @media(min-width:701px) and (max-width:1100px) { .competition-entrants > li { grid-template-columns:28px 48px minmax(0,1fr) minmax(0,1fr) 32px auto; grid-template-areas:"seed art kind kind issue remove" "name name name name name name" "deck deck deck agent agent agent"; } }
-@media(max-width:700px) { .competition-entry > span:last-child { display:none; } .competition-summary .competition-actions { max-width:none; } }
+@media(max-width:700px) { .competition-entry > span:last-child { display:none; } }
 
 * { box-sizing: border-box; }
 html, body, #root { min-height: 100%; margin: 0; }
