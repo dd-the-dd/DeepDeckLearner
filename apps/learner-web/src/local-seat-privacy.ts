@@ -11,7 +11,7 @@ export function viewForLocalSeat(view: EngineView, viewerId: string): EngineView
   // Whoever makes a player's decisions sees that player's hand and known cards, never their sideboard.
   const seats = new Set([viewerId, ...(view.state?.players ?? []).map(player => player.id)
     .filter(id => controllingPlayerId(view.state, id) === viewerId)]);
-  const seen = (modifier: { viewerId?: unknown }) => !modifier.viewerId || seats.has(String(modifier.viewerId));
+  const seen = (modifier: Record<string, unknown>) => !modifier.viewerId || seats.has(String(modifier.viewerId));
   const visible = new Set<string>();
   const revealed = new Set<string>();
   for (const modifier of modifiers) {

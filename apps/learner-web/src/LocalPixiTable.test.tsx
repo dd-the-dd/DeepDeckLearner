@@ -229,7 +229,7 @@ test('a controlled decision goes to the seat that answers it',async()=>{
   ];
   const controlled={...view,state:{...view.state,players:seats},decision:{id:'priority:9',kind:'priority',playerId:'local-human-2',
     decidedByPlayerId:'local-human',options:[{id:'pass:9',kind:'passPriority',label:'Pass priority'}]}};
-  const fetchMock=vi.fn((_input:RequestInfo|URL,_init?:RequestInit)=>response(controlled));
+  const fetchMock=vi.fn<typeof fetch>(()=>response(controlled));
   vi.stubGlobal('fetch',fetchMock);
   render(<LocalPixiTable engineUrl="http://127.0.0.1:8897" sessionId={view.sessionId} humanPlayerIds={['local-human','local-human-2']} matchup="Shared-screen match" onClose={vi.fn()}/>);
   await screen.findByRole('heading',{name:'Pass the screen to Player 1'});
