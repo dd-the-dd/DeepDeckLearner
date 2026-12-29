@@ -186,6 +186,8 @@ class WinShare:
         self._turn_steps = [t for kind in ("look", "draw", "pass") for t in self.net.transitions.values()
                             if t.kind == kind and not t.urgent and (kind != "look" or t.provenance.get("keeps"))]
         """What a turn does when nobody acts, a draw before a pass (`advance`)."""
+        self._legends = [t for t in self.net.transitions.values() if t.provenance.get("legend") and not t.urgent]
+        """The choices of the copy of a legendary permanent to keep (`legend_kept`)."""
         self._in_step: dict[str | None, list[Transition]] = {}
         for t in self._turn_steps:
             step = next((p for p, w in [*t.inputs, *t.reads] if p.startswith("phase:") and (w.constant() or 0) > 0), None)
@@ -267,6 +269,18 @@ class WinShare:
         ahead = self.side_share(root, marking, player) - self.side_share(root, marking, self.other(player))
         return max(-OPEN, min(OPEN, ahead))
 
+    def legend_kept(self, root: Mapping[str, float], marking: Mapping[str, float]) -> Mapping[str, float]:
+        """`marking` once each player who controls two copies of a legendary permanent that are not alike keeps the one
+        worth the most to them (`petri_build_legends`): a position where that choice waits holds one copy too many."""
+        for player in self.net.players:
+            while marking.get(f"owed:legend:{player}", 0.0) >= 1:
+                left = [(self.signed(root, after, player), t.id, after) for t in self._legends if t.side == player and
+                        self.net.enabled(marking, t) for after in [self.net.settle(self.net.fire(marking, t))]]
+                if not left:
+                    break
+                marking = max(left, key=lambda x: x[:2])[2]
+        return marking
+
     def side_share(self, root: Mapping[str, float], marking: Mapping[str, float], player: str) -> float:
         """`player`'s share of the win at a stable position: what it took since `root`, and what it
         still has coming (`potential`), as independent ways to win."""
@@ -283,7 +297,7 @@ class WinShare:
             dict[str, float], Mapping[str, float]]:
         """(the position once the turn of `marking` is over, its cleanup made, nobody acting; the
         root its shares count from)."""
-        current = dict(marking)
+        current = dict(self.legend_kept(root, marking))
         turn = self.where(current)[0]
         for _ in range(WALK):
             if self.result(current, self.player) is not None or self.where(current)[0] != turn:
@@ -334,6 +348,7 @@ class WinShare:
         player has priority in it): no attacker and no blocker is added there."""
         self.readings += 1
         current = self.net.settle(marking)
+        current = self.legend_kept(current if root is None else root, current)
         start = current if root is None else root
         over = self.result(current, self.player)
         if over is not None:
