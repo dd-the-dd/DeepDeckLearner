@@ -800,6 +800,8 @@ class CardWalker:
                 self.condition(effect["condition"], f"{path}.condition")
             self.effects(effect.get("then") or [], f"{path}.then", optional=optional)
             self.effects(effect.get("else") or [], f"{path}.else", optional=optional)
+        elif kind == "simultaneous":
+            self.effects(effect.get("effects") or [], f"{path}.effects", optional=optional)
         elif kind == "chooseOneEffect":
             # Modal: each option may be the one chosen (Pestermite: tap or untap).
             named: dict[str, list[dict[str, Any]]] = {}
@@ -1290,6 +1292,10 @@ class CardWalker:
             return self.bindings.get(str(cards.get("id", "")))
         if kind == "cardsInZone":
             return {"zone": cards.get("zone"), "where": cards.get("where")}
+        if kind == "graveyardEndCards":
+            # "The top creature card of your graveyard" (Shallow Grave): one of those the filter keeps. The order
+            # of a graveyard is not a resource: which one is said (`endOf`), not held.
+            return {"zone": cards.get("zone"), "where": cards.get("where"), "count": cards.get("count"), "endOf": cards.get("end")}
         if kind == "triggeringCard":
             return self.event_card()
         if kind == "cardsExiledWithSource":
@@ -1462,7 +1468,7 @@ class CardWalker:
                 self.emit(
                     "moves", origin, target, path, via=self.ability, quantity=quantity,
                     filter=filter_, optional=optional, chosen=source.get("chosen"),
-                    position=to.get("position"), eventCard=source.get("eventCard"),
+                    endOf=source.get("endOf"), position=to.get("position"), eventCard=source.get("eventCard"),
                     **({"chooser": self.chooser} if self.chooser else {}),
                 )
                 own = origin == self.b.resource(self.side, "graveyard")

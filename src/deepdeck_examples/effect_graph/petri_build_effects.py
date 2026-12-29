@@ -44,10 +44,12 @@ from .petri_ir import (
     _permanent_types,
     _read_in_flicker,
     _sacrifices_itself,
+    _sacrifices_linked,
     _searches,
     _selection_mode,
     _sends_itself,
     _shrink,
+    _swap,
     _target_controllers,
     _target_decision,
     _target_power_life,
@@ -478,7 +480,7 @@ class EffectsBuilder(StaticsBuilder):
             _copied_keywords(own_rules[index]) is not None
         own_rule = own_rules[index] if 0 <= index < len(own_rules) and isinstance(own_rules[index], Mapping) else {}
         amassed, earth, dig, give = _amassed(own_rule), _earthbent(own_rule), _dig(own_rule), _gives(own_rule)
-        exiled = _exiled_to_play(own_rule)
+        exiled, swapped = _exiled_to_play(own_rule), _swap(own_rule) is not None
         for edge in gated_edges():
             kind = edge["type"]
             q = edge.get("quantity")
@@ -489,6 +491,8 @@ class EffectsBuilder(StaticsBuilder):
                 continue  # amass: one request (`amasses`)
             if dig is not None and id(done) in dig.nodes:
                 continue  # looked at, taken, the rest put away: one request (`dig_requests`)
+            if swapped and ".costs[" not in str(edge.get("provenance", {}).get("path", "")):
+                continue  # a permanent for a card of a graveyard: `swap_variants`
             if give is not None and id(done) in give.nodes:
                 continue  # a card given to cast for free: one request (`given_casts`)
             if exiled is not None and id(done) in exiled.nodes:
@@ -754,6 +758,9 @@ class EffectsBuilder(StaticsBuilder):
                         outputs.append((place, const(1)))
                     if _unless_escaped(own_rules, str(edge.get("provenance", {}).get("path", ""))):
                         self.unless_escaped.add((side, name, index))
+                elif isinstance(done, Mapping) and (done.get("permanent") or {}).get("kind") == "linkedObject" and \
+                        _sacrifices_linked(ability_card):
+                    continue  # the creature it was on, asked as the Aura leaves (`auras_leave`)
                 elif resource in {"creatures", "permanents"} and not edge.get("selfLoss"):
                     inputs.append((f"{'creatures' if resource == 'creatures' else 'perms'}:{owner}", const(1)))
                 else:
@@ -825,6 +832,8 @@ class EffectsBuilder(StaticsBuilder):
                     picks.append(({**edge, "filter": {"kind": "self", "name": name}}, source, target))  # the card itself (unearth)
                 elif source in {"library", "graveyard", "hand"} and \
                         target in {"hand", "lands", "creatures", "permanents", "artifacts"} and owner == owner_to:
+                    if edge.get("endOf"):
+                        self.net.unclassified["pick:graveyardOrder"] += 1  # the top one: here, any the filter keeps
                     picks.append((edge, source, target))
                 elif source == "graveyard" and target in {"creatures", "permanents"} and owner != owner_to:
                     picks.append((edge, source, target))  # another player's card, onto my battlefield

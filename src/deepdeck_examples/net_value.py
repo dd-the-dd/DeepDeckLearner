@@ -66,6 +66,7 @@ import traceback
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+from functools import partial
 from typing import Any
 
 from deepdeck_agent import Agent, Decision, DecisionResponse, Game
@@ -80,6 +81,7 @@ from .effect_graph.deck_lines import DeckLines, Potential
 from .effect_graph.first_to_win import DeckAnswers, FirstToWinPotential
 from .effect_graph.pace import paced
 from .effect_graph.petri import PetriNet, marking_from_decision
+from .effect_graph.petri_ir import _mana_value
 from .effect_graph.petri_kinds import UNKNOWN_KIND, UNKNOWN_TOKEN
 from .effect_graph.premove import END, PASS, Plan, Point, make_plan
 from .effect_graph.prune import Pruned, prune
@@ -120,6 +122,24 @@ _DECK_ANSWERS: dict[int, tuple[DeckLines, DeckAnswers]] = {}
 AT_HAND = "atHand"
 """In the key of a net of the cards that are there only (`_at_hand`): no other position's net."""
 _MY_ZONES = ("hand", "battlefield", "graveyard", "exile", "command")
+
+
+BASIC_LAND_TYPES = ("Plains", "Island", "Swamp", "Mountain", "Forest")
+_NOW, _NEAR, _WIDE = range(3)
+"""The sizes of a net of the cards at hand (`NetValueAgent._there`)."""
+
+
+@dataclass
+class _There:
+    """The cards of a net of the cards at hand."""
+
+    key: frozenset[str]
+    cards: frozenset[str]
+    """The part of the key that names my cards."""
+    deck: list[Mapping[str, Any]]
+    mine: Sequence[Mapping[str, Any]]
+    seen: list[Mapping[str, Any]]
+    depth: int
 
 
 @dataclass
@@ -199,14 +219,19 @@ class NetValueAgent(Agent):
         """Make the nets and their tables beside the decisions (`net_ahead.Ahead`); off: on the clock of the
         decision that needs them. The nets are the same either way."""
         self.stale = _option("stale", stale)
-        """While the net of the position is being made, weigh the lines on the last one; off: Playbook v2
-        decides. Never with time enough to wait."""
+        """While the net of the position is being made, weigh the lines on the last one, or on one of the cards at
+        hand (`_at_hand`); off: Playbook v2 decides. Never with time enough to wait."""
         self.ponder = _option("ponder", ponder)
         """Go on, beside the decisions, with a reading the clock cut."""
         self.early = _option("early", early)
         """Read Playbook v2's line and its simplest rivals before all the lines are listed
         (`ScenarioSearch._early`), and always leave a reading `EARLY_MS`."""
         self.ahead = Ahead()
+        self.near = Ahead()
+        """The same for the nets of the cards at hand, that cannot wait for the deck's (`_at_hand`)."""
+        self._near_wide: tuple[int, frozenset[str]] | None = None
+        """The last job asked of `near`, when it was one of the larger nets: a smaller one takes its place."""
+        self._near_failed: set[tuple[int, frozenset[str]]] = set()
         self.parts = True
         """Whether a decision with no net made yet reads the net of the cards there (`_at_hand`)."""
         self._bare: tuple[tuple[int, frozenset[str]], tuple[PetriNet, NetSearch]] | None = None
@@ -243,8 +268,7 @@ class NetValueAgent(Agent):
     # -- the planner's hooks (it passes them on to Playbook v2) ---------------------------------
 
     def use_deck(self, cards: Sequence[Mapping[str, Any]]) -> None:
-        self.ahead.clear()
-        self._failed.clear()
+        self._forget_ahead()
         self.planner.use_deck(cards)
         self._find_lines()
         self._foresee({}, "")
@@ -260,10 +284,16 @@ class NetValueAgent(Agent):
         deck = self.planner._deck
         await self.planner.on_game_start(game, known_deck)
         if self.planner._deck is not deck:
-            self.ahead.clear()
-            self._failed.clear()
+            self._forget_ahead()
         self._find_lines()
         self._foresee(game.raw, game.player_id)
+
+    def _forget_ahead(self) -> None:
+        """Another deck: nothing made or being made beside the decisions is of use."""
+        self.ahead.clear()
+        self.near.clear()
+        self._failed.clear()
+        self._near_failed.clear()
 
     def _find_lines(self) -> None:
         """My deck's lines, found before the game (never on a decision's time)."""
@@ -321,7 +351,7 @@ class NetValueAgent(Agent):
             self._turn = (decision.game.turn, 0.0)
         self.ahead.pause()  # (from here on the nets and their tables are this thread's)
         try:
-            with self.ahead.held():
+            with self.ahead.held(), self.near.held():
                 return await self._answer(decision)
         finally:
             self._answer_by = None
@@ -579,55 +609,133 @@ class NetValueAgent(Agent):
         return planner._net(decision)[0]
 
     def _at_hand(self, decision: Decision) -> PetriNet | None:
-        """While no net of my deck is made yet (it may take minutes on a busy machine): the net of the cards that
-        are there, mine in every zone I see and what the opponent showed, with my deck's lands (a fetch finds
-        them). A play made on it is weighed as on the whole one, which only adds the moves of cards still to come;
-        with no net at all the turn was passed, its land drop lost. None when even that takes the decision's time."""
+        """While no net of my deck is made yet (it may take minutes): a net of cards that are there. A play made on
+        it is weighed as on the whole one, which only adds the moves of cards still to come; with no net at all the
+        turn was passed, its land drop lost.
+
+        Three sizes (`_There`), each kept once made. The two larger ones are made beside the decisions, by a thread
+        of their own (`near`): they can take longer than a decision has, and what one began the next goes on with.
+        The smallest, what I could play now, is made here when no net made so far has all of it, **however long it
+        takes** (a tenth of a second, as a rule; the Engine's deadline is the only limit): a decision always has its
+        own cards to play from. None only when they cannot be read."""
         if not self.parts:
             return None
         planner = self.planner
         raw, player_id = decision.game.raw, decision.player_id
-        me: Mapping[str, Any] = next((p for p in raw.get("players") or [] if str(p.get("id")) == player_id), {})
-        there = {face for zone in _MY_ZONES for c in me.get(zone) or [] for face in _faces(c.get("definition"))}
-        shown = {face for p in raw.get("players") or [] for zone in _MY_ZONES[1:] for c in p.get(zone) or []
-                 for face in _faces(c.get("definition"))}
-        deck = [c for c in planner._deck if "Land" in str(c.get("typeLine") or "")
-                or there & _faces(c)]
-        _, mine, seen = planner._listed(raw, player_id)
-        seen = [c for c in seen if shown & _faces(c)]
-        key = frozenset({AT_HAND, *(str(c.get("name")) for c in deck), *(f"token:{c.get('name')}" for c in mine),
-                         *(f"seen:{c.get('name')}" for c in seen), f"knownDepth:{planner._known_depth}"})
-        if key not in planner._nets:
-            until = time.perf_counter() + WAITING * self._left()
-
-            def in_time() -> None:
-                if time.perf_counter() > until:
-                    raise OutOfTime
-
-            try:
-                with planner.clock.phase("netAtHand"), paced(in_time):
-                    ready = _Ready(planner._built(deck, mine, seen, planner._known_depth), lines=self._lines)
-                    marking = marking_from_decision(ready.built[0], {"playerId": player_id, "observation": raw},
-                                                    decks={"me": planner._deck})
-                    self._adopt(key, self._fitted(ready, marking))
-            except OutOfTime:
-                # the one of the cards there a turn ago lacks only the card drawn since
-                self.value_counters["net.atHandLate"] += 1
-                before = [k for k in planner._nets if AT_HAND in k]
-                last = max(before, key=lambda k: len(k & key) - len(k - key), default=None)
-                return planner._nets[last][0] if last is not None else None
-            except Exception as error:  # noqa: BLE001 - as with no net
-                self._note(error)
+        now, near, wide = (self._there(raw, player_id, size) for size in (_NOW, _NEAR, _WIDE))
+        if wide.key not in planner._nets:
+            job = self._ask_near(near, wide, raw, player_id)
+            if job is not None and near.key not in planner._nets and self.near.spent(job) <= (left := WAITING * self._left()):
+                with planner.clock.phase("waitNet"):
+                    self.near.wait(job, left)
+            self._collect_near()
+        key = next((size.key for size in (wide, near) if size.key in planner._nets), None)
+        if key is None:
+            made = [k for k in planner._nets if AT_HAND in k]
+            key = max(made, key=lambda k: (len(k & now.cards), len(k & near.key), -len(k - near.key)), default=None)
+            if key is None or not now.cards <= key:
+                key = self._made_now(now, raw, player_id, key)
+            if key is None:
                 return None
         self.value_counters["net.atHand"] += 1
         return planner._nets[key][0]
+
+    def _made_now(self, there: _There, raw: Mapping[str, Any], player_id: str,
+                  other: frozenset[str] | None) -> frozenset[str] | None:
+        """The key of the net of `there`, made on the decision's time; `other`, one that lacks some of its cards,
+        when there is one and that time runs out. What it takes over its share is given back to the reading."""
+        planner = self.planner
+        began, left = time.perf_counter(), WAITING * self._left()
+        last = self._answer_by - DEADLINE_MARGIN_MS / 1000 if self._answer_by is not None else None
+        until = began + max(0.0, left) if other is not None else last
+
+        def in_time() -> None:
+            if until is not None and time.perf_counter() > until:
+                raise OutOfTime
+
+        try:
+            with planner.clock.phase("netAtHand"), paced(in_time):
+                self._adopt(there.key, self._made(there, raw, player_id))
+        except OutOfTime:
+            self.value_counters["net.atHandLate"] += 1
+            return other
+        except Exception as error:  # noqa: BLE001 - as with no net
+            self._note(error)
+            return other
+        finally:
+            over = time.perf_counter() - began - max(0.0, left)
+            if over > 0:
+                most = float("inf") if last is None else 1000 * (last - self._started)
+                self._budget = max(self._budget, min(self._budget + 1000 * over, most))
+        return there.key
+
+    def _there(self, raw: Mapping[str, Any], player_id: str, size: int) -> _There:
+        """The cards that are there, by `size`. `_NOW`: mine in play, and in hand the lands and what the mana in
+        sight could cast. `_NEAR`: all my hand, the opponent's cards in play, and my deck's lands of a basic land
+        type (what a fetch finds). `_WIDE`: every zone I see, and all my deck's lands."""
+        planner = self.planner
+        me: Mapping[str, Any] = next((p for p in raw.get("players") or [] if str(p.get("id")) == player_id), {})
+
+        def names(player: Mapping[str, Any], *zones: str) -> set[str]:
+            return {face for zone in zones for c in player.get(zone) or [] for face in _faces(c.get("definition"))}
+
+        rows = [c.get("definition") or {} for c in me.get("hand") or []]
+        if size == _NOW:
+            mana = 1 + len(me.get("battlefield") or []) + sum(
+                "Land" not in str(c.get("typeLine") or "") and _mana_value(c) == 0 for c in rows)
+            there = names(me, "battlefield", "command") | {
+                face for c in rows if "Land" in str(c.get("typeLine") or "") or _mana_value(c) <= mana for face in _faces(c)}
+            shown: set[str] = set()
+        else:
+            zones = _MY_ZONES if size == _WIDE else ("hand", "battlefield", "command")
+            there = names(me, *zones)
+            shown = {face for p in raw.get("players") or [] for face in names(p, *(set(zones) - {"hand"}))}
+        deck = [c for c in planner._deck if there & _faces(c)
+                or size == _WIDE and "Land" in str(c.get("typeLine") or "")
+                or size == _NEAR and "Land" in str(c.get("typeLine") or "")
+                and any(kind in str(c.get("typeLine")) for kind in BASIC_LAND_TYPES)]
+        _, mine, seen = planner._listed(raw, player_id)
+        seen = [c for c in seen if shown & _faces(c)]
+        cards = frozenset(str(c.get("name")) for c in deck) | {f"token:{c.get('name')}" for c in mine}
+        return _There(cards | {AT_HAND, *(f"seen:{c.get('name')}" for c in seen), f"knownDepth:{planner._known_depth}"}
+                      | ({f"{AT_HAND}:now"} if size == _NOW else set()), cards, deck, mine, seen, planner._known_depth)
+
+    def _made(self, there: _There, raw: Mapping[str, Any], player_id: str,
+              deck: Sequence[Mapping[str, Any]] | None = None, lines: DeckLines | None = None) -> _Ready:
+        """The net of `there` and its tables, in whichever thread asks."""
+        ready = _Ready(self.planner._built(there.deck, there.mine, there.seen, there.depth), lines=lines or self._lines)
+        marking = marking_from_decision(ready.built[0], {"playerId": player_id, "observation": raw},
+                                        decks={"me": self.planner._deck if deck is None else deck})
+        return self._fitted(ready, marking)
+
+    def _ask_near(self, near: _There, wide: _There, raw: Mapping[str, Any], player_id: str) -> Job | None:
+        """The job of the smaller of the two nets that is not made yet. The larger never makes the smaller wait."""
+        self._collect_near()
+        deck, lines = self.planner._deck, self._lines
+        for there, now in ((near, True), (wide, False)):
+            name = (id(deck), there.key)
+            if there.key not in self.planner._nets and name not in self._near_failed:
+                cut = now and self._near_wide is not None and self.near.busy(name)
+                self._near_wide = None if now else name
+                return self.near.ask(name, partial(self._made, there, raw, player_id, deck, lines), cut)
+        return None
+
+    def _collect_near(self) -> None:
+        for job in self.near.finished():
+            if job.key[0] != id(self.planner._deck):
+                continue
+            if isinstance(job.value, _Ready):
+                self._adopt(job.key[1], job.value)
+            elif job.error is not None:
+                self._near_failed.add(job.key)
+                self._note(job.error)
 
     def _refit(self, net: PetriNet, marking: dict[str, float]) -> Pruned:
         """`net` pruned again for `marking`, with its tables: made by the thread and waited for like a net
         (`_net_of`), since it takes as long. `_NoNet` when it is not ready in time."""
         planner = self.planner
         key = next((k for k, built in planner._nets.items() if built[0] is net), None)
-        if not self.background or key is None:
+        if not self.background or key is None or AT_HAND in key:  # (a net of a few cards takes little)
             found = planner._pruned[id(net)] = prune(net, [marking])
             return found
         built, lines = planner._nets[key], self._lines
@@ -730,7 +838,10 @@ class NetValueAgent(Agent):
         if not self.background or not self.planner._deck:
             return
         try:
-            self._asked(_resolved(raw, player_id), player_id)
+            coming = _resolved(raw, player_id)
+            if self._asked(coming, player_id) is not None and self.stale and self.parts and raw.get("players") \
+                    and not any(AT_HAND not in k for k in self.planner._nets):
+                self._ask_near(self._there(coming, player_id, _NEAR), self._there(coming, player_id, _WIDE), coming, player_id)
         except Exception as error:  # noqa: BLE001 - the decision that needs it makes it
             self._note(error)
 
