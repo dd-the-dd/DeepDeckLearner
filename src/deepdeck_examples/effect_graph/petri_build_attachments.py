@@ -107,6 +107,17 @@ def _per_attached_count(quantity: Any) -> float:
     return 0.0
 
 
+def _attaches_what_it_brings(rule: Any) -> bool:
+    """ "When this enters, create a token (or return a card), then attach this to it"."""
+    if not isinstance(rule, Mapping) or (rule.get("event") or {}).get("kind") != "enterBattlefield" or \
+            (rule["event"].get("object") or {}).get("kind") != "self":
+        return False
+    effects = [e for e in rule.get("effects") or [] if isinstance(e, Mapping)]
+    brought = {str(e["bind"]) for e in effects if e.get("bind") and e.get("kind") in {"createTokens", "moveCards"}}
+    return any(e.get("kind") == "attachPermanent" and (e.get("attachment") or {}).get("kind") == "self"
+               and (e.get("to") or {}).get("binding") in brought for e in effects)
+
+
 class AttachmentsBuilder(ZonesBuilder):
     """Auras and Equipment."""
 
@@ -601,6 +612,42 @@ class AttachmentsBuilder(ZonesBuilder):
             return []
         return [(self.net.place(f"equipReq:{side}:{name}", "rule", side, conserved=False), const(1))]
 
+    def enters_attached(self) -> None:
+        """An Equipment that enters attached to what its own trigger brings ("create a 0/0 black Phyrexian Germ creature
+        token, then attach this to it", "return that card to the battlefield, then attach this Equipment to it"): in one
+        move, so the creature has the bonus before anything looks at its toughness (CR 704.3). The change is the one of
+        the Equipment moving there from nowhere (`equipment_moves`). Run once every move is built."""
+        for side, name in [(q, n) for q in self.net.players for n in sorted(self.definitions[q])]:
+            if not any(_attaches_what_it_brings(rule) for rule in self.definitions[side][name].get("rules") or []):
+                continue
+            if (side, name) not in self.net.equipment:
+                self.net.unclassified["entersAttached"] += 1  # (what it gives is not read either)
+                continue
+            loose = f"loose:{side}:{name}"
+            moved = {guard.place for guard in self._not_moved_this_turn(side, name)}  # (entering is not equipping)
+            for t in self.net.transitions.values():
+                if not any(p == loose for p, _ in t.outputs) or any(p == loose for p, _ in t.inputs):
+                    continue
+                there = {p.split(":", 2)[2] for p, _ in t.inputs if p.split(":", 1)[0] in BATTLEFIELD_ZONES and p.count(":") >= 2}
+                brought = [(zone, p.split(":", 2)[2]) for p, w in t.outputs for zone in [p.split(":", 1)[0]]
+                           if zone in IDLE_ZONES and p.split(":")[1] == side and (w.constant() or 0) >= 1 and p.split(":", 2)[2] not in there
+                           and (side, p.split(":", 2)[2]) in self.net.kinds and p.split(":", 2)[2] != name]
+                moves = [m for zone, kind in brought if (m := self.net.transitions.get(
+                    f"attach:{side}:{name}:loose>{kind}{'' if zone == 'bf' else '@' + zone}")) is not None]
+                if len(moves) != 1:
+                    self.net.unclassified["entersAttached"] += 1
+                    continue
+                outputs = list(t.outputs)
+                for place, weight in moves[0].inputs:
+                    if place.startswith("equipReq:"):
+                        continue
+                    i = next((i for i, (p, w) in enumerate(outputs) if p == place and w.constant() is not None), None)
+                    if i is None:
+                        continue  # (its marked damage: it has none)
+                    left = (outputs[i][1].constant() or 0.0) - (weight.constant() or 0.0)
+                    outputs[i:i + 1] = [(place, const(left))] if left > 0 else []
+                t.outputs = [*outputs, *(arc for arc in moves[0].outputs if arc[1].constant() is not None and arc[0] not in moved)]
+
     def equipment_moves(self) -> None:
         """An Equipment asked to attach (`equipReq`, by equip or by its own trigger) moves from
         where it is (attached to nothing, or to a creature kind) to a creature kind of its
@@ -685,10 +732,11 @@ class AttachmentsBuilder(ZonesBuilder):
                     carry = self.net.place(f"carry:{side}:{name}:{kind}", "rule", side, conserved=False)
                     dressed = worn(kind)
                     for zone in IDLE_ZONES:
-                        # the creature it goes to takes the keywords it gives
+                        # the creature it goes to takes the keywords it gives; with haste, one that came this turn is ready
+                        ready = "bf" if zone == "new" and bonus.get("hasty") else zone
                         on: tuple[list[tuple[str, Expr]], list[tuple[str, Expr]], list[tuple[str, Expr]]] = \
-                            ([], [(f"{zone}:{side}:{kind}", const(1))], []) if dressed == kind else \
-                            ([(f"{zone}:{side}:{kind}", const(1))], [], [(f"{zone}:{side}:{dressed}", const(1))])
+                            ([], [(f"{zone}:{side}:{kind}", const(1))], []) if dressed == kind and ready == zone else \
+                            ([(f"{zone}:{side}:{kind}", const(1))], [], [(f"{ready}:{side}:{dressed}", const(1))])
                         for suffix, taken, dead in left:
                             self.net.add(Transition(
                                 f"attach:{side}:{name}:{wearer or 'loose'}{suffix}>{kind}{'' if zone == 'bf' else '@' + zone}"
