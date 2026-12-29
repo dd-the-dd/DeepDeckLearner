@@ -147,9 +147,9 @@ class Resources:
                     continue
                 self._way(q, card, t)
                 self._burst(q, card, t)
-        for found in self.bursts.values():
-            for card in [c for c, ways in found.items() if not all(way.made or way.counted for way in ways)]:
-                del found[card]
+        for bursts in self.bursts.values():
+            for card in [c for c, ways in bursts.items() if not all(way.made or way.counted for way in ways)]:
+                del bursts[card]
         self._used_up = {q: self._spent_for_mana(q) for q in net.players}
         """Per side, the permanents that only make mana, and leave play as they do."""
         self._keeps = {q: [p for p in net.places if p.startswith(f"keep:{q}:")] for q in net.players}
