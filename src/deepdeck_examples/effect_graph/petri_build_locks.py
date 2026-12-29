@@ -224,7 +224,8 @@ class LocksBuilder(WardsBuilder):
             if any(self._matches(d, modifier.get("where")) for d in self._put_there(t, zones)):
                 self._stays(t, there)
             return
-        if t.kind != "cast" or t.card is None:
+        special = bool(t.provenance.get("special"))  # suspend: only when its card could be cast (CR 702.62a)
+        if t.kind != "cast" and not special or t.card is None:
             return
         spell = self.definitions[str(t.side)].get(t.card)
         if spell is None or _is_type(spell, "Land"):
@@ -244,7 +245,7 @@ class LocksBuilder(WardsBuilder):
         elif kind == "castLimitPerTurn":
             most = float((modifier.get("maximum") or {}).get("value") or 0)
             cast = self.count_casts(str(t.side), "turn", modifier.get("where"))
-            if not any(p == cast for p, _ in t.outputs):  # (a cast built after the others)
+            if not special and not any(p == cast for p, _ in t.outputs):  # (a cast built after the others)
                 t.outputs = [*t.outputs, (cast, const(1))]
             t.guards = [*t.guards, Guard(cast, "<=", Lin(most - 1 + BIG_GUARD, ((-float(BIG_GUARD), there, False),), floor=most - 1),
                                          FAMILY)]
@@ -256,7 +257,7 @@ class LocksBuilder(WardsBuilder):
                 t.guards = [*t.guards, Guard(there, "<=", const(0), FAMILY)]
         elif kind == "castOnlyAtSorceryTiming":
             t.guards = [*t.guards, Guard(there, "<=", Lin(0.0, ((float(BIG_GUARD), sorcery_window(str(t.side)), False),)), FAMILY)]
-        elif kind == "minimumCastingMana":
+        elif kind == "minimumCastingMana" and not special:
             self._at_least(t, there, float((modifier.get("amount") or {}).get("value") or 0))
 
     def _at_least(self, t: Transition, there: str, least: float) -> None:
