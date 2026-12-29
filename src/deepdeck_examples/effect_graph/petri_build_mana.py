@@ -1079,11 +1079,12 @@ class ManaBuilder(EffectsBuilder):
         Mine are my choice: by name for a card with a use there (a move reads it by name, or a rule
         of its own works from the graveyard: a trigger, a cast from it, dredge), unnamed for the
         others (forced when no card with a use is there). The opponent's are forced and unnamed:
-        their named cards stay (more moves of theirs, never fewer)."""
+        their named cards stay (more moves of theirs, never fewer). The cards an escape exiles (CR 702.138) are asked the
+        same way, those it must exile by card type (`delveReq:side:type`) by name, for both players."""
         casts = [t for t in self.net.transitions.values() if t.kind == "cast" and t.side is not None
                  and t.generic is not None and "delve" in {str(a.get("kind")) for a in _keyword_abilities(
                      self.definitions.get(t.side, {}).get(str(t.card)) or {})}]
-        sides = sorted({str(t.side) for t in casts})
+        sides = sorted({str(t.side) for t in casts} | {q for q in self.net.players if f"delveReq:{q}" in self.net.places})
         used: dict[str, list[str]] = {}
         for side in sides:
             gy = f"gy:{side}:"
@@ -1126,6 +1127,9 @@ class ManaBuilder(EffectsBuilder):
                     guards=[*t.guards, *there],
                     generic=(side, left) if left.const > 0 or left.terms else None,
                     provenance={**t.provenance, "delve": k}))
+        for side in self.net.players:
+            for card_type, places in self.graveyard_cards_by_type(side).items():
+                self._exiled_by_type(side, card_type, places)
         for request in [*(f"delveReq:{side}" for side in sides), *counting]:
             side, _, spell = request.split(":", 1)[1].partition("@")
             graveyard, counts = f"gy:{side}", counting.get(request, [])
@@ -1173,6 +1177,27 @@ class ManaBuilder(EffectsBuilder):
                     f"{base}:{c}", "delve", side, c, f"{side} exiles {c} (delve)",
                     inputs=[(request, const(1)), (graveyard, const(1)), (f"{graveyard}:{c}", const(1))],
                     outputs=[(exile, const(1)), *grown(c)], provenance={"delves": c, "request": request}))
+
+    def _exiled_by_type(self, side: str, card_type: str, places: list[str]) -> None:
+        """The card of this type an escape exiles (`_escape_types`). None left: one exiled for another type had it too."""
+        request, graveyard = f"delveReq:{side}:{card_type}", f"gy:{side}"
+        if request not in self.net.places:
+            return
+        for t in self.net.transitions.values():
+            if t.kind == "pass" or any(p == graveyard or p.startswith(f"{graveyard}:") for p, _ in [*t.inputs, *t.reads]):
+                t.guards.append(Guard(request, "<=", const(0), ORDER))
+        exile = self.net.place(f"exile:{side}", "zone", side)
+        for place in places:
+            card = place.split(":", 2)[2]
+            self.net.add(Transition(
+                f"delve:{side}:{card_type}:{card}", "delve", side, card, f"{side} exiles {card} ({card_type}, escape)", urgent=side != "me",
+                inputs=[(request, const(1)), (graveyard, const(1)), (place, const(1))], outputs=[(exile, const(1))],
+                provenance={"delves": card, "request": request}))
+        first, *rest = places
+        self.net.add(Transition(
+            f"delve:{side}:{card_type}:had", "delve", side, None, f"{side} exiled a {card_type} already (escape)", urgent=True,
+            inputs=[(request, const(1))], provenance={"request": request},
+            guards=[Guard(first, "<=", Lin(0.0, tuple((-1.0, p, False) for p in rest), floor=-BIG_GUARD))]))
 
     def graveyard_leave_counters(self) -> None:
         """"Whenever a <filter> card leaves your graveyard, put a +1/+1 counter on this creature": every move that takes
