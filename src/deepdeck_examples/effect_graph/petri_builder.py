@@ -414,10 +414,12 @@ def build_petri_net(deck_a: Sequence[Mapping[str, Any]], deck_b: Sequence[Mappin
                            known_depth=known_depth, graph=builder.graph)
         again.net.most = most
         net = again.build()
-    from .petri_unread import text_gaps
+    from .petri_unread import text_gaps, unmapped
 
     net.most = None
     net.unread = text_gaps([*deck_a, *deck_b])
+    for name, parts in unmapped(builder.graph).items():
+        net.unread[name] = [*net.unread.get(name, []), *parts]
     return net
 
 

@@ -103,6 +103,16 @@ def text_gaps(cards: Sequence[Mapping[str, Any]]) -> dict[str, list[str]]:
     return found
 
 
+def unmapped(graph: Mapping[str, Any]) -> dict[str, list[str]]:
+    """Per card, each part the effect graph has no reading for, `kind@path`: the net is built from that graph."""
+    found: dict[str, list[str]] = {}
+    for part in graph["unmapped"]:
+        said = f"{part['kind']}@{part.get('path') or ''}"
+        if said not in found.setdefault(str(part.get("card")), []):
+            found[str(part.get("card"))].append(said)
+    return found
+
+
 def _spots(node: Any, path: tuple[Any, ...] = ()) -> Iterator[tuple[tuple[Any, ...], Mapping[str, Any]]]:
     if isinstance(node, Mapping):
         for key, value in node.items():
