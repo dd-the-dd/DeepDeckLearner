@@ -1153,7 +1153,7 @@ class TargetsBuilder(CountersBuilder):
         itself = side in allowed and not another and (
             not accepted or self.kind_accepts(definition, info, accepted) if info is not None
             else not creatures and (not accepted or self._matches(definition, accepted)))
-        zones = BATTLEFIELD_ZONES
+        zones: tuple[str, ...] = BATTLEFIELD_ZONES
         if effect == "tapPermanent":
             targets, zones = set() if itself else targets, ("bf", "new")
         elif itself:
