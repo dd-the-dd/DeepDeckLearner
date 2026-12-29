@@ -49,6 +49,8 @@ import {
   targetPlanFromAction,
   type TargetPlan,
 } from "./pixiInteraction";
+import { announcedChoices, openedCardChoices, type CardChoices, type OpenedCard, type OpenedChoice } from './openedCard';
+import PixiNumberField from './PixiNumberField';
 import { singleFlight } from "./actionSequence";
 import {
   adjustBlocker,
@@ -758,7 +760,11 @@ export default function LocalPixiRenderer({ flags, deckSelections, cardCatalog: 
   const [targetPlan, setTargetPlan] = useState<TargetPlan | null>(null);
   const [sourceChoices, setSourceChoices] = useState<any[]>([]);
   const [selectedCardIds, setSelectedCardIds] = useState<string[]>([]);
-  const [numberValue, setNumberValue] = useState(0);
+  const [numberValue, setNumberValue] = useState<number | string>(0);
+  // Several ways to use an opened card: the one whose number is being typed.
+  const [announcing, setAnnouncing] = useState<string | null>(null);
+  // The number sent last: a refusal is about that one, not the one typed since.
+  const [refusedNumber, setRefusedNumber] = useState<number | null>(null);
   const [loopBreakpoints, setLoopBreakpoints] = useState<LoopBreakpointKind[]>([]);
   const [cardNameQuery, setCardNameQuery] = useState("");
   const [actionQuery, setActionQuery] = useState("");
@@ -1068,6 +1074,22 @@ export default function LocalPixiRenderer({ flags, deckSelections, cardCatalog: 
     setSourceChoices([]);
     onAction(actionId, extra);
   }, [onAction]);
+  // The Engine names the cards that can be used; one is opened to learn how, and put back without effect.
+  const opened = (isReplay ? null : projection.opened) as OpenedCard | null;
+  const openedChoices = useMemo(() => openedCardChoices(opened), [opened]);
+  const openedNumber = (openedChoices.length === 1 ? openedChoices : openedChoices.filter((choice) => choice.action.id === announcing))
+    .find((choice) => choice.number);
+  // The card clicked here, until what it offers is on screen: a lone choice is then taken at once.
+  const opening = useRef<string | null>(null);
+  const openCard = useCallback((cardInstanceId: string, choices: CardChoices = {}) => {
+    opening.current = cardInstanceId;
+    submit("", { open: { cardInstanceId, choices } });
+  }, [submit]);
+  const closeCard = useCallback(() => {
+    opening.current = null;
+    setAnnouncing(null);
+    submit("", { close: true });
+  }, [submit]);
   // A confirmed damage plan answers the engine's blocker prompts one view at a time.
   const damageSent = useRef<string | null>(null);
   useEffect(() => {
@@ -1119,6 +1141,21 @@ export default function LocalPixiRenderer({ flags, deckSelections, cardCatalog: 
     }
     setTargetPlan(plan);
   }, [submit, view.targetPrompts]);
+  useEffect(() => {
+    if (!opened || opening.current !== opened.cardInstanceId || actionsBusy) return;
+    opening.current = null;
+    // One whose payment costs life is confirmed in the palette, never taken on one click.
+    const [only, ...others] = openedChoices;
+    if (only && !others.length && !only.number && !paymentLifeWarning(only.action, view.state)) beginAction(only.action);
+  }, [actionsBusy, beginAction, opened, openedChoices, view.state]);
+  const beginOpened = useCallback((choice: OpenedChoice) => {
+    if (choice.number) setAnnouncing(choice.action.id);
+    else beginAction(choice.action);
+  }, [beginAction]);
+  const cancelTargets = useCallback(() => {
+    setTargetPlan(null);
+    if (opened && openedChoices.length === 1) closeCard();
+  }, [closeCard, opened, openedChoices.length]);
 
   const chooseEntity = useCallback((ids: string[]) => {
     if (!activeTargetPlan) return;
@@ -1150,6 +1187,14 @@ export default function LocalPixiRenderer({ flags, deckSelections, cardCatalog: 
       chooseCard(cardId);
       return;
     }
+    if (card?.actionState?.opens) {
+      openCard(cardId);
+      return;
+    }
+    if (opened?.cardInstanceId === cardId) {
+      if (openedChoices.length === 1) beginOpened(openedChoices[0]);
+      return;
+    }
     // While a card grid is open, its own resolution options are chosen there, not in a second palette.
     const choices = castingPaymentPresentations((card?.actionState?.options ?? []).filter(
       (option: any) => !(cardChoice && option?.kind === "chooseResolution"),
@@ -1161,7 +1206,7 @@ export default function LocalPixiRenderer({ flags, deckSelections, cardCatalog: 
       if (xChoice) setNumberValue(xChoice.minimum);
       setSourceChoices(choices);
     }
-  }, [activeTargetPlan, beginAction, cardChoice, cardNameChoice, chooseCard, chooseEntity, damageBlockerIds, damageChoice, submit, tableChoiceIds, view.state, visibleNameCardIds]);
+  }, [activeTargetPlan, beginAction, beginOpened, cardChoice, cardNameChoice, chooseCard, chooseEntity, damageBlockerIds, damageChoice, openCard, opened, openedChoices, submit, tableChoiceIds, view.state, visibleNameCardIds]);
 
   const cardRef = useRef(handleCard);
   // The Pixi table shows its own large preview for table hovers; the React
@@ -1241,6 +1286,13 @@ export default function LocalPixiRenderer({ flags, deckSelections, cardCatalog: 
     setActionQuery("");
     setSearchedCardNames([]);
   }, [breakpointKindsKey, defaultNumber, initialSelectionKey, view.decision?.id]);
+  // A new number to announce starts at its lowest; a refused one stays as typed.
+  const numberAsked = openedNumber ? `${view.decision?.id}:${openedNumber.action.id}:${openedNumber.number!.decisionId}` : "";
+  const lowestAnnounced = openedNumber?.number?.minimum ?? 0;
+  useEffect(() => {
+    if (numberAsked) setNumberValue(lowestAnnounced);
+  }, [lowestAnnounced, numberAsked]);
+  useEffect(() => { setAnnouncing(null); }, [opened?.cardInstanceId, view.decision?.id]);
   useEffect(() => {
     if (!cardNameChoice || cardNameQuery.trim().length < 2) {
       setSearchedCardNames([]);
@@ -1468,7 +1520,7 @@ export default function LocalPixiRenderer({ flags, deckSelections, cardCatalog: 
     {activeTargetPlan && <div className="pixi-target-prompt" role="status">
       <strong>{activeTargetPlan.prompt}</strong>
       {activeTargetPlan.keys.length > 1 && <span>Step {activeTargetPlan.index + 1}/{activeTargetPlan.keys.length}</span>}
-      {targetPlan && <button type="button" onClick={() => setTargetPlan(null)}>Cancel</button>}
+      {targetPlan && <button type="button" onClick={cancelTargets}>Cancel</button>}
     </div>}
     {!activeTargetPlan && cardChoice && tableChoiceCards.length > 0 && <div className="pixi-target-prompt" role="status">
       <strong>{cardChoice.prompt}</strong>
@@ -1482,22 +1534,45 @@ export default function LocalPixiRenderer({ flags, deckSelections, cardCatalog: 
     </div>}
     {!activeTargetPlan && sourceXChoice && <div className="pixi-action-palette">
       <strong>Choose X</strong>
-      <span>Select a whole number from {sourceXChoice.minimum} to {sourceXChoice.maximum}.</span>
-      <div><input
-        aria-label="X value"
-        type="number"
-        min={sourceXChoice.minimum}
-        max={sourceXChoice.maximum}
-        step="1"
+      <PixiNumberField
+        label="X"
+        action={PIXI_LABELS.announced.action}
+        minimum={sourceXChoice.minimum}
+        maximum={sourceXChoice.maximum}
         value={numberValue}
-        onChange={(event) => setNumberValue(Number(event.target.value))}
-      /><button type="button" disabled={!sourceXChoice.options.has(numberValue)} onClick={() => beginAction(sourceXChoice.options.get(numberValue))}>Cast with X = {numberValue}</button></div>
+        onChange={setNumberValue}
+        onConfirm={(value) => beginAction(sourceXChoice.options.get(value))}
+      />
       <button type="button" className="subtle" onClick={() => setSourceChoices([])}>Cancel</button>
     </div>}
     {!activeTargetPlan && sourceChoices.length > 0 && !sourceXChoice && <div className="pixi-action-palette">
       <strong>Choose how to use this card</strong>
       <div>{sourceChoices.map((action) => <button key={action.id} type="button" onClick={() => beginAction(action)}>{paidActionLabel(action, view.state)}</button>)}</div>
       <button type="button" className="subtle" onClick={() => setSourceChoices([])}>Cancel</button>
+    </div>}
+    {!activeTargetPlan && opened && openedNumber && <div className="pixi-action-palette">
+      <strong>{openedNumber.label}</strong>
+      <PixiNumberField
+        key={numberAsked}
+        label={openedNumber.number!.decisionId === "xValue" ? "X" : ""}
+        action={PIXI_LABELS.announced.action}
+        minimum={openedNumber.number!.minimum}
+        maximum={openedNumber.number!.maximum}
+        value={numberValue}
+        busy={actionsBusy}
+        error={opened.refusal && numberValue === refusedNumber ? PIXI_LABELS.announced.refused.replace("{count}", String(refusedNumber)) : ""}
+        onChange={setNumberValue}
+        onConfirm={(value) => {
+          setRefusedNumber(value);
+          openCard(opened.cardInstanceId, announcedChoices(opened, openedNumber, value));
+        }}
+      />
+      <button type="button" className="subtle" onClick={closeCard}>Cancel</button>
+    </div>}
+    {!activeTargetPlan && opened && !openedNumber && openedChoices.length > 0 && <div className="pixi-action-palette">
+      <strong>Choose how to use this card</strong>
+      <div>{openedChoices.map((choice) => <button key={choice.action.id} type="button" onClick={() => beginOpened(choice)}>{choice.label ?? paidActionLabel(choice.action, view.state)}</button>)}</div>
+      <button type="button" className="subtle" onClick={closeCard}>Cancel</button>
     </div>}
     {!activeTargetPlan && sourceChoices.length === 0 && visualDirectChoices.length > 1 && <div className="pixi-action-palette">
       <strong>Choose an action, then its highlighted targets</strong>
@@ -1702,8 +1777,15 @@ export default function LocalPixiRenderer({ flags, deckSelections, cardCatalog: 
     </div>}
     {projection.numberChoice && <div className="pixi-action-palette">
       <strong>{loopNumber?.label ?? projection.numberChoice.prompt}</strong>
-      <input type="number" aria-label={loopNumber?.label} min={projection.numberChoice.minimum} max={projection.numberChoice.maximum} value={numberValue} onChange={(event) => setNumberValue(Number(event.target.value))} />
-      <button type="button" onClick={() => submit(projection.actions[0].id, { numberValue })}>Confirm</button>
+      <PixiNumberField
+        key={view.decision?.id}
+        action="Confirm"
+        minimum={projection.numberChoice.minimum}
+        maximum={projection.numberChoice.maximum}
+        value={numberValue}
+        onChange={setNumberValue}
+        onConfirm={(value) => submit(projection.actions[0].id, { numberValue: value })}
+      />
     </div>}</>}
   </div>;
 }

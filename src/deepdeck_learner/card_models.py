@@ -125,6 +125,25 @@ def requires_power_toughness(card: dict[str, Any]) -> bool:
     return "creature" in type_line or "vehicle" in type_line
 
 
+def requires_loyalty(card: dict[str, Any]) -> bool:
+    """A one-faced planeswalker card: it enters with its printed loyalty (CR 306.5b), and dies at
+    once without it. The faces of a two-faced card state their own."""
+    return (
+        "planeswalker" in str(card.get("typeLine", "")).casefold()
+        and not bool(card.get("isToken") or card.get("isGamePiece"))
+        and not str(card.get("typeLine", "")).casefold().startswith(("token ", "emblem"))
+        and not _two_faced(card)
+    )
+
+
+def _two_faced(card: dict[str, Any]) -> bool:
+    return (
+        bool(card.get("imageBackUri"))
+        or "//" in str(card.get("name", ""))
+        or "//" in str(card.get("typeLine", ""))
+    )
+
+
 def requires_face_characteristics(card: dict[str, Any]) -> bool:
     faces = card.get("faces")
     faces_are_complete = (
@@ -138,11 +157,7 @@ def requires_face_characteristics(card: dict[str, Any]) -> bool:
             for face in faces
         )
     )
-    return (
-        bool(card.get("imageBackUri"))
-        or "//" in str(card.get("name", ""))
-        or "//" in str(card.get("typeLine", ""))
-    ) and not faces_are_complete
+    return _two_faced(card) and not faces_are_complete
 
 
 SITE_BATCH_SIZE = 500
@@ -194,7 +209,7 @@ def _recently_unavailable(cached: Any) -> bool:
 
 
 def enrich_card_characteristics(root: Path, cards: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Fill absent printed P/T from Scryfall without trusting stale deck snapshots."""
+    """Fill absent printed P/T and loyalty from Scryfall without trusting stale deck snapshots."""
     cache_path = root / ".deepdeck" / "scryfall-card-characteristics.json"
     try:
         raw_cache = json.loads(cache_path.read_text(encoding="utf-8"))
@@ -234,15 +249,22 @@ def enrich_card_characteristics(root: Path, cards: list[dict[str, Any]]) -> list
                 and not cached_has_power_toughness
             )
             or (requires_face_characteristics(card) and not cached_has_faces)
+            or (
+                requires_loyalty(card)
+                and card.get("loyalty") is None
+                and not (isinstance(cached, dict) and cached.get("loyalty") is not None)
+            )
         ):
             missing[scryfall_id] = card
 
     # The DeepDeck site serves printed P/T from its own card database; it has
-    # no per-face data, so double-faced cards still go to Scryfall.
+    # no per-face data and no loyalty, so double-faced cards and planeswalkers still go to Scryfall.
     site_wanted = [
         card_id
         for card_id, card in missing.items()
-        if not requires_face_characteristics(card) and _is_uuid(card_id)
+        if not requires_face_characteristics(card)
+        and not requires_loyalty(card)
+        and _is_uuid(card_id)
     ]
     from_site: set[str] = set()
     for card_id, site_facts in _request_site_characteristics(site_wanted).items():
@@ -323,6 +345,8 @@ def enrich_card_characteristics(root: Path, cards: list[dict[str, Any]]) -> list
                     "power": power,
                     "toughness": toughness,
                 }
+                if result.get("loyalty") is not None:
+                    facts["loyalty"] = str(result["loyalty"])
                 if result.get("layout"):
                     facts["layout"] = result["layout"]
                 if len(normalized_faces) >= 2:
@@ -349,6 +373,7 @@ def enrich_card_characteristics(root: Path, cards: list[dict[str, Any]]) -> list
 
     enriched: list[dict[str, Any]] = []
     unresolved: list[str] = []
+    without_loyalty: list[str] = []
     for card in cards:
         current = dict(card)
         facts = cached_cards.get(str(current.get("scryfallId") or ""), {})
@@ -365,7 +390,16 @@ def enrich_card_characteristics(root: Path, cards: list[dict[str, Any]]) -> list
                     current["toughness"] = facts["toughness"]
             if current.get("power") is None or current.get("toughness") is None:
                 unresolved.append(str(current.get("name") or card_identifier(current)))
+        if requires_loyalty(current) and current.get("loyalty") is None:
+            if isinstance(facts, dict) and facts.get("loyalty") is not None:
+                current["loyalty"] = facts["loyalty"]
+            else:
+                without_loyalty.append(str(current.get("name") or card_identifier(current)))
         enriched.append(current)
+    if without_loyalty:
+        names = ", ".join(sorted(set(without_loyalty))[:5])
+        reason = f" ({scryfall_error})" if scryfall_error is not None else ""
+        raise CardModelError(f"Missing printed loyalty for: {names}{reason}.")
     if unresolved:
         names = ", ".join(sorted(set(unresolved))[:5])
         reason = f" ({scryfall_error})" if scryfall_error is not None else ""

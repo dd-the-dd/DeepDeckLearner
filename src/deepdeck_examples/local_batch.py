@@ -1159,6 +1159,8 @@ async def _one_game(
         "gameMode": engine_mode(spec["format"]),
         "maxTurns": int(spec.get("maxTurns", 200)),
         "humanPlayerIds": human_ids,
+        # A person is told which cards can be used, and opens one to learn how.
+        "playableCardPlayerIds": human_ids,
         "aiControllerByPlayerId": controllers,
         "analyticsDeckSessionByPlayerId": analytics_decks,
         "analyticsPilotByPlayerId": analytics_pilots,

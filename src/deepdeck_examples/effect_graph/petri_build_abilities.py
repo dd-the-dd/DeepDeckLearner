@@ -224,7 +224,7 @@ def _event_card_plan(rule: Any) -> dict[str, Any] | None:
     trigger with any other effect (its arcs are read from the effect graph)."""
     if not isinstance(rule, Mapping):
         return None
-    plan: dict[str, Any] = {"to": None, "copy": None, "copied": False, "optional": False}
+    plan: dict[str, Any] = {"to": None, "copy": None, "copied": False, "optional": False, "notLegendary": False}
 
     def visit(effects: Any) -> bool:
         for effect in effects or []:
@@ -252,6 +252,8 @@ def _event_card_plan(rule: Any) -> dict[str, Any] | None:
                 for change in token.get("except") or []:
                     if not isinstance(change, Mapping) or change.get("kind") not in COPY_EXCEPTIONS:
                         return False
+                    if change.get("kind") == "removeSupertype" and "legendary" in repr(change).casefold():
+                        plan["notLegendary"] = True
                     if change.get("kind") == "setBasePowerToughness":
                         body = [change.get(key) or {} for key in ("power", "toughness")]
                         if any(v.get("kind") != "integer" for v in body):
@@ -1801,7 +1803,7 @@ class AbilitiesBuilder(CastsBuilder):
                         if info is None or info.get("token") or not _is_type(copied, "Creature") or \
                                 not any(not where or self._matches(copied, where) for where in filters or [None]):
                             continue
-                        self.copy_kind(side, card, plan["copy"])
+                        self.copy_kind(side, card, plan["copy"], legendary=not plan["notLegendary"])
 
     def _enter_triggers(self, side: str, card: str) -> tuple[list[tuple[str, Expr]], list[tuple[str, Expr]]]:
         """The enter triggers of `card` as it enters by a move that is not its cast (as
@@ -1861,7 +1863,7 @@ class AbilitiesBuilder(CastsBuilder):
                 inputs += ins
                 outputs += [*self.enter_arcs(q, card, definition), *outs]
         if copy:
-            token = self.copy_kind(q, card, plan["copy"])
+            token = self.copy_kind(q, card, plan["copy"], legendary=not plan["notLegendary"])
             info = self.net.kinds[(q, token)]
             ready = "haste" in info["keywords"]
             ins, outs = self._enter_triggers(q, card)
