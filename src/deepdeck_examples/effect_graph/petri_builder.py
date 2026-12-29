@@ -21,6 +21,7 @@ from .petri_ir import (
     _damage_lifegain,
     _earthbent,
     _effect_paths,
+    _free_lock,
     _is_type,
     _keywords,
     _own_counter,
@@ -164,7 +165,7 @@ class NetBuilder(LocksBuilder, LegendsBuilder):
                 rules = [r for r in definition.get("rules") or [] if isinstance(r, Mapping)]
                 for index, rule in enumerate(rules):
                     if rule.get("kind") == "triggeredAbility" and not _damage_lifegain(rule) and \
-                            _counter_lock(rule) is None and not _untaps_entered(rule):
+                            _counter_lock(rule) is None and _free_lock(rule) is None and not _untaps_entered(rule):
                         self.trigger(side, name, index, rule)
         for side in ("me", "opponent"):
             for name, definition in self.definitions[side].items():
@@ -352,6 +353,7 @@ class NetBuilder(LocksBuilder, LegendsBuilder):
         self.searches_forgotten()
         self.counter_locks()
         self.locks()
+        self.free_locks()
         self.untap_locks()
         self.draw_locks()
         self.sources_in_play()

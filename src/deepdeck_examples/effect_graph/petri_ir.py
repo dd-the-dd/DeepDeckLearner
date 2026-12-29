@@ -398,6 +398,32 @@ def _counter_lock(rule: Mapping[str, Any]) -> str | None:
     return str(right.get("counter"))
 
 
+def _free_lock(rule: Mapping[str, Any]) -> str | None:
+    """"Whenever a player casts a spell, if no mana was spent to cast it, counter that spell" (Lavinia, Vexing Bauble): `any`;
+    "if no colored mana was spent" (Void Mirror): `colored`."""
+    event, effects, condition = rule.get("event") or {}, rule.get("effects") or [], rule.get("condition") or {}
+    if rule.get("kind") != "triggeredAbility" or event.get("kind") != "spellCast" or event.get("where") or len(effects) != 1 or \
+            not isinstance(effects[0], Mapping) or effects[0].get("kind") != "counterSpell" or \
+            (effects[0].get("spell") or {}).get("kind") != "triggeringStackObject" or \
+            condition.get("kind") != "compare" or condition.get("operator") not in {"==", "<="} or \
+            condition.get("right") != {"kind": "integer", "value": 0}:
+        return None
+    asked: list[Any] = []
+
+    def spent(node: Any) -> bool:
+        if not isinstance(node, Mapping):
+            return False
+        if node.get("kind") == "add":
+            return spent(node.get("left")) and spent(node.get("right"))
+        asked.append(node.get("symbol"))
+        return node.get("kind") == "manaSpentToCast" and (node.get("spell") or {}).get("kind") == "triggeringSpell" and \
+            not set(node) - {"kind", "spell", "symbol"}
+
+    if not spent(condition.get("left")):
+        return None
+    return "any" if asked == [None] else "colored" if sorted(map(str, asked)) == sorted("WUBRG") else None
+
+
 def _counted_value(where: Any) -> tuple[str, Any] | None:
     """"With mana value equal to the number of charge counters on this": the counter, and the rest of the filter."""
     parts = [w for w in where.get("operands") or [] if isinstance(w, Mapping)] if isinstance(where, Mapping) and \
