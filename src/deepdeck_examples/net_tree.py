@@ -486,8 +486,7 @@ class TurnTreeAgent(NetValueAgent):
             deck = planner._deck
             planner._set_deck(known_deck)
             if planner._deck is not deck:
-                self.ahead.clear()
-                self._failed.clear()
+                self._forget_ahead()
             self._find_lines()
         ids = {str(c.get("id")) for c in known_deck}
         mine = next((p for p, cards in self._ids.items() if ids and ids <= cards), "")
@@ -528,7 +527,7 @@ class TurnTreeAgent(NetValueAgent):
         assumed, planner.assumed = planner.assumed, []  # (the net of my deck alone)
         self.parts = False  # (and all of it: the draws are weighed)
         try:
-            with self.ahead.held():
+            with self.ahead.held(), self.near.held():
                 seat = self._seat(asked)
                 mine = [c for c in planner._deck if c.get("name")]
                 tree = TurnTree(self._search(seat.net, seat.andor).e, Counter(), mine, [])

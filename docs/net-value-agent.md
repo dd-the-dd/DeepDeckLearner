@@ -361,8 +361,13 @@ known than the net keeps. One thread of the agent (`net_ahead.Ahead`) makes them
   be ready within half the time left (`WAITING`); with a budget long enough it always is.
 - **`stale`.** Otherwise the position is weighed on the net made so far that knows most of the cards
   seen, where the new card is one the net does not know: a creature counts with its body, anything else is not seen. With no earlier net,
-  the net of the cards at hand is made at once: mine in every zone but the library, my deck's lands, and what the
-  opponent showed (`net.atHand`). When that is late too, or with `stale` off, `fallback.noNet`.
+  it is weighed on a net of the cards that are there (`net.atHand`), in three sizes. The widest has mine in every
+  zone but the library, all my deck's lands and what the opponent showed; the next has my hand, both sides' cards in
+  play and the lands a fetch finds. Both are made by a thread of their own (`near`), the smaller first, and go on
+  from one decision to the next. The smallest has my cards in play, my lands in hand and what the mana in sight
+  could cast: when no net made so far has all of those, the decision makes it itself, however long that takes. So
+  a decision passes for want of a net (`fallback.noNet`) only with `stale` off, past the Engine's deadline, or when
+  those cards cannot be read.
 - **`ponder`.** After the answer, a reading the clock cut goes on for up to two seconds, until the next
   decision. It changes no answer already given: the positions it reads are in the tables when a later
   decision meets them.
