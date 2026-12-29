@@ -1,0 +1,1836 @@
+{
+ "cards": {
+  "Rule of Law": {
+   "name": "Rule of Law",
+   "typeLine": "Enchantment",
+   "manaCost": "{2}{W}",
+   "rules": [
+    {
+     "activeWhile": {
+      "kind": "inZone",
+      "object": {
+       "kind": "self"
+      },
+      "zone": {
+       "kind": "battlefield"
+      }
+     },
+     "kind": "staticAbility",
+     "modifiers": [
+      {
+       "kind": "castLimitPerTurn",
+       "maximum": {
+        "kind": "integer",
+        "value": 1
+       },
+       "players": {
+        "kind": "eachPlayer"
+       },
+       "where": null
+      }
+     ],
+     "source": {
+      "kind": "self"
+     }
+    }
+   ]
+  },
+  "Deafening Silence": {
+   "name": "Deafening Silence",
+   "typeLine": "Enchantment",
+   "manaCost": "{W}",
+   "rules": [
+    {
+     "activeWhile": {
+      "kind": "inZone",
+      "object": {
+       "kind": "self"
+      },
+      "zone": {
+       "kind": "battlefield"
+      }
+     },
+     "kind": "staticAbility",
+     "modifiers": [
+      {
+       "kind": "castLimitPerTurn",
+       "maximum": {
+        "kind": "integer",
+        "value": 1
+       },
+       "players": {
+        "kind": "eachPlayer"
+       },
+       "where": {
+        "kind": "not",
+        "operand": {
+         "kind": "cardTypeContains",
+         "value": "Creature"
+        }
+       }
+      }
+     ],
+     "source": {
+      "kind": "self"
+     }
+    }
+   ]
+  },
+  "Null Rod": {
+   "name": "Null Rod",
+   "typeLine": "Artifact",
+   "manaCost": "{2}",
+   "rules": [
+    {
+     "activeWhile": {
+      "kind": "inZone",
+      "object": {
+       "kind": "self"
+      },
+      "zone": {
+       "kind": "battlefield"
+      }
+     },
+     "kind": "staticAbility",
+     "modifiers": [
+      {
+       "abilities": {
+        "kind": "activatedAbilities",
+        "sourceWhere": {
+         "kind": "cardTypeContains",
+         "value": "Artifact"
+        },
+        "where": null
+       },
+       "kind": "prohibitActivation"
+      }
+     ],
+     "source": {
+      "kind": "self"
+     }
+    }
+   ]
+  },
+  "Collector Ouphe": {
+   "name": "Collector Ouphe",
+   "typeLine": "Creature — Ouphe",
+   "manaCost": "{1}{G}",
+   "power": "2",
+   "toughness": "2",
+   "rules": [
+    {
+     "activeWhile": {
+      "kind": "inZone",
+      "object": {
+       "kind": "self"
+      },
+      "zone": {
+       "kind": "battlefield"
+      }
+     },
+     "kind": "staticAbility",
+     "modifiers": [
+      {
+       "abilities": {
+        "kind": "activatedAbilities",
+        "sourceWhere": {
+         "kind": "cardTypeContains",
+         "value": "Artifact"
+        },
+        "where": null
+       },
+       "kind": "prohibitActivation"
+      }
+     ],
+     "source": {
+      "kind": "self"
+     }
+    }
+   ]
+  },
+  "Karn, the Great Creator": {
+   "name": "Karn, the Great Creator",
+   "typeLine": "Legendary Planeswalker — Karn",
+   "manaCost": "{4}",
+   "rules": [
+    {
+     "activeWhile": {
+      "kind": "inZone",
+      "object": {
+       "kind": "self"
+      },
+      "zone": {
+       "kind": "battlefield"
+      }
+     },
+     "kind": "staticAbility",
+     "modifiers": [
+      {
+       "abilities": {
+        "kind": "activatedAbilities",
+        "sourceController": {
+         "kind": "opponentsOf",
+         "player": {
+          "kind": "controllerOf",
+          "object": {
+           "kind": "self"
+          }
+         }
+        },
+        "sourceWhere": {
+         "kind": "cardTypeContains",
+         "value": "Artifact"
+        },
+        "where": null
+       },
+       "kind": "prohibitActivation"
+      }
+     ],
+     "source": {
+      "kind": "self"
+     }
+    },
+    {
+     "activationCondition": {
+      "kind": "sorceryTiming"
+     },
+     "activationLimit": {
+      "id": "loyaltyAbility",
+      "kind": "oncePerTurn"
+     },
+     "costs": [
+      {
+       "amount": {
+        "kind": "integer",
+        "value": 1
+       },
+       "kind": "payLoyalty",
+       "object": {
+        "kind": "self"
+       }
+      }
+     ],
+     "declaration": {
+      "decisions": [
+       {
+        "candidates": {
+         "kind": "permanents",
+         "where": {
+          "kind": "and",
+          "operands": [
+           {
+            "kind": "not",
+            "operand": {
+             "kind": "cardTypeContains",
+             "value": "Creature"
+            }
+           },
+           {
+            "kind": "cardTypeContains",
+            "value": "Artifact"
+           }
+          ]
+         }
+        },
+        "id": "targetPermanent",
+        "kind": "chooseTargets",
+        "maximum": 1,
+        "minimum": 0
+       }
+      ],
+      "kind": "castingDeclaration"
+     },
+     "effects": [
+      {
+       "cardType": "Artifact",
+       "duration": {
+        "kind": "untilNextTurn",
+        "player": {
+         "kind": "controllerOf",
+         "object": {
+          "kind": "self"
+         }
+        }
+       },
+       "kind": "addCardType",
+       "object": {
+        "id": "targetPermanent",
+        "kind": "chosenTarget"
+       },
+       "retainExistingTypes": true
+      },
+      {
+       "cardType": "Creature",
+       "duration": {
+        "kind": "untilNextTurn",
+        "player": {
+         "kind": "controllerOf",
+         "object": {
+          "kind": "self"
+         }
+        }
+       },
+       "kind": "addCardType",
+       "object": {
+        "id": "targetPermanent",
+        "kind": "chosenTarget"
+       },
+       "retainExistingTypes": true
+      },
+      {
+       "duration": {
+        "kind": "untilNextTurn",
+        "player": {
+         "kind": "controllerOf",
+         "object": {
+          "kind": "self"
+         }
+        }
+       },
+       "kind": "setBasePowerToughness",
+       "object": {
+        "id": "targetPermanent",
+        "kind": "chosenTarget"
+       },
+       "power": {
+        "kind": "manaValueOf",
+        "object": {
+         "id": "targetPermanent",
+         "kind": "chosenTarget"
+        }
+       },
+       "toughness": {
+        "kind": "manaValueOf",
+        "object": {
+         "id": "targetPermanent",
+         "kind": "chosenTarget"
+        }
+       }
+      }
+     ],
+     "kind": "activatedAbility",
+     "source": {
+      "kind": "self"
+     }
+    },
+    {
+     "activationCondition": {
+      "kind": "sorceryTiming"
+     },
+     "activationLimit": {
+      "id": "loyaltyAbility",
+      "kind": "oncePerTurn"
+     },
+     "costs": [
+      {
+       "amount": {
+        "kind": "integer",
+        "value": -2
+       },
+       "kind": "payLoyalty",
+       "object": {
+        "kind": "self"
+       }
+      }
+     ],
+     "declaration": {
+      "decisions": [],
+      "kind": "castingDeclaration"
+     },
+     "effects": [
+      {
+       "effects": [
+        {
+         "kind": "chooseOneEffect",
+         "options": [
+          {
+           "effects": [
+            {
+             "candidates": {
+              "kind": "cards",
+              "where": {
+               "kind": "cardTypeContains",
+               "value": "Artifact"
+              },
+              "zone": {
+               "kind": "outsideGame",
+               "player": {
+                "kind": "controllerOf",
+                "object": {
+                 "kind": "self"
+                }
+               }
+              }
+             },
+             "id": "chosenHiddenCards2",
+             "kind": "chooseCards",
+             "maximum": {
+              "kind": "integer",
+              "value": 1
+             },
+             "minimum": {
+              "kind": "integer",
+              "value": 1
+             },
+             "player": {
+              "kind": "controllerOf",
+              "object": {
+               "kind": "self"
+              }
+             }
+            },
+            {
+             "cards": {
+              "decisionId": "chosenHiddenCards2",
+              "kind": "decisionResult"
+             },
+             "kind": "revealCards"
+            }
+           ],
+           "label": "alternative 1"
+          },
+          {
+           "effects": [
+            {
+             "candidates": {
+              "kind": "cards",
+              "where": {
+               "kind": "and",
+               "operands": [
+                {
+                 "kind": "isFaceUp"
+                },
+                {
+                 "kind": "cardTypeContains",
+                 "value": "Artifact"
+                }
+               ]
+              },
+              "zone": {
+               "kind": "exile",
+               "player": {
+                "kind": "controllerOf",
+                "object": {
+                 "kind": "self"
+                }
+               }
+              }
+             },
+             "id": "chosenHiddenCards2",
+             "kind": "chooseCards",
+             "maximum": {
+              "kind": "integer",
+              "value": 1
+             },
+             "minimum": {
+              "kind": "integer",
+              "value": 1
+             },
+             "player": {
+              "kind": "controllerOf",
+              "object": {
+               "kind": "self"
+              }
+             }
+            }
+           ],
+           "label": "alternative 2"
+          }
+         ],
+         "player": {
+          "kind": "controllerOf",
+          "object": {
+           "kind": "self"
+          }
+         }
+        },
+        {
+         "cards": {
+          "decisionId": "chosenHiddenCards2",
+          "kind": "decisionResult"
+         },
+         "kind": "moveCards",
+         "to": {
+          "kind": "hand",
+          "player": {
+           "kind": "controllerOf",
+           "object": {
+            "kind": "self"
+           }
+          }
+         }
+        }
+       ],
+       "kind": "optionalEffects",
+       "player": {
+        "kind": "controllerOf",
+        "object": {
+         "kind": "self"
+        }
+       }
+      }
+     ],
+     "kind": "activatedAbility",
+     "source": {
+      "kind": "self"
+     }
+    }
+   ]
+  },
+  "Drannith Magistrate": {
+   "name": "Drannith Magistrate",
+   "typeLine": "Creature — Human Wizard",
+   "manaCost": "{1}{W}",
+   "power": "1",
+   "toughness": "3",
+   "rules": [
+    {
+     "activeWhile": {
+      "kind": "inZone",
+      "object": {
+       "kind": "self"
+      },
+      "zone": {
+       "kind": "battlefield"
+      }
+     },
+     "kind": "staticAbility",
+     "modifiers": [
+      {
+       "kind": "prohibitCastFromZones",
+       "players": {
+        "kind": "opponentsOf",
+        "player": {
+         "kind": "controllerOf",
+         "object": {
+          "kind": "self"
+         }
+        }
+       },
+       "where": null,
+       "zones": {
+        "holder": "caster",
+        "kind": "allZonesExcept",
+        "zones": [
+         "hand"
+        ]
+       }
+      }
+     ],
+     "source": {
+      "kind": "self"
+     }
+    }
+   ]
+  },
+  "Teferi, Time Raveler": {
+   "name": "Teferi, Time Raveler",
+   "typeLine": "Legendary Planeswalker — Teferi",
+   "manaCost": "{1}{W}{U}",
+   "rules": [
+    {
+     "activeWhile": {
+      "kind": "inZone",
+      "object": {
+       "kind": "self"
+      },
+      "zone": {
+       "kind": "battlefield"
+      }
+     },
+     "kind": "staticAbility",
+     "modifiers": [
+      {
+       "kind": "castOnlyAtSorceryTiming",
+       "players": {
+        "kind": "opponentsOf",
+        "player": {
+         "kind": "controllerOf",
+         "object": {
+          "kind": "self"
+         }
+        }
+       }
+      }
+     ],
+     "source": {
+      "kind": "self"
+     }
+    },
+    {
+     "activationCondition": {
+      "kind": "sorceryTiming"
+     },
+     "activationLimit": {
+      "id": "loyaltyAbility",
+      "kind": "oncePerTurn"
+     },
+     "costs": [
+      {
+       "amount": {
+        "kind": "integer",
+        "value": 1
+       },
+       "kind": "payLoyalty",
+       "object": {
+        "kind": "self"
+       }
+      }
+     ],
+     "declaration": {
+      "decisions": [],
+      "kind": "castingDeclaration"
+     },
+     "effects": [
+      {
+       "duration": {
+        "kind": "untilNextTurn",
+        "player": {
+         "kind": "controllerOf",
+         "object": {
+          "kind": "self"
+         }
+        }
+       },
+       "kind": "installTemporaryStaticModifiers",
+       "modifiers": [
+        {
+         "firstEachTurn": false,
+         "kind": "grantFlashCasting",
+         "player": {
+          "kind": "controllerOf",
+          "object": {
+           "kind": "self"
+          }
+         },
+         "where": {
+          "kind": "cardTypeContains",
+          "value": "Sorcery"
+         }
+        }
+       ]
+      }
+     ],
+     "kind": "activatedAbility",
+     "source": {
+      "kind": "self"
+     }
+    },
+    {
+     "activationCondition": {
+      "kind": "sorceryTiming"
+     },
+     "activationLimit": {
+      "id": "loyaltyAbility",
+      "kind": "oncePerTurn"
+     },
+     "costs": [
+      {
+       "amount": {
+        "kind": "integer",
+        "value": -3
+       },
+       "kind": "payLoyalty",
+       "object": {
+        "kind": "self"
+       }
+      }
+     ],
+     "declaration": {
+      "decisions": [
+       {
+        "candidates": {
+         "kind": "permanents",
+         "where": {
+          "kind": "or",
+          "operands": [
+           {
+            "kind": "cardTypeContains",
+            "value": "Artifact"
+           },
+           {
+            "kind": "cardTypeContains",
+            "value": "Creature"
+           },
+           {
+            "kind": "cardTypeContains",
+            "value": "Enchantment"
+           }
+          ]
+         }
+        },
+        "id": "targetPermanent",
+        "kind": "chooseTargets",
+        "maximum": 1,
+        "minimum": 0
+       }
+      ],
+      "kind": "castingDeclaration"
+     },
+     "effects": [
+      {
+       "kind": "returnToOwnersHand",
+       "object": {
+        "id": "targetPermanent",
+        "kind": "chosenTarget"
+       }
+      },
+      {
+       "count": {
+        "kind": "integer",
+        "value": 1
+       },
+       "kind": "drawCards",
+       "player": {
+        "kind": "controllerOf",
+        "object": {
+         "kind": "self"
+        }
+       }
+      }
+     ],
+     "kind": "activatedAbility",
+     "source": {
+      "kind": "self"
+     }
+    }
+   ]
+  },
+  "Thalia, Guardian of Thraben": {
+   "name": "Thalia, Guardian of Thraben",
+   "typeLine": "Legendary Creature — Human Soldier",
+   "manaCost": "{1}{W}",
+   "power": "2",
+   "toughness": "1",
+   "rules": [
+    {
+     "ability": {
+      "kind": "firstStrike"
+     },
+     "kind": "keywordAbility",
+     "source": {
+      "kind": "self"
+     }
+    },
+    {
+     "activeWhile": {
+      "kind": "inZone",
+      "object": {
+       "kind": "self"
+      },
+      "zone": {
+       "kind": "battlefield"
+      }
+     },
+     "kind": "staticAbility",
+     "modifiers": [
+      {
+       "cost": {
+        "kind": "payMana",
+        "manaCost": "{1}"
+       },
+       "kind": "additionalCastingCost",
+       "players": {
+        "kind": "eachPlayer"
+       },
+       "where": {
+        "kind": "not",
+        "operand": {
+         "kind": "cardTypeContains",
+         "value": "Creature"
+        }
+       }
+      }
+     ],
+     "source": {
+      "kind": "self"
+     }
+    }
+   ]
+  },
+  "Trinisphere": {
+   "name": "Trinisphere",
+   "typeLine": "Artifact",
+   "manaCost": "{3}",
+   "rules": [
+    {
+     "activeWhile": {
+      "kind": "inZone",
+      "object": {
+       "kind": "self"
+      },
+      "zone": {
+       "kind": "battlefield"
+      }
+     },
+     "condition": {
+      "kind": "not",
+      "operand": {
+       "kind": "isTapped",
+       "object": {
+        "kind": "self"
+       }
+      }
+     },
+     "kind": "staticAbility",
+     "modifiers": [
+      {
+       "amount": {
+        "kind": "integer",
+        "value": 3
+       },
+       "kind": "minimumCastingMana",
+       "players": {
+        "kind": "eachPlayer"
+       },
+       "where": null,
+       "whileSourceUntapped": false
+      }
+     ],
+     "source": {
+      "kind": "self"
+     }
+    }
+   ]
+  },
+  "Defense Grid": {
+   "name": "Defense Grid",
+   "typeLine": "Artifact",
+   "manaCost": "{2}",
+   "rules": [
+    {
+     "activeWhile": {
+      "kind": "inZone",
+      "object": {
+       "kind": "self"
+      },
+      "zone": {
+       "kind": "battlefield"
+      }
+     },
+     "kind": "staticAbility",
+     "modifiers": [
+      {
+       "cost": {
+        "kind": "payMana",
+        "manaCost": "{3}"
+       },
+       "duringCasterTurn": false,
+       "kind": "additionalCastingCost",
+       "players": {
+        "kind": "eachPlayer"
+       },
+       "where": null
+      }
+     ],
+     "source": {
+      "kind": "self"
+     }
+    }
+   ]
+  },
+  "Exploration": {
+   "name": "Exploration",
+   "typeLine": "Enchantment",
+   "manaCost": "{G}",
+   "rules": [
+    {
+     "activeWhile": {
+      "kind": "inZone",
+      "object": {
+       "kind": "self"
+      },
+      "zone": {
+       "kind": "battlefield"
+      }
+     },
+     "kind": "staticAbility",
+     "modifiers": [
+      {
+       "count": {
+        "kind": "integer",
+        "value": 1
+       },
+       "kind": "additionalLandPlay",
+       "player": {
+        "kind": "controllerOf",
+        "object": {
+         "kind": "self"
+        }
+       }
+      }
+     ],
+     "source": {
+      "kind": "self"
+     }
+    }
+   ]
+  },
+  "Grafdigger's Cage": {
+   "name": "Grafdigger's Cage",
+   "typeLine": "Artifact",
+   "manaCost": "{1}",
+   "rules": [
+    {
+     "activeWhile": {
+      "kind": "inZone",
+      "object": {
+       "kind": "self"
+      },
+      "zone": {
+       "kind": "battlefield"
+      }
+     },
+     "kind": "staticAbility",
+     "modifiers": [
+      {
+       "kind": "prohibitEnterBattlefieldFromZones",
+       "where": {
+        "kind": "cardTypeContains",
+        "value": "Creature"
+       },
+       "zones": [
+        "graveyard",
+        "library"
+       ]
+      }
+     ],
+     "source": {
+      "kind": "self"
+     }
+    },
+    {
+     "activeWhile": {
+      "kind": "inZone",
+      "object": {
+       "kind": "self"
+      },
+      "zone": {
+       "kind": "battlefield"
+      }
+     },
+     "kind": "staticAbility",
+     "modifiers": [
+      {
+       "kind": "prohibitCastFromZones",
+       "players": {
+        "kind": "eachPlayer"
+       },
+       "where": null,
+       "zones": [
+        "graveyard",
+        "library"
+       ]
+      }
+     ],
+     "source": {
+      "kind": "self"
+     }
+    }
+   ]
+  },
+  "Lavinia, Azorius Renegade": {
+   "name": "Lavinia, Azorius Renegade",
+   "typeLine": "Legendary Creature — Human Soldier",
+   "manaCost": "{W}{U}",
+   "power": "2",
+   "toughness": "2",
+   "rules": [
+    {
+     "activeWhile": {
+      "kind": "inZone",
+      "object": {
+       "kind": "self"
+      },
+      "zone": {
+       "kind": "battlefield"
+      }
+     },
+     "kind": "staticAbility",
+     "modifiers": [
+      {
+       "kind": "prohibitCast",
+       "players": {
+        "kind": "opponentsOf",
+        "player": {
+         "kind": "controllerOf",
+         "object": {
+          "kind": "self"
+         }
+        }
+       },
+       "where": {
+        "kind": "and",
+        "operands": [
+         {
+          "kind": "not",
+          "operand": {
+           "kind": "cardTypeContains",
+           "value": "Creature"
+          }
+         },
+         {
+          "kind": "compare",
+          "left": {
+           "kind": "manaValueOf",
+           "object": {
+            "kind": "candidate"
+           }
+          },
+          "operator": ">",
+          "right": {
+           "kind": "countPermanents",
+           "player": {
+            "kind": "castingPlayer"
+           },
+           "where": {
+            "kind": "cardTypeContains",
+            "value": "Land"
+           }
+          }
+         }
+        ]
+       }
+      }
+     ],
+     "source": {
+      "kind": "self"
+     }
+    },
+    {
+     "condition": {
+      "kind": "compare",
+      "left": {
+       "kind": "manaSpentToCast",
+       "spell": {
+        "kind": "triggeringSpell"
+       }
+      },
+      "operator": "==",
+      "right": {
+       "kind": "integer",
+       "value": 0
+      }
+     },
+     "effects": [
+      {
+       "kind": "counterSpell",
+       "spell": {
+        "kind": "triggeringStackObject"
+       }
+      }
+     ],
+     "event": {
+      "kind": "spellCast",
+      "opponentOfSourceController": true,
+      "where": null
+     },
+     "kind": "triggeredAbility",
+     "source": {
+      "kind": "self"
+     }
+    }
+   ]
+  },
+  "Leyline of the Void": {
+   "name": "Leyline of the Void",
+   "typeLine": "Enchantment",
+   "manaCost": "{2}{B}{B}",
+   "rules": [
+    {
+     "ability": {
+      "kind": "openingHandBattlefield"
+     },
+     "kind": "keywordAbility",
+     "source": {
+      "kind": "self"
+     }
+    },
+    {
+     "activeWhile": {
+      "kind": "inZone",
+      "object": {
+       "kind": "self"
+      },
+      "zone": {
+       "kind": "battlefield"
+      }
+     },
+     "kind": "staticAbility",
+     "modifiers": [
+      {
+       "from": {
+        "kind": "anyZone"
+       },
+       "graveyardOwners": {
+        "kind": "opponentsOf",
+        "player": {
+         "kind": "controllerOf",
+         "object": {
+          "kind": "self"
+         }
+        }
+       },
+       "kind": "replaceGraveyardDestination",
+       "to": {
+        "kind": "exile"
+       },
+       "where": {
+        "kind": "not",
+        "operand": {
+         "kind": "isToken"
+        }
+       }
+      }
+     ],
+     "source": {
+      "kind": "self"
+     }
+    }
+   ]
+  },
+  "Meekstone": {
+   "name": "Meekstone",
+   "typeLine": "Artifact",
+   "manaCost": "{1}",
+   "rules": [
+    {
+     "activeWhile": {
+      "kind": "inZone",
+      "object": {
+       "kind": "self"
+      },
+      "zone": {
+       "kind": "battlefield"
+      }
+     },
+     "kind": "staticAbility",
+     "modifiers": [
+      {
+       "kind": "doesNotUntap",
+       "objects": {
+        "kind": "permanents",
+        "where": {
+         "kind": "and",
+         "operands": [
+          {
+           "kind": "cardTypeContains",
+           "value": "Creature"
+          },
+          {
+           "kind": "compare",
+           "left": {
+            "kind": "powerOf",
+            "object": {
+             "kind": "candidate"
+            }
+           },
+           "operator": ">=",
+           "right": {
+            "kind": "integer",
+            "value": 3
+           }
+          }
+         ]
+        }
+       }
+      }
+     ],
+     "source": {
+      "kind": "self"
+     }
+    }
+   ]
+  },
+  "Mother of Runes": {
+   "name": "Mother of Runes",
+   "typeLine": "Creature — Human Cleric",
+   "manaCost": "{W}",
+   "power": "1",
+   "toughness": "1",
+   "rules": [
+    {
+     "costs": [
+      {
+       "kind": "tap",
+       "object": {
+        "kind": "self"
+       }
+      }
+     ],
+     "declaration": {
+      "decisions": [
+       {
+        "candidates": {
+         "controller": {
+          "kind": "controllerOf",
+          "object": {
+           "kind": "self"
+          }
+         },
+         "kind": "permanents",
+         "where": {
+          "kind": "cardTypeContains",
+          "value": "Creature"
+         }
+        },
+        "id": "targetPermanent",
+        "kind": "chooseTargets",
+        "maximum": 1,
+        "minimum": 1
+       }
+      ],
+      "kind": "castingDeclaration"
+     },
+     "effects": [
+      {
+       "id": "resolutionColor",
+       "kind": "chooseColor",
+       "player": {
+        "kind": "controllerOf",
+        "object": {
+         "kind": "self"
+        }
+       }
+      },
+      {
+       "ability": {
+        "ability": {
+         "from": [
+          {
+           "decisionId": "resolutionColor",
+           "kind": "chosenColor"
+          }
+         ],
+         "kind": "protection"
+        },
+        "kind": "keywordAbility",
+        "source": {
+         "kind": "self"
+        }
+       },
+       "duration": {
+        "kind": "untilEndOfCurrentTurn"
+       },
+       "kind": "grantAbility",
+       "object": {
+        "id": "targetPermanent",
+        "kind": "chosenTarget"
+       }
+      }
+     ],
+     "kind": "activatedAbility",
+     "source": {
+      "kind": "self"
+     }
+    }
+   ]
+  },
+  "Sol Ring": {
+   "name": "Sol Ring",
+   "typeLine": "Artifact",
+   "manaCost": "{1}",
+   "rules": [
+    {
+     "costs": [
+      {
+       "kind": "tap",
+       "object": {
+        "kind": "self"
+       }
+      }
+     ],
+     "effects": [
+      {
+       "kind": "addMana",
+       "mana": "{C}{C}",
+       "player": {
+        "kind": "controllerOf",
+        "object": {
+         "kind": "self"
+        }
+       }
+      }
+     ],
+     "kind": "manaAbility",
+     "source": {
+      "kind": "self"
+     }
+    }
+   ]
+  },
+  "Lightning Bolt": {
+   "name": "Lightning Bolt",
+   "typeLine": "Instant",
+   "manaCost": "{R}",
+   "rules": [
+    {
+     "declaration": {
+      "decisions": [
+       {
+        "candidates": {
+         "kind": "anyTarget"
+        },
+        "id": "targetDamageable",
+        "kind": "chooseTargets",
+        "maximum": 1,
+        "minimum": 1
+       }
+      ],
+      "kind": "castingDeclaration"
+     },
+     "effects": [
+      {
+       "amount": {
+        "kind": "integer",
+        "value": 3
+       },
+       "kind": "dealDamage",
+       "recipient": {
+        "id": "targetDamageable",
+        "kind": "chosenTarget"
+       },
+       "source": {
+        "kind": "self"
+       }
+      }
+     ],
+     "kind": "spellAbility",
+     "source": {
+      "kind": "self"
+     }
+    }
+   ]
+  },
+  "Faithless Looting": {
+   "name": "Faithless Looting",
+   "typeLine": "Sorcery",
+   "manaCost": "{R}",
+   "rules": [
+    {
+     "effects": [
+      {
+       "count": {
+        "kind": "integer",
+        "value": 2
+       },
+       "kind": "drawCards",
+       "player": {
+        "kind": "controllerOf",
+        "object": {
+         "kind": "self"
+        }
+       }
+      },
+      {
+       "count": {
+        "kind": "integer",
+        "value": 2
+       },
+       "kind": "discardCards",
+       "player": {
+        "kind": "controllerOf",
+        "object": {
+         "kind": "self"
+        }
+       }
+      }
+     ],
+     "kind": "spellAbility",
+     "source": {
+      "kind": "self"
+     }
+    },
+    {
+     "ability": {
+      "cost": {
+       "kind": "payMana",
+       "manaCost": "{2}{R}"
+      },
+      "kind": "flashback"
+     },
+     "kind": "keywordAbility",
+     "source": {
+      "kind": "self"
+     }
+    }
+   ]
+  },
+  "Reanimate": {
+   "name": "Reanimate",
+   "typeLine": "Sorcery",
+   "manaCost": "{B}",
+   "rules": [
+    {
+     "declaration": {
+      "decisions": [
+       {
+        "candidates": {
+         "kind": "cards",
+         "where": {
+          "kind": "cardTypeContains",
+          "value": "Creature"
+         },
+         "zone": {
+          "kind": "anyGraveyard"
+         }
+        },
+        "id": "targetGraveyardCard",
+        "kind": "chooseTargets",
+        "maximum": 1,
+        "minimum": 1
+       }
+      ],
+      "kind": "castingDeclaration"
+     },
+     "effects": [
+      {
+       "id": "targetManaValue",
+       "kind": "bind",
+       "value": {
+        "kind": "manaValueOf",
+        "object": {
+         "id": "targetGraveyardCard",
+         "kind": "chosenTarget"
+        }
+       }
+      },
+      {
+       "cards": {
+        "id": "targetGraveyardCard",
+        "kind": "chosenTargets"
+       },
+       "kind": "moveCards",
+       "to": {
+        "kind": "battlefield",
+        "player": {
+         "kind": "controllerOf",
+         "object": {
+          "kind": "self"
+         }
+        },
+        "tapped": false
+       }
+      },
+      {
+       "amount": {
+        "id": "targetManaValue",
+        "kind": "boundValue"
+       },
+       "kind": "loseLife",
+       "player": {
+        "kind": "controllerOf",
+        "object": {
+         "kind": "self"
+        }
+       }
+      }
+     ],
+     "kind": "spellAbility",
+     "source": {
+      "kind": "self"
+     }
+    }
+   ]
+  },
+  "Counterspell": {
+   "name": "Counterspell",
+   "typeLine": "Instant",
+   "manaCost": "{U}{U}",
+   "rules": [
+    {
+     "declaration": {
+      "decisions": [
+       {
+        "candidates": {
+         "kind": "spells"
+        },
+        "id": "targetSpell",
+        "kind": "chooseTargets",
+        "maximum": 1,
+        "minimum": 1
+       }
+      ],
+      "kind": "castingDeclaration"
+     },
+     "effects": [
+      {
+       "kind": "counterSpell",
+       "spell": {
+        "id": "targetSpell",
+        "kind": "chosenTarget"
+       }
+      }
+     ],
+     "kind": "spellAbility",
+     "source": {
+      "kind": "self"
+     }
+    }
+   ]
+  },
+  "Ruby Medallion": {
+   "name": "Ruby Medallion",
+   "typeLine": "Artifact",
+   "manaCost": "{2}",
+   "rules": [
+    {
+     "activeWhile": {
+      "kind": "inZone",
+      "object": {
+       "kind": "self"
+      },
+      "zone": {
+       "kind": "battlefield"
+      }
+     },
+     "kind": "staticAbility",
+     "modifiers": [
+      {
+       "amount": {
+        "kind": "integer",
+        "value": 1
+       },
+       "kind": "reduceCastingCost",
+       "player": {
+        "kind": "controllerOf",
+        "object": {
+         "kind": "self"
+        }
+       },
+       "where": {
+        "kind": "colorContains",
+        "value": "Red"
+       }
+      }
+     ],
+     "source": {
+      "kind": "self"
+     }
+    }
+   ]
+  },
+  "Boomerang": {
+   "name": "Boomerang",
+   "typeLine": "Instant",
+   "manaCost": "{U}{U}",
+   "rules": [
+    {
+     "declaration": {
+      "decisions": [
+       {
+        "candidates": {
+         "kind": "permanents",
+         "where": null
+        },
+        "id": "targetPermanent",
+        "kind": "chooseTargets",
+        "maximum": 1,
+        "minimum": 1
+       }
+      ],
+      "kind": "castingDeclaration"
+     },
+     "effects": [
+      {
+       "kind": "returnToOwnersHand",
+       "object": {
+        "id": "targetPermanent",
+        "kind": "chosenTarget"
+       }
+      }
+     ],
+     "kind": "spellAbility",
+     "source": {
+      "kind": "self"
+     }
+    }
+   ]
+  },
+  "Sphere of Resistance": {
+   "name": "Sphere of Resistance",
+   "typeLine": "Artifact",
+   "manaCost": "{2}",
+   "rules": [
+    {
+     "activeWhile": {
+      "kind": "inZone",
+      "object": {
+       "kind": "self"
+      },
+      "zone": {
+       "kind": "battlefield"
+      }
+     },
+     "kind": "staticAbility",
+     "modifiers": [
+      {
+       "cost": {
+        "kind": "payMana",
+        "manaCost": "{1}"
+       },
+       "kind": "additionalCastingCost",
+       "players": {
+        "kind": "eachPlayer"
+       },
+       "where": null
+      }
+     ],
+     "source": {
+      "kind": "self"
+     }
+    }
+   ]
+  },
+  "Mox Ruby": {
+   "name": "Mox Ruby",
+   "typeLine": "Artifact",
+   "manaCost": "{0}",
+   "rules": [
+    {
+     "costs": [
+      {
+       "kind": "tap",
+       "object": {
+        "kind": "self"
+       }
+      }
+     ],
+     "effects": [
+      {
+       "kind": "addMana",
+       "mana": "{R}",
+       "player": {
+        "kind": "controllerOf",
+        "object": {
+         "kind": "self"
+        }
+       }
+      }
+     ],
+     "kind": "manaAbility",
+     "source": {
+      "kind": "self"
+     }
+    }
+   ]
+  },
+  "Suppression Field": {
+   "name": "Suppression Field",
+   "typeLine": "Enchantment",
+   "manaCost": "{1}{W}",
+   "rules": [
+    {
+     "activeWhile": {
+      "kind": "inZone",
+      "object": {
+       "kind": "self"
+      },
+      "zone": {
+       "kind": "battlefield"
+      }
+     },
+     "kind": "staticAbility",
+     "modifiers": [
+      {
+       "abilities": {
+        "excludesManaAbilities": true
+       },
+       "addManaCost": "{2}",
+       "kind": "modifyActivationCost"
+      }
+     ],
+     "source": {
+      "kind": "self"
+     }
+    }
+   ]
+  },
+  "Spirit of the Labyrinth": {
+   "name": "Spirit of the Labyrinth",
+   "typeLine": "Enchantment Creature — Spirit",
+   "manaCost": "{1}{W}",
+   "power": "3",
+   "toughness": "1",
+   "rules": [
+    {
+     "activeWhile": {
+      "kind": "inZone",
+      "object": {
+       "kind": "self"
+      },
+      "zone": {
+       "kind": "battlefield"
+      }
+     },
+     "kind": "staticAbility",
+     "modifiers": [
+      {
+       "kind": "drawLimitPerTurn",
+       "maximum": {
+        "kind": "integer",
+        "value": 1
+       },
+       "players": {
+        "kind": "eachPlayer"
+       }
+      }
+     ],
+     "source": {
+      "kind": "self"
+     }
+    }
+   ]
+  },
+  "Humble": {
+   "name": "Humble",
+   "typeLine": "Instant",
+   "manaCost": "{1}{W}",
+   "rules": [
+    {
+     "declaration": {
+      "decisions": [
+       {
+        "candidates": {
+         "kind": "permanents",
+         "where": {
+          "kind": "cardTypeContains",
+          "value": "Creature"
+         }
+        },
+        "id": "targetPermanent",
+        "kind": "chooseTargets",
+        "maximum": 1,
+        "minimum": 1
+       }
+      ],
+      "kind": "castingDeclaration"
+     },
+     "effects": [
+      {
+       "duration": {
+        "kind": "untilEndOfCurrentTurn"
+       },
+       "kind": "installLoseAllAbilities",
+       "object": {
+        "id": "targetPermanent",
+        "kind": "chosenTarget"
+       }
+      },
+      {
+       "duration": {
+        "kind": "untilEndOfCurrentTurn"
+       },
+       "kind": "setBasePowerToughness",
+       "object": {
+        "id": "targetPermanent",
+        "kind": "chosenTarget"
+       },
+       "power": {
+        "kind": "integer",
+        "value": 0
+       },
+       "toughness": {
+        "kind": "integer",
+        "value": 1
+       }
+      }
+     ],
+     "kind": "spellAbility",
+     "source": {
+      "kind": "self"
+     }
+    }
+   ]
+  },
+  "Turn to Frog": {
+   "name": "Turn to Frog",
+   "typeLine": "Instant",
+   "manaCost": "{1}{U}",
+   "rules": [
+    {
+     "declaration": {
+      "decisions": [
+       {
+        "candidates": {
+         "kind": "permanents",
+         "where": {
+          "kind": "cardTypeContains",
+          "value": "Creature"
+         }
+        },
+        "id": "targetPermanent",
+        "kind": "chooseTargets",
+        "maximum": 1,
+        "minimum": 1
+       }
+      ],
+      "kind": "castingDeclaration"
+     },
+     "effects": [
+      {
+       "duration": {
+        "kind": "untilEndOfCurrentTurn"
+       },
+       "kind": "installLoseAllAbilities",
+       "object": {
+        "id": "targetPermanent",
+        "kind": "chosenTarget"
+       }
+      },
+      {
+       "duration": {
+        "kind": "untilEndOfCurrentTurn"
+       },
+       "kind": "modifySubtypeSet",
+       "mode": "replace",
+       "object": {
+        "id": "targetPermanent",
+        "kind": "chosenTarget"
+       },
+       "subtypeClass": "creature",
+       "subtypes": [
+        "Frog"
+       ]
+      },
+      {
+       "colors": [
+        "U"
+       ],
+       "duration": {
+        "kind": "untilEndOfCurrentTurn"
+       },
+       "kind": "setColors",
+       "object": {
+        "id": "targetPermanent",
+        "kind": "chosenTarget"
+       }
+      },
+      {
+       "duration": {
+        "kind": "untilEndOfCurrentTurn"
+       },
+       "kind": "setBasePowerToughness",
+       "object": {
+        "id": "targetPermanent",
+        "kind": "chosenTarget"
+       },
+       "power": {
+        "kind": "integer",
+        "value": 1
+       },
+       "toughness": {
+        "kind": "integer",
+        "value": 1
+       }
+      }
+     ],
+     "kind": "spellAbility",
+     "source": {
+      "kind": "self"
+     }
+    }
+   ]
+  }
+ }
+}

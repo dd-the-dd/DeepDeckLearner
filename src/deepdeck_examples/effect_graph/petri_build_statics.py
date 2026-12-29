@@ -65,9 +65,17 @@ PROHIBITIONS = {
     "drawLimitPerTurn": "draw", "cantAttackSourceController": "attack", "doesNotUntap": "untap",
     "suppressTriggerCreation": "trigger", "replaceDraw": "draw",
 }
+LEAVING = ("extraLand:", "landDrops:", "noMaxHand:", "perm:", "keep:", "gyExile:", "entersTapped:", "untargetable:",
+           "prohibit:attack:", "prohibit:abilities:")
+"""What a permanent gives or forbids with a place of its own, taken back as it leaves (`anthems_leave`)."""
 COSTS = {"reduceCastingCost": "reducer", "reduceOwnGenericCastingCost": "reducer",
          "increaseOwnCastingCost": "tax", "minimumCastingMana": "tax", "additionalCastingCost": "tax",
          "attackTax": "tax", "modifyActivationCost": "tax"}
+BANS = {"prohibitCast", "castLimitPerTurn", "prohibitCastFromZones", "prohibitActivation", "prohibitEnterBattlefieldFromZones",
+        "prohibitUncastBattlefieldEntry", "castOnlyAtSorceryTiming", "minimumCastingMana"}
+"""The statics put on the moves they close (`LocksBuilder.locks`)."""
+IN_PLAY, READY = "inPlay", "ready"
+"""`inPlay:side:card`: the copies of a card on the battlefield; `ready:`: the untapped ones (`sources_in_play`)."""
 TIMING = {"grantFlashCasting", "castAsThoughFlash", "activateAsThoughInstant", "castOnlyAtSorceryTiming"}
 
 
@@ -221,6 +229,22 @@ def _conjuncts(condition: Mapping[str, Any]) -> list[Mapping[str, Any]]:
         return [condition]
     return [part for operand in condition.get("operands") or [] if isinstance(operand, Mapping)
             for part in _conjuncts(operand)]
+
+
+def _while_untapped(condition: Any) -> bool:
+    """"As long as this artifact is untapped"."""
+    inner = condition.get("operand") or {} if isinstance(condition, Mapping) and condition.get("kind") == "not" else {}
+    return inner.get("kind") == "isTapped" and (inner.get("object") or {"kind": "self"}).get("kind") == "self"
+
+
+def _mana_asked(modifier: Mapping[str, Any]) -> float | None:
+    """The generic mana a static adds to a cost; None when it asks for something else, or for a number that depends."""
+    raw = modifier.get("amount")
+    if raw is not None:
+        return _number(raw.get("value")) if isinstance(raw, Mapping) and raw.get("kind") == "integer" else None
+    held = modifier.get("cost")
+    found = re.fullmatch(r"\{(\d+)\}", str((held if isinstance(held, Mapping) else modifier).get("manaCost") or ""))
+    return float(found[1]) if found else None
 
 
 def _hand_at_most(condition: Any) -> float | None:
@@ -598,6 +622,8 @@ class StaticsBuilder(NamesBuilder):
         entering fills; reducers and taxes become arc terms; timing adds a flash cast."""
         from .graph import other
 
+        self.bans: list[tuple[str, str, str, Mapping[str, Any]]] = []
+        """(modifier kind, the place that says it holds, side, modifier) of each of `BANS`."""
         self.reducers: dict[str, list[tuple[Any, tuple[float, str, bool]]]] = defaultdict(list)
         self.flash: dict[str, list[tuple[Any, str]]] = defaultdict(list)
         self.prohibited: dict[str, list[str]] = defaultdict(list)
@@ -608,7 +634,7 @@ class StaticsBuilder(NamesBuilder):
         self.attack_filters: dict[str, Any] = {}
         """Per `prohibit:attack:` place: the creatures it keeps from attacking (None: every one)."""
         self.attack_taxes: dict[str, list[tuple[float, str]]] = defaultdict(list)
-        """Per attacking player: (mana per attacker, source card's `side:name`) of each attack tax."""
+        """Per attacking player: (mana per attacker, what counts its sources) of each attack tax."""
         self.permissions: dict[str, str] = {}
         self.attached: dict[str, dict[str, Any]] = {}
         self.life_gain_plus: list[tuple[str, str, str, float]] = []
@@ -641,7 +667,8 @@ class StaticsBuilder(NamesBuilder):
                             for m in rule.get("modifiers") or [] if _own_grant(m))
                 if own:
                     self.gated_grants.append((side, name, own, gate))
-            here = f"bf:{side}:{name}"
+            here = f"on:{side}:{name}:{at}" if gate else \
+                f"{READY if _while_untapped(rule.get('condition')) else IN_PLAY}:{side}:{name}"
             for modifier in rule.get("modifiers") or []:
                 if not isinstance(modifier, Mapping):
                     continue
@@ -681,11 +708,21 @@ class StaticsBuilder(NamesBuilder):
                         self.attached_prohibitions.append((side, name))
                     else:
                         self.net.unclassified[f"prohibition:{kind}:{_object_sources(modifier)}"] += 1
+                elif kind in BANS:
+                    self.net.families[f"prohibition:{kind}"] += 1
+                    self.bans.append((kind, here, side, modifier))
+                    if kind == "castLimitPerTurn":
+                        for q in self.net.players:  # (its count is there before the casts are built)
+                            self.count_casts(q, "turn", modifier.get("where"))
                 elif kind in PROHIBITIONS:
                     self.net.families[f"prohibition:{kind}"] += 1
                     scope = PROHIBITIONS[kind]
                     if kind == "prohibitPlayerAction" and modifier.get("action") == "gainLife":
                         scope = "gainLife"  # "players can't gain life" (`life_gain_prohibited`)
+                    if scope in {"draw", "untap", "action"}:  # no move reads it
+                        if kind != "doesNotUntap" or (modifier.get("objects") or {}).get("kind") != "self":
+                            self.net.unclassified[f"prohibition:{modifier.get('action') or kind}"] += 1
+                        continue
                     caused = modifier.get("causedBy") or {}
                     # a trigger suppression with no player named stops every player's triggers
                     for s in (targets if player_kind else [side, other(side)] if scope == "trigger" else [other(side)]):
@@ -713,7 +750,10 @@ class StaticsBuilder(NamesBuilder):
                     self.net.families[f"cost:{kind}"] += 1
                     raw = modifier.get("amount")
                     k = (self.quantity(raw, side).constant() or 1.0) if raw is not None else 1.0
-                    self.attack_taxes[other(side)].append((k, f"{side}:{name}"))
+                    self.attack_taxes[other(side)].append((k, here))
+                elif kind in {"modifyActivationCost", "increaseOwnCastingCost"} or kind == "reduceCastingCost" and \
+                        modifier.get("sourceZoneNot"):
+                    self.net.unclassified[f"cost:{kind}"] += 1  # on an ability, per target, or for a zone: not on every cast
                 elif kind in COSTS:
                     self.net.families[f"cost:{kind}"] += 1
                     if COSTS[kind] == "reducer":
@@ -730,24 +770,22 @@ class StaticsBuilder(NamesBuilder):
                             owner = side if kind == "reduceOwnGenericCastingCost" else side
                             self.reducers[owner].append((where, (-k, here, False)))
                     else:
-                        raw = modifier.get("amount")
-                        k = (self.quantity(raw, side).constant() or 1.0) if raw is not None else 1.0
+                        more = _mana_asked(modifier)
+                        if more is None:
+                            self.net.unclassified[f"cost:{kind}"] += 1
+                            continue
                         for s in targets if player_kind else [other(side), side]:
-                            if kind == "increaseOwnCastingCost" and s != side:
-                                continue
-                            self.reducers[s].append((modifier.get("where"), (k, here, True)))
+                            during, asked = modifier.get("duringCasterTurn"), here
+                            if during is not None:  # on the caster's turn only, or on every other one
+                                asked = f"on:{side}:{name}:{at}:{s}"
+                                self._gated_static(side, name, f"{at}:{s}", self._turn_gate(s if during else other(s)), [], here)
+                            self.reducers[s].append((modifier.get("where"), (more, asked, True)))
                 elif kind in TIMING:
                     self.net.families[f"timing:{kind}"] += 1
                     if kind in {"grantFlashCasting", "castAsThoughFlash"}:
                         place = self.net.place(f"perm:{side}:flash:{name}", "permission", side, conserved=False)
                         self.flash[side].append((modifier.get("where"), place))
                         presence.append((place, const(1)))
-                    elif kind == "castOnlyAtSorceryTiming":
-                        for s in targets if player_kind else [other(side)]:
-                            place = self.net.place(f"prohibit:instant:{s}:{name}", "prohibition", s,
-                                                   conserved=False)
-                            self.prohibited[f"instant:{s}"].append(place)
-                            presence.append((place, const(1)))
                 elif _smaller_cant_block(modifier):
                     # "creatures with power less than this creature's can't block it": a guard on
                     # each block of it (`power_block_restrictions`)
@@ -886,7 +924,7 @@ class StaticsBuilder(NamesBuilder):
                 else:
                     self.net.unclassified[f"modifier:{kind}"] += 1
             if gate:
-                self._gated_static(side, name, at, gate, presence)
+                self._gated_static(side, name, str(at), gate, presence, f"{IN_PLAY}:{side}:{name}")
 
     def _life_gate(self, side: str, condition: Any) -> tuple[Guard, Guard] | None:
         """A static's own condition on a player's life ("as long as you have at least N life",
@@ -952,23 +990,24 @@ class StaticsBuilder(NamesBuilder):
             return self.tally_guard(q, left.get("where"), ">=", n), self.tally_guard(q, left.get("where"), "<=", n - 1)
         return None
 
-    def _gated_static(self, side: str, name: str, at: int, gate: tuple[Guard, Guard],
-                      arcs: list[tuple[str, Expr]]) -> None:
-        """What a static with a condition (`_static_gate`) adds (`arcs`) comes and goes with it:
-        its source's presence counts the copies there (`static:`), an urgent move adds the arcs
-        to a copy while the condition holds (`on:` counts those), and another takes them back
-        once it fails. Arcs that read the marking stay with the presence (always on)."""
+    def _turn_gate(self, side: str) -> tuple[Guard, Guard]:
+        """The guards that hold during `side`'s turn, and outside it."""
+        steps = [self.net.place(phase_place(side, step), "phase", side) for step in STEPS]
+        rest = tuple((-1.0, place, False) for place in steps[1:])
+        return Guard(steps[0], ">=", Lin(1.0, rest, floor=-1e9)), Guard(steps[0], "<=", Lin(0.0, rest, floor=-1e9))
+
+    def _gated_static(self, side: str, name: str, at: str, gate: tuple[Guard, Guard],
+                      arcs: list[tuple[str, Expr]], here: str) -> None:
+        """What a static with a condition (`_static_gate`) adds (`arcs`) comes and goes with it: an urgent move adds the
+        arcs for a copy in play (`here`) while the condition holds (`on:` counts those), and another takes them back once
+        it fails or the copy has left. Arcs that read the marking stay with the presence (always on)."""
         card = self.net.cards[f"{side}:{name}"]
-        if not arcs:
-            return
         if any(weight.constant() is None for _, weight in arcs):
             self.net.unclassified["staticCondition:weightNotConstant"] += 1
             card["presence"] += arcs
             return
-        here = self.net.place(f"static:{side}:{name}:{at}", "rule", side, conserved=False)
         on = self.net.place(f"on:{side}:{name}:{at}", "rule", side, conserved=False)
         holds, fails = gate
-        card["presence"].append((here, const(1)))
         card.setdefault("gated", []).append((on, holds, arcs))
         self.net.add(Transition(
             f"{on}:holds", "static", side, name, f"{name}'s condition holds", urgent=True,
@@ -977,6 +1016,10 @@ class StaticsBuilder(NamesBuilder):
         self.net.add(Transition(
             f"{on}:fails", "static", side, name, f"{name}'s condition no longer holds", urgent=True,
             guards=[fails], inputs=[(on, const(1)), *arcs],
+            provenance={"card": name, "path": "staticAbility.condition"}))
+        self.net.add(Transition(
+            f"{on}:left", "static", side, name, f"{name} is no longer there", urgent=True,
+            guards=[holds, Guard(on, ">=", Lin(1.0, ((1.0, here, False),), floor=-1e9))], inputs=[(on, const(1)), *arcs],
             provenance={"card": name, "path": "staticAbility.condition"}))
 
     def protections(self, side: str) -> list[str]:
@@ -1550,8 +1593,7 @@ class StaticsBuilder(NamesBuilder):
                 if where and not (definition is not None and self.kind_accepts(definition, info, where)):
                     continue
                 t.guards.append(Guard(place, "<=", const(0), "prohibition"))
-            terms = tuple((k, f"{zone}:{source.split(':', 1)[0]}:{source.split(':', 1)[1]}", False)
-                          for k, source in self.attack_taxes.get(side, []) for zone in BATTLEFIELD_ZONES)
+            terms = tuple((k, source, False) for k, source in self.attack_taxes.get(side, []))
             if terms:
                 t.generic = (side, Lin(0.0, terms, floor=0.0))
 
@@ -1601,10 +1643,10 @@ class StaticsBuilder(NamesBuilder):
                 card = str((self.net.kinds.get((side, kind)) or {}).get("card") or kind)
                 own = others.get((side, card))
                 for place, weight in self.net.cards.get(f"{side}:{card}", {}).get("presence", []):
-                    if place.startswith(("ctrPlus:", TOKEN_TIMES, *STATIC_FLAGS)) and weight.constant():
+                    if place.startswith(("ctrPlus:", TOKEN_TIMES, *STATIC_FLAGS, *LEAVING)) and weight.constant():
                         t.inputs.append((place, Least(weight, tokens(place))))
                         continue
-                    if place.split(":", 1)[0] not in ("boost", "tough") or \
+                    if place.split(":", 1)[0] not in ("boost", "tough", "anthem") or \
                             own is not None and place in (f"boost:{side}:{card}", f"tough:{side}:{card}"):
                         continue
                     amount = weight.constant()
