@@ -695,11 +695,13 @@ class ManaBuilder(EffectsBuilder):
                     self.net.unclassified["untap:notChosenLands"] += 1
         return out
 
-    def add_land_untaps(self) -> None:
+    def add_land_untaps(self, only: str | None = None) -> None:
         """Each chosen land untaps (`untapLand:side:L`, one `untapLands` token); `untapLands:side:done`
         drops the tokens left, the choice made. All are chosen as the spell resolves
         (`untaps_at_once`): no token waits for a land tapped later."""
         for side in sorted(self.untapped_lands):
+            if only not in {None, side} or f"untapLands:{side}:done" in self.net.transitions:
+                continue
             self.net.add(Transition(
                 f"untapLands:{side}:done", "untap", side, None, f"{side} untaps no more lands",
                 guards=[Guard(f"untapLands:{side}", ">=", const(1))], resets=[f"untapLands:{side}"],

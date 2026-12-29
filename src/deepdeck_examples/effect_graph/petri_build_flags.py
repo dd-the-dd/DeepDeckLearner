@@ -11,9 +11,10 @@ from __future__ import annotations
 from collections import defaultdict
 from collections.abc import Mapping
 from dataclasses import replace
+from typing import Any
 
 from .petri_build_stack import StackBuilder
-from .petri_ir import KEYWORD_COUNTERS, _is_type, _keywords, _own_entry
+from .petri_ir import KEYWORD_COUNTERS, _is_type, _keywords, _own_entry, _untaps_entered
 from .petri_kinds import UNKNOWN_KINDS, in_play_places, power_of, toughness_of
 from .petri_net import BIG_GUARD, ORDER, Expr, Guard, Least, Lin, Transition, Unless, const, tokens
 from .petri_turn import life_payable
@@ -21,6 +22,21 @@ from .petri_zones import BATTLEFIELD_ZONES, IDLE_ZONES, PRIORITY_MOVES, sorcery_
 
 INDESTRUCTIBLE = "indestructible"
 Kind = tuple[str, str]
+
+
+def _effects_done(rule: Mapping[str, Any]) -> list[Mapping[str, Any]]:
+    """The effects of a rule, those of its only "you may" read in its place."""
+    effects = [e for e in rule.get("effects") or [] if isinstance(e, Mapping)]
+    if len(effects) == 1 and effects[0].get("kind") == "optionalEffects":
+        effects = [e for e in effects[0].get("effects") or [] if isinstance(e, Mapping)]
+    return effects
+
+
+def _own_untaps(rule: Any) -> list[Mapping[str, Any]]:
+    """The effects of a trigger that untap something whenever it resolves, "you may" included."""
+    if not isinstance(rule, Mapping) or rule.get("kind") != "triggeredAbility" or _untaps_entered(rule):
+        return []
+    return [e for e in _effects_done(rule) if e.get("kind") in {"untapPermanent", "untapPermanents"}]
 
 
 class FlagsBuilder(StackBuilder):
@@ -309,6 +325,116 @@ class FlagsBuilder(StackBuilder):
                     inputs=[(place, const(1)), (f"tapped:{side}:{kind}", there)],
                     outputs=[(self.net.place(f"{'new' if sick else 'bf'}:{side}:{kind}", "card", side), there)],
                     provenance={"card": name, "ability": index, "path": f"rules[{index}]", "owes": place}))
+
+    def triggered_untaps(self) -> None:
+        """What a trigger untaps ("whenever you cast a green spell, you may untap this creature", "whenever you cast a
+        spell, untap all nonland permanents you control", "untap target creature"): the tapped ones are ready again. One
+        that attacks stays in its combat place. With nothing tapped, the trigger resolves and does nothing (CR 608.2).
+        Run once every trigger is built, before the forced ones are told apart."""
+        for side in self.net.players:
+            for name, definition in sorted(self.definitions[side].items()):
+                for index, rule in enumerate(definition.get("rules") or []):
+                    found = _own_untaps(rule)
+                    base, place = f"trigger:{side}:{name}:{index}", f"trig:{side}:{name}:{index}"
+                    if not found:
+                        continue
+                    if (rule.get("event") or {}).get("kind") == "enterBattlefield" and not self._entry_feeds(side, name, index, rule, place):
+                        continue
+                    if place not in self.net.places:
+                        continue
+                    moves = [t for i, t in self.net.transitions.items() if i == base or i.startswith(tuple(base + c for c in ":@#")) and
+                             t.kind == "trigger" and not t.provenance.get("declined")]
+                    if any(t.id.startswith((f"{base}@", f"{base}#")) for t in moves) and any(
+                            (e.get("permanent") or {}).get("kind") == "chosenTarget" for e in found):
+                        self.net.unclassified["untap:withTarget"] += 1  # (another effect chose the target already)
+                        continue
+                    if not moves:  # (a trigger that does nothing else was not there)
+                        moves = [self.net.add(Transition(
+                            base, "trigger", side, name, f"{name} trigger", inputs=[(place, const(1))],
+                            provenance={"card": name, "ability": index, "path": f"rules[{index}].effects"}))]
+                    # nothing to choose: which of its moves is taken depends on the board alone (`forced_triggers`)
+                    forced = len(moves) == 1 and not any(e.get("kind") == "optionalEffects" for e in rule["effects"]) and \
+                        all((e.get("permanent") or e.get("objects") or {}).get("kind") in {"self", "eachPermanent", "decisionResult"} for e in found)
+                    for effect in found:
+                        moves = [v for t in moves for v in self._untapping(t, side, name, rule, effect)]
+                    for t in moves if forced else ():
+                        t.urgent = True
+
+    def _entry_feeds(self, side: str, name: str, index: int, rule: Mapping[str, Any], place: str) -> bool:
+        """The own enter trigger of `name` that only untaps ("when this enters, untap up to five lands"): each move that
+        puts it onto the battlefield feeds it, one that casts it only for "if you cast it"."""
+        cast_only = (rule.get("condition") or {}).get("kind") == "wasCast"
+        event = rule.get("event") or {}
+        if (event.get("object") or {}).get("kind") != "self" or rule.get("condition") is not None and not cast_only or \
+                any(e.get("kind") not in {"untapPermanent", "untapPermanents", "choosePermanents"} for e in _effects_done(rule)):
+            self.net.unclassified["untap:entering"] += 1
+            return False
+        quiet, always = self._quiet_places(side, name, side, land=_is_type(self.definitions[side][name], "Land"))
+        fed = Lin(1.0, tuple((-BIG_GUARD, q, False) for q in quiet), floor=0.0)
+        for t in [] if always else list(self.net.transitions.values()):
+            left = {p for p, _ in t.inputs}
+            if (t.kind == "cast" or not cast_only) and any(p == f"perms:{side}" for p, _ in t.outputs) and any(
+                    p in {f"{z}:{side}:{name}" for z in IDLE_ZONES} for p, _ in t.outputs) and not any(
+                    f"{z}:{side}:{name}" in left for z in IDLE_ZONES):
+                t.outputs.append((self.net.place(place, "event", side, "enters"), fed))
+        return True
+
+    def _untapping(self, t: Transition, side: str, name: str, rule: Mapping[str, Any], effect: Mapping[str, Any]) -> list[Transition]:
+        """`t` with what `effect` untaps: a variant for each permanent it may be, and `t` itself when none is tapped."""
+        what = effect.get("permanent") or effect.get("objects") or {}
+        owner = (what.get("player") or what.get("controller") or {}).get("kind")
+        if what.get("kind") in {"eachPermanent", "permanents"} and owner in {"controllerOf", "you"}:
+            every = [k for k in self._tappable(side, what.get("where")) if not (what.get("excludeSource") and self._card_of(side, k) == name)]
+            if not every:
+                self.net.unclassified["untap:noTarget"] += 1
+            t.transfers = [*t.transfers, *((f"tapped:{side}:{k}", f"bf:{side}:{k}") for k in every)]
+            return [t]
+        if what.get("kind") == "self":
+            kinds = [k for k in self._tappable(side, None) if self._card_of(side, k) == name]
+        elif what.get("kind") == "chosenTarget":
+            decisions = (rule.get("declaration") or {}).get("decisions") or []
+            decision: Mapping[str, Any] = next((d for d in decisions if d.get("id") == what.get("id")), {})
+            candidates = decision.get("candidates") or {}
+            if (candidates.get("controller") or {}).get("kind") == "opponentsOf" or candidates.get("kind") != "permanents":
+                self.net.unclassified["untap:target"] += 1
+                return [t]
+            kinds = [k for k in self._tappable(side, candidates.get("where"))
+                     if not (candidates.get("excludeSource") and self._card_of(side, k) == name)]
+        elif what.get("kind") == "decisionResult" and (chosen := self.land_untaps(side, {"effects": _effects_done(rule)})):
+            if not any(p == chosen[0][0] for p, _ in t.outputs):
+                t.outputs = [*t.outputs, *chosen]
+                self.add_land_untaps(side)
+            return [t]
+        else:
+            self.net.unclassified[f"untap:{what.get('kind')}"] += 1
+            return [t]
+        out = []
+        for kind in kinds:
+            out.append(self.net.add(replace(
+                t, id=f"{t.id}^{kind}", label=f"{t.label}, untapping {kind}", inputs=[*t.inputs, (f"tapped:{side}:{kind}", const(1))],
+                reads=list(t.reads), guards=list(t.guards), resets=list(t.resets), transfers=list(t.transfers),
+                outputs=[*t.outputs, (self.net.place(f"bf:{side}:{kind}", "card", side), const(1))],
+                provenance={**t.provenance, "untaps": kind})))
+        if what.get("kind") == "self":
+            t.guards = [*t.guards, *(Guard(f"tapped:{side}:{k}", "<=", const(0)) for k in kinds)]
+        return [t, *out]
+
+    def _card_of(self, side: str, kind: str) -> str:
+        return str((self.net.kinds.get((side, kind)) or {}).get("card") or kind)
+
+    def _tappable(self, side: str, where: Any) -> list[str]:
+        """The kinds and cards of `side`'s that have a tapped place and that the filter accepts."""
+        start, found = f"tapped:{side}:", []
+        for place in sorted(self.net.places):
+            kind = place[len(start):]
+            if not place.startswith(start) or kind in UNKNOWN_KINDS:
+                continue
+            info = self.net.kinds.get((side, kind))
+            definition = self.definition_of(side, kind, info) if info is not None else self.definitions[side].get(kind)
+            if not where or (self.kind_accepts(definition, info, where) if info is not None else
+                             definition is not None and self._matches(definition, where)):
+                found.append(kind)
+        return found
 
     def draws_replaced(self) -> None:
         """"As long as you have one or fewer cards in hand, if you would draw one or more cards, you draw that many

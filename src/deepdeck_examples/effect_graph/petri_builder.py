@@ -303,6 +303,7 @@ class NetBuilder(GraveyardCastsBuilder, LegendsBuilder):
         self.from_elsewhere()
         self.graveyard_arrivals()
         self.unseen_draws()
+        self.triggered_untaps()
         self.forced_triggers()
         self.countered_triggers()
         self.attach_at_once()
