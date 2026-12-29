@@ -100,7 +100,7 @@ class ChildGenerator(BlockOrder):
         A Step of the first draw leads to it: a draw is no Engine action (the plan skips it)."""
         draws = [(steps, child) for steps, child in children
                  if self.net.transitions[steps[-1].transition].kind == "draw"]
-        names = {self.net.transitions[steps[-1].transition].card for steps, _ in draws}
+        names = {(t.card, t.provenance.get("passes")) for t in (self.net.transitions[steps[-1].transition] for steps, _ in draws)}
         if len(names) < 2 or self.chosen_draw(node.marking):
             return children
         chance = Node(dict(node.marking), mine=False, outcomes=draws)

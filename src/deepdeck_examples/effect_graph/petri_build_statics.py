@@ -15,6 +15,7 @@ from dataclasses import replace
 from itertools import product
 from typing import Any
 
+from .cast_profile import card_colors
 from .petri_build_core import STATIC_FLAGS, TOKEN_TIMES
 from .petri_build_names import NamesBuilder
 from .petri_ir import (
@@ -25,12 +26,15 @@ from .petri_ir import (
     _creature_count_guards,
     _events_this_turn,
     _gives_free_casts,
+    _is_type,
     _keyword_abilities,
+    _land_color,
     _number,
     _threshold_guards,
 )
 from .petri_kinds import (
     BLOCKS_ONLY_FLYERS,
+    COLOR_WORDS,
     COMBAT_KEYWORDS,
     GRANTED,
     UNKNOWN_KINDS,
@@ -38,6 +42,7 @@ from .petri_kinds import (
     derive_kind,
     lineage,
     power_of,
+    protected_colors,
 )
 from .petri_net import BIG_GUARD, Expr, Guard, Least, Lin, Transition, carried_const, const, tokens
 from .petri_zones import (
@@ -236,6 +241,16 @@ COUNTED = frozenset({"integer", "sumPowers", "countDistinctCardTypes", "countCar
 """The quantities a condition may compare: what the net counts, and numbers."""
 
 
+def _may_target(definition: Mapping[str, Any] | None) -> bool:
+    """Whether a card may target: a spell or ability of its says so, or it is an Aura. Unknown reads as yes."""
+    return definition is None or "hosenTarget" in (rules := repr(definition.get("rules"))) or \
+        "'chooseTargets'" in rules or "Aura" in str(definition.get("typeLine") or "")
+
+
+def _is_permanent(definition: Mapping[str, Any]) -> bool:
+    return not any(_is_type(definition, a) for a in ("Instant", "Sorcery"))
+
+
 class StaticsBuilder(NamesBuilder):
     """Static abilities: permissions, prohibitions, costs, timing, and their gates."""
 
@@ -400,8 +415,14 @@ class StaticsBuilder(NamesBuilder):
         expanded."""
         from .graph import other
 
+        targeting: dict[tuple[str, str], bool] = {}
         for t in list(self.net.transitions.values()):
             side = str(t.side)
+            source = (side, str(t.card))
+            if source not in targeting:
+                targeting[source] = _may_target(self.definitions.get(side, {}).get(source[1]))
+            if not targeting[source]:
+                continue  # it chooses as it resolves, and targets nothing (CR 115.10a)
             aimed: list[tuple[str, str]] = []
             target, fight = t.provenance.get("target"), t.provenance.get("fight")
             # the places that hold the target: read or taken, or (an Aura cast on a creature in
@@ -417,6 +438,9 @@ class StaticsBuilder(NamesBuilder):
                 aimed += [(parts[1], target) for parts in (p.split(":", 2) for p in holding)
                           if len(parts) == 3 and parts[0] in BATTLEFIELD_ZONES and parts[2] == target
                           and parts[1] != side][:1]
+                self._protected_target(t, side, target, holding)
+                if t.id not in self.net.transitions:
+                    continue
             held = t.provenance.get("countersSide")
             if t.provenance.get("countersTarget") is not None and held not in (None, side):
                 aimed.append((str(held), str(t.provenance.get("counters"))))  # counters on a target of theirs
@@ -434,6 +458,32 @@ class StaticsBuilder(NamesBuilder):
                     if owner == q and info.get("card") != left_out and \
                             (not where or self.kind_accepts(definition, info, where)):
                         t.guards.append(Guard(place, "<=", const(0), "prohibition"))
+
+    def _protected_target(self, t: Transition, side: str, target: str, holding: Sequence[str]) -> None:
+        """Protection (CR 702.16b): no spell or ability whose source has the quality targets the creature, whoever
+        controls it: the move is not made. A quality that only names spells leaves the abilities alone."""
+        q = next((p.split(":", 2)[1] for p in holding if p.count(":") >= 2 and p.split(":", 1)[0] in BATTLEFIELD_ZONES
+                  and p.split(":", 2)[2] == target), None)
+        info = self.net.kinds.get((str(q), target))
+        source = self.definitions[side].get(str(t.card)) if side in self.definitions else None
+        if q is None or info is None or info.get("blank") or source is None:
+            return
+        printed = [] if info.get("token") else _keyword_abilities(self.definition_of(q, target, info) or {})
+        qualities = [quality for a in printed if a.get("kind") == "protection" for quality in a.get("from") or []]
+        spell = t.kind == "cast" and (not _is_permanent(source) or "enchants" in t.provenance)
+        if protected_colors(info["keywords"]) & card_colors(source) or \
+                any(self._has_quality(source, quality, spell) for quality in qualities):
+            del self.net.transitions[t.id]
+
+    def _has_quality(self, source: Mapping[str, Any], quality: Any, spell: bool) -> bool:
+        """Whether a source has the quality a creature is protected from: a colour, a card type, a filter on it."""
+        if isinstance(quality, str):
+            return quality == "everything" or COLOR_WORDS.get(quality.lower()) in card_colors(source) or _is_type(source, quality)
+        if not isinstance(quality, Mapping) or quality.get("kind") == "chosenColor":
+            return False
+        if quality.get("kind") == "sourceInDomain":
+            return spell and quality.get("domain") == "spell" and self._matches(source, quality.get("where"))
+        return self._matches(source, quality)
 
     def poison_grants(self) -> None:
         """A creature that has a combat keyword while an opponent has at least n poison counters
@@ -827,8 +877,12 @@ class StaticsBuilder(NamesBuilder):
                 elif kind == "setBasePowerToughness" and (modifier.get("objects") or {}).get("kind") == "self" and \
                         not rule.get("condition") and self._own_body(side, name, modifier):
                     self.net.families["count:setBasePowerToughness"] += 1
+                elif _land_color(rule, modifier):
+                    self.net.families["landType:given"] += 1  # `given_land_types`
                 elif kind == "replaceLifeGain" and self._life_gain_plus(side, name, modifier):
                     self.net.families["replace:lifeGain"] += 1
+                elif kind == "grantWard":
+                    self.net.families["ward:granted"] += 1  # (`targeting_paid`)
                 else:
                     self.net.unclassified[f"modifier:{kind}"] += 1
             if gate:

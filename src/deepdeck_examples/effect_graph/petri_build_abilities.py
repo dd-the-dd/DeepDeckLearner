@@ -26,6 +26,7 @@ from .petri_ir import (
     _copied_keywords,
     _copies_for_each_target,
     _counter_lock,
+    _counter_unless,
     _creature_count_guards,
     _damage_lifegain,
     _destroys_damaged,
@@ -43,6 +44,7 @@ from .petri_ir import (
     _own_entry,
     _permanent_types,
     _returned_types,
+    _swap,
     _threshold_guards,
     _trigger_modes,
     _turns_over,
@@ -334,6 +336,11 @@ class AbilitiesBuilder(CastsBuilder):
         condition = rule.get("activationCondition")
         if isinstance(condition, Mapping):
             self.activation_conditions.append((side, name, index, condition))
+        if (swap := _swap(rule)) is not None:
+            for variant in self.swap_variants(t, swap):
+                for source in self.untapped_source(variant, side, name):
+                    self.net.add(source)
+            return
         self.self_pumps(t, side, name, rule)
         added = _mana_added(rule)
         # several mana of one colour its controller chooses ("add three mana of any one colour")
@@ -662,6 +669,8 @@ class AbilitiesBuilder(CastsBuilder):
                     # ability has one move per colour)
                     arcs = (arcs[0], [*arcs[1], (self._enter_mana(side, name, index, added), const(1))], arcs[2])
                 condition = rule.get("condition")
+                if isinstance(condition, Mapping) and condition == {"kind": "sourceOnBattlefield"}:
+                    condition = None  # it has just entered, and its trigger is read as it enters
                 if condition is None and (modes is not None or copied is not None):
                     # a mode, or what a target gives it, chosen as the trigger goes on the stack
                     # (CR 603.3c, 603.3d): the entering leaves it waiting, one resolution per choice
@@ -725,6 +734,8 @@ class AbilitiesBuilder(CastsBuilder):
                 label = "becomes blocked" if block[0] == "blockedBy" else "blocks"
             elif kind == "permanentDealtDamage" and obj == "self" and not item.get("firstTimeEachTurn"):
                 label = "is dealt damage"
+            elif kind == "becameTarget" and obj == "self":
+                label = "becomes a target"
             elif _destroys_damaged(rule):
                 continue  # read as its kind's keyword in combat (`DESTROYS_DAMAGED`)
             elif kind == "sagaChapterReached" and obj == "self":
@@ -801,6 +812,10 @@ class AbilitiesBuilder(CastsBuilder):
                                       "yard": rule.get("triggerZone") == "graveyard"})
             elif kind == "permanentDealtDamage":
                 self.damage_triggers.append((place, side, name, item))  # `damage_signals`
+            elif kind == "becameTarget" and _counter_unless(rule) is not None:
+                pass  # a payment of the move that targets it (`targeting_paid`)
+            elif kind == "becameTarget":
+                self.targeted.append((place, side, name, item))  # `targeted_signals`
             elif kind == "sagaChapterReached":
                 self.saga_chapters[(side, name)] += [(chapter, place) for chapter in sorted(chapters)]  # `sagas`
             elif kind in LEAVE_EVENTS:
@@ -1114,7 +1129,9 @@ class AbilitiesBuilder(CastsBuilder):
             creature = (side, name) in self.net.kinds
             zones = ("new", "bf", "tapped", *(z for z in IN_PLAY_ZONES if z not in {"new", "bf", "tapped"})) if creature \
                 else ("bf", "tapped")
-            token = name in self.pieces[side]
+            info = self.net.kinds.get((side, name)) or {}
+            token = name in self.pieces[side] or bool(info.get("token"))
+            owner, card = owner_of(side, name), info.get("card") or name  # (a kind made from a card, or another player's)
             before: list[Guard] = []
             for zone in zones:
                 here = f"{zone}:{side}:{name}"
@@ -1122,7 +1139,7 @@ class AbilitiesBuilder(CastsBuilder):
                     f"sacrifice:{side}:{name}@{zone}", "trigger", side, name, f"{name} is sacrificed", urgent=True,
                     inputs=[(place, const(1)), (here, const(1)), (f"perms:{side}", const(1)),
                             *([(f"creatures:{side}", const(1))] if creature else [])],
-                    outputs=[] if token else [(f"gy:{side}:{name}", const(1)), (f"gy:{side}", const(1))],
+                    outputs=[] if token else [(f"gy:{owner}:{card}", const(1)), (f"gy:{owner}", const(1))],
                     guards=list(before), provenance={"card": name, "request": place, "from": zone}))
                 before.append(Guard(here, "<=", const(0)))
             self.net.add(Transition(
@@ -1471,7 +1488,7 @@ class AbilitiesBuilder(CastsBuilder):
         draws: one token per copy of the listening card on the battlefield. Every draw move gets
         it, whichever pass made it (an unseen card, a known top card), and once. Run last."""
         for t in self.net.transitions.values():
-            if t.kind != "draw" or t.side not in self.net.players or {"digs", "gives", "exiles"} & set(t.provenance):
+            if t.kind != "draw" or t.side not in self.net.players or {"digs", "gives", "exiles", "again"} & set(t.provenance):
                 continue
             fed = [(place, Least(weight, self._nth_draw(place)) if place in self.nth_draws else weight)
                    for place, weight in self.signal(f"cardDrawn:{t.side}")]

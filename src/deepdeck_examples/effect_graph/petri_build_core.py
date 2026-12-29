@@ -473,6 +473,10 @@ class BuilderCore:
         self.ready_etb: dict[str, list[Any]] = defaultdict(list)
         """The enter triggers of a card that fire only when it enters untapped (`own_entries`)."""
         self.given_waits: list[Guard] = []
+        self.flash_requests: dict[str, tuple[str, Any, bool]] = {}
+        """What gives flashback (`flashReq:side:card:path`): whose, the cards it may name, all of them (`flashback_targets`)."""
+        self.offered: dict[str, tuple[str, str, Any, int]] = {}
+        """The permanents a cast sacrifices one by one (`offered:side:card`): whose, the spell, which, how many."""
         """What must be empty before anyone does anything else: the cards given to cast (`given_first`)."""
         self.gives: dict[str, tuple[str, str, Give]] = {}
         """The requests of the cards given to cast for free (`giveReq:side:card:...`): whose, the source, which (`given_casts`)."""
@@ -493,6 +497,8 @@ class BuilderCore:
         self.more_drawn: list[tuple[str, str, float, float]] = []
         """"If you would draw one or more cards, draw that many plus one instead" (`draws_replaced`): whose, the
         card, how many more, and with how many cards in hand at most."""
+        self.targeted: list[tuple[str, str, str, Mapping[str, Any]]] = []
+        """The triggers of a permanent on becoming a target: their place, side, card and event (`targeted_signals`)."""
         self.finders: dict[str, str] = {}
         """The owed picks (`owed_picks`) only the controller of the permanent a move targets has: whose each is."""
         self.owed_picks: dict[str, tuple[Mapping[str, Any], str, str, str]] = {}

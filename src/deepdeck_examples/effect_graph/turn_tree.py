@@ -11,7 +11,8 @@ resolves. In between, the other player may answer (`parole`), and so on until bo
 from __future__ import annotations
 
 from dataclasses import replace
-from math import comb
+from math import ceil, comb
+from operator import eq, ge, gt, le, lt
 from random import Random
 from typing import Any
 from zlib import crc32
@@ -19,14 +20,15 @@ from zlib import crc32
 from .cast_profile import matches, parse_cost
 from .mover import GENERIC_FIRST
 from .petri import STEPS, Transition, const, phase_place
-from .petri_net import _bind_arcs
+from .petri_net import Lin, _bind_arcs
 from .petri_zones import BATTLEFIELD_ZONES
 from .relevant_numbers import Watch, order
+from .repeated_process import passes_again
 from .scenarios import PLAYS
 from .search import Step, marking_key
 from .win_share import ATTACKS, NO_LANDMARKS, put_off
 
-REQUESTS=("drawReq:","lookReq:","digReq:","exileReq:","giveReq:")   # ce qui attend une carte de la bibliotheque, ou un choix que les etapes ne disent pas
+REQUESTS=("drawReq:","lookReq:","digReq:","exileReq:","giveReq:","againReq:")   # ce qui attend une carte de la bibliotheque, ou un choix que les etapes ne disent pas
 
 
 class Possibles:
@@ -184,7 +186,7 @@ class Depense(Partie):
 
 
 class _Base:
-    def __init__(s,e,compte): s.e=e; s.vus={}; s.compte_de=None; s.tient=False; s.net=e.net; s.c=compte; s.notes={}; s.coups={}; s.trace=None; s.coince=None; s.base=None; s.dus=[t for t in s.net.transitions.values() if (t.kind in('delve','discard','putBack') or t.provenance.get('owes')) and not t.urgent]; s.tirs=[t for t in s.net.transitions.values() if t.kind=='draw' and not {'digs','gives','exiles'}&set(t.provenance)]; s.legendes=[t for t in s.dus if t.provenance.get("legend")]; s.exils=s.carte_exils(); s.fouilles=s.carte_fouilles(); s.dons,s.offertes=s.carte_dons()
+    def __init__(s,e,compte): s.e=e; s.vus={}; s.compte_de=None; s.tient=False; s.net=e.net; s.c=compte; s.notes={}; s.coups={}; s.trace=None; s.coince=None; s.base=None; s.dus=[t for t in s.net.transitions.values() if (t.kind in('delve','discard','putBack') or t.provenance.get('owes')) and not t.urgent]; s.tirs=[t for t in s.net.transitions.values() if t.kind=='draw' and not {'digs','gives','exiles'}&set(t.provenance)]; s.legendes=[t for t in s.dus if t.provenance.get("legend")]; s.exils=s.carte_exils(); s.encore={t.provenance["again"]["request"]:(t,s.net.transitions[t.id[:-3]+"no"]) for t in s.net.transitions.values() if t.provenance.get("passes")}; s.fouilles=s.carte_fouilles(); s.dons,s.offertes=s.carte_dons()
     fonce=False   # mon tour joue jusqu'au bout (`TurnTree.fougue`)
     jouees: set[Any]=set()   # les cartes jouees (sorts, capacites activees) dans le tour en cours (`Partie.jouees`)
     root: Any={}   # la position d'ou les parts se comptent (posee par `suite` et `Partie`)
@@ -415,11 +417,21 @@ class _Base:
                 L=ordre[q]; i=next((i for i,c in enumerate(L) if n.get(f"lib:{q}:{c}",0)>=1),None)
                 if i is None: break
                 c=L[i]; ordre[q]=L[i+1:]; s.c["cartes meulees"]+=1
+                if s.encore: ordre[f"meulees:{q}"]=[*ordre.get(f"meulees:{q}",()),c]
                 n[f"lib:{q}:{c}"]-=1; n[f"gy:{q}:{c}"]=n.get(f"gy:{q}:{c}",0)+1
                 for p,w,zone in s.net.arrivals.get((q,c),()):
                     if zone!="battlefield": n[p]=n.get(p,0)+w.value(n)
             m=s.net.settle({p:v for p,v in n.items() if v})
         return m
+    def recommence(s,m: Any,ordre: Any) -> Any:
+        """Un procede qui peut recommencer (`againReq:`): selon les cartes qu'il vient de meuler, par leur nom. Une carte que
+        l'ordre ne nomme pas ne le fait pas recommencer."""
+        for r,(oui,non) in s.encore.items():
+            if m.get(r,0)<1 or not s.net.enabled(m,non): continue
+            a=oui.provenance["again"]; cle=f"meulees:{a['of']}"; vues=ordre.get(cle,[])[-a["count"]:]; ordre[cle]=[]
+            encore=passes_again(vues,a) and s.net.enabled(m,oui); s.c["procedes recommences"]+=encore
+            return s.net.settle(s.net.fire(m,oui if encore else non))
+        return None
     def pioche(s,m: Any,ordre: Any) -> Any:
         """Les pioches et les capacites declenchees en attente. Chacun choisit la facon qui monte le plus sa note."""
         fois=demandes=0
@@ -427,6 +439,9 @@ class _Base:
             fois+=1; demandes=max(demandes,sum(v for p,v in m.items() if p.startswith(("giveReq:","drawReq:","exileReq:"))))
             m=s.garde(s.root,m)
             m=s.meule(m,ordre)
+            if s.encore:
+                n=s.recommence(m,ordre)
+                if n is not None: m=n; fois-=1; continue              # une bibliotheque finit toujours par se vider
             if any(p.startswith("lookReq:") and v>=1 for p,v in m.items()):
                 n=s.regarde(m,ordre)
                 if n is not None: m=n; continue
@@ -527,6 +542,18 @@ def noeuds(n,k):
         for v in n.values(): yield from noeuds(v,k)
     elif isinstance(n,list):
         for v in n: yield from noeuds(v,k)
+INFINI=float("inf")
+class Repliques:
+    """Les lancements d'un sort par nombre de copies payees, sans maximum: chacun est fait quand on le demande. Qui les lit s'arrete au
+    premier que le mana ne paie pas; chacun coute au moins un mana de plus que le precedent, donc il y en a un."""
+    def __init__(s,t: Any,une_de_plus: Any) -> None: s.faits=[t]; s.une_de_plus=une_de_plus
+    def __getitem__(s,n: int) -> Any:
+        while len(s.faits)<=n: s.faits.append(s.une_de_plus(len(s.faits)))
+        return s.faits[n]
+    def __iter__(s) -> Any:
+        n=0
+        while True: yield s[n]; n+=1
+COMPARE={">=":ge,">":gt,"<=":le,"<":lt,"==":eq}
 def contresort(c):
     """Lu dans les regles de la carte: ce qu'elle peut contrer, la taxe, les couts de remplacement. None: pas un contresort lance de la main."""
     if "Instant" not in str(c.get("typeLine")): return None
@@ -576,6 +603,12 @@ class TurnTree(_Base):
                     k=parse_cost(s.cartes[q][c].get("manaCost")); pips=dict(k["pips"])
                     t=Transition(f"cast:{q}:{c}~ajoute","cast",side=q,card=c,label=c,inputs=[(f"hand:{q}:{c}",const(1)),(f"hand:{q}",const(1)),*((f"mana:{q}:{x}",const(n)) for x,n in pips.items()),(f"mana:{q}",const(k["total"]))],outputs=[(f"gy:{q}:{c}",const(1)),(f"gy:{q}",const(1))])
                 s.lance[q,c]=t
+        # un contresort a {X}: un lancement par X, du plus petit au plus grand
+        s.lances={(q,c): X for q in("me","opponent") for c in s.contres[q] if (X:=sorted((t for t in s.net.transitions.values() if t.kind=="cast" and t.side==q and t.card==c and "x" in t.provenance and t.id in s.net.asks and t.id.startswith(f"cast:{q}:{c}:n")),key=lambda t:t.provenance["x"]))}
+        for (q,c),t in list(s.lance.items()):                      # replique: un lancement par nombre de copies payees
+            prix=next((parse_cost((a.get("cost") or {}).get("manaCost")) for r in s.cartes[q][c].get("rules") or [] if (a:=r.get("ability") or {}).get("kind")=="replicate"),None)
+            if prix and prix["total"] and t.id in s.net.asks and (q,c) not in s.lances: s.lances[q,c]=Repliques(t,lambda n,t=t,prix=prix: s.replique(t,prix,n))
+        for k,X in s.lances.items(): s.lance[k]=X[0]
     autre=staticmethod(lambda q:"opponent" if q=="me" else "me")
     combats=3
     def loin(s,root: Any,m: Any,q: str) -> float:
@@ -593,9 +626,11 @@ class TurnTree(_Base):
     # -- un sort en deux morceaux
     def coupe(s,t: Any) -> tuple[Any, Any]:
         if t.id not in s.coupes:
-            q=t.side; mien=lambda p:p.split(":")[1:2]==[q] and p.split(":")[0] in("hand","mana","gy","window","storm","once","fired","adventure","exile","landDrops","given","givenAway","givenKept","copied","playable")
+            q=t.side; mien=lambda p:p.split(":")[1:2]==[q] and p.split(":")[0] in("hand","mana","gy","window","storm","once","fired","adventure","exile","landDrops","given","givenAway","givenKept","copied","playable","flash","offered")
             rend=t.provenance.get("returns") or (); terre={f"lands:{q}",f"perms:{q}",*(f"{z}:{q}:{c}" for z in("bf","tapped") for c in rend)} if rend else set()
             ci=[(p,w) for p,w in t.inputs if mien(p) or p in terre]; ei=[(p,w) for p,w in t.inputs if not mien(p) and p not in terre]
+            if t.provenance.get("entryPaid"):                    # la carte defaussee pour entrer: a la resolution, pas au lancement
+                for x in [next(a for a in reversed(ci) if a[0]==f"hand:{q}"),*(a for a in ci if a[0]==f"hand:{q}:{t.provenance.get('discards')}")]: ci.remove(x); ei.append(x)
             vie=[(p,w) for p,w in t.outputs if p in(f"lifeLost:{q}",f"lostAtTurn:{q}") and "@alt" in t.id]; storm=[(p,w) for p,w in t.outputs if p.startswith("storm:") or p.startswith("giveReq:") and p.endswith(":cascade")]
             main=[(p,w) for p,w in t.outputs if rend and p in(f"hand:{q}",*(f"hand:{q}:{c}" for c in rend))]
             tete=[x for x in t.outputs if x in vie or x in storm or x in main]; reste=[x for x in t.outputs if x not in tete]
@@ -630,6 +665,36 @@ class TurnTree(_Base):
             for p in s.net.waiting(m): m[p]=0
         return s.net.settle({k:v for k,v in s.cimetiere(m,t).items() if v})
     # -- payer un contresort
+    def replique(s,t: Any,prix: Any,n: int) -> Any:
+        """`t`, son cout de replique paye n fois (CR 702.56a): n copies, chacune demande son paiement."""
+        q=t.side; couts={f"mana:{q}:{x}":k*n for x,k in prix["pips"].items()}; couts[f"mana:{q}"]=sum(prix["pips"].values())*n
+        entrees=[(p,Lin(w.const+couts.pop(p),w.terms,w.floor) if p in couts and isinstance(w,Lin) else w) for p,w in t.inputs]+[(p,const(k)) for p,k in couts.items()]
+        plus=prix["total"]-sum(prix["pips"].values()); g=t.generic
+        if plus: g=(q,Lin(g[1].const+plus*n,g[1].terms,g[1].floor)) if g is not None and isinstance(g[1],Lin) else (q,const(plus*n))
+        return replace(t,id=f"{t.id}~replique:{n}",inputs=entrees,generic=g,provenance={**t.provenance,"replicate":n})
+    def demande(s,m: Any,q: str,nom: str,t: Any=None) -> float | None:
+        """Ce que ce lancement demande de payer dans cette position, None s'il ne demande rien (il contre toujours). Un montant qui
+        ne se lit pas ne me donne rien de sur: l'autre paie le mien, et je ne paie pas le sien."""
+        fixe=s.contres[q][nom]["taxe"]
+        if fixe is None: return None
+        t=s.lance[q,nom] if t is None else t; dit=s.net.asks.get(t.id.split("~replique")[0]) if t is not None else None
+        if not dit: return float(fixe)
+        L=[(n,fois) for si,n,fois in dit if all(COMPARE[op](a.value(m),b.value(m))==vrai for a,op,b,vrai in si)]
+        if not L: return None
+        if any(n is None for n,_ in L): return 0.0 if q=="me" else INFINI
+        return (1+(t.provenance.get("replicate") or 0 if t is not None else 0))*sum(n.value(m)*fois.value(m) for n,fois in L)
+    def contrer(s,m: Any,q: str,nom: str,tour: Any) -> tuple[Any, float | None, Any]:
+        """(position une fois ce contresort paye, ce qu'il demande a l'autre, son lancement); position None: il ne peut pas etre lance.
+        A {X}: le plus petit X que l'autre ne peut pas payer (un plus grand ne fait que couter plus), sinon le plus grand que q peut annoncer."""
+        mieux: Any=None; mover=s.e.seat(q).all_my_moves
+        for t in s.lances.get((q,nom),()):
+            if m.get(f"hand:{q}:{nom}",0)<1 or (v:=mover.with_mana(m,t)) is None: break
+            n=m
+            for z in v: n=s.net.fire(n,z.transition)
+            n=s.net.fire(n,t); k=s.demande(m,q,nom,t); mieux=(n,k,t)
+            if k is None or s.taxe(n,s.autre(q),k) is None: break
+        if mieux is not None: return mieux
+        return s.facon(m,q,nom,tour),s.demande(m,q,nom),None
     def facon(s,m: Any,q: str,nom: str,tour: Any) -> dict[str, float] | None:
         """La position une fois ce contresort paye (le moins cher d'abord: sans mana s'il le peut), None s'il ne peut pas."""
         x=s.contres[q][nom]; r=f"hand:{q}:{nom}"
@@ -663,8 +728,11 @@ class TurnTree(_Base):
                 for p in(f"gy:{q}:{nom}",f"gy:{q}"): n[p]=n.get(p,0)+1
                 return {k:v for k,v in n.items() if v}
         return None
-    def taxe(s,m: Any,q: str,k: int) -> dict[str, float] | None:
+    def taxe(s,m: Any,q: str,k: float) -> dict[str, float] | None:
         """La position si q paie {k}, None s'il ne peut pas."""
+        if k<=0: return m
+        if k==INFINI: return None
+        k=ceil(k)
         t=s.taxes.get((q,k))
         if t is None:
             t=s.taxes[q,k]=Transition(f"taxe:{q}:{k}","cast",side=q,inputs=[(f"mana:{q}",const(k))])
@@ -696,8 +764,9 @@ class TurnTree(_Base):
             x=dict(m)
             if x.get(f"hand:{o}:{c}",0)<1: x[f"hand:{o}:{c}"]=1; x[f"hand:{o}"]=x.get(f"hand:{o}",0)+1
             if s.contres[o][c]["alt"] and any(y["kind"]=="exileCard" for a in s.contres[o][c]["alt"] for y in a["costs"]) and n<2 and s.e.seat(o).all_my_moves.with_mana(x,s.lance[o,c]) is None: continue
-            if s.contres[o][c]["taxe"] and s.taxe(m,q,s.contres[o][c]["taxe"]) is not None: continue
-            if s.facon(x,o,c,tour) is None and not any(y["kind"]=="exileCard" for a in s.contres[o][c]["alt"] for y in a["costs"]): continue
+            y,tx,_=s.contrer(x,o,c,tour)
+            if tx is not None and s.taxe(m,q,tx) is not None: continue
+            if y is None and not any(y["kind"]=="exileCard" for a in s.contres[o][c]["alt"] for y in a["costs"]): continue
             K+=k
         if K==0 or n==0: return 0.0
         K=min(K,N); return 1-comb(N-K,n)/comb(N,n) if n <= N-K else 1.0
@@ -714,9 +783,9 @@ class TurnTree(_Base):
         v0=s.loin(root,laisse,r); O=[]; tour=s.e.where(m)[0]
         for c in s.contres[r]:
             if m.get(f"hand:{r}:{c}",0)<1 or not s.vise(r,c,t): continue
-            n=s.facon(m,r,c,tour)
+            n,tx,_=s.contrer(m,r,c,tour)
             if n is None: continue
-            tx=s.contres[r][c]["taxe"]; fin=s.taxe(n,q,tx) if tx else None
+            fin=s.taxe(n,q,tx) if tx is not None else None
             v=s.loin(root,s.contre(n,obj),r) if fin is None else -9
             ct=s.lance[r,c]; p=s.risque(r,n,ct) if ct is not None and v>v0 else 0   # il peut contrer mon contresort
             O.append(((1-p)*v+p*s.loin(root,s.resout(n,obj),r) if p else v,c,n,"contre"))
@@ -741,8 +810,8 @@ class TurnTree(_Base):
         if prof<6:
             for c in s.contres[q]:
                 if m.get(f"hand:{q}:{c}",0)<1 or not s.vise(q,c,ct): continue
-                n=s.facon(m,q,c,tour); tx=s.contres[q][c]["taxe"]
-                if n is None or tx and s.taxe(n,r,tx) is not None: continue
+                n,tx,_=s.contrer(m,q,c,tour)
+                if n is None or tx is not None and s.taxe(n,r,tx) is not None: continue
                 O.append((s.loin(root,s.resout(n,obj),q),c,n))
         b=max(O,key=lambda z:(z[0],z[1]),default=None)
         if b is None or b[0]<=v0+.01: return perdu
@@ -753,8 +822,8 @@ class TurnTree(_Base):
         if prof+1<6:
             for c in s.contres[r]:
                 if n.get(f"hand:{r}:{c}",0)<1 or not s.vise(r,c,ct2): continue
-                x=s.facon(n,r,c,tour); tx=s.contres[r][c]["taxe"]
-                if x is None or tx and s.taxe(x,q,tx) is not None: continue
+                x,tx,_=s.contrer(n,r,c,tour)
+                if x is None or tx is not None and s.taxe(x,q,tx) is not None: continue
                 P.append((s.loin(root,s.contre(x,obj),r),c,x))
         g=s.resout(n,obj); a=max(P,key=lambda z:(z[0],z[1]),default=None)
         if a and a[0]>s.loin(root,g,r)+.01:
@@ -820,11 +889,17 @@ class TurnTree(_Base):
         P=s.vus.get(k)
         if P is None:
             if len(s.vus)>10000: s.vus.clear()
-            seat.all_my_moves.tick=s.e.check; P=s.vus[k]=Possibles(s.net,seat.all_my_moves,m,s.demandes(seat))
+            seat.all_my_moves.tick=s.e.check; P=s.vus[k]=Possibles(s.net,seat.all_my_moves,m,s.demandes(seat,m))
         return P
-    def demandes(s,seat: Any) -> Any:
+    def demandes(s,seat: Any,m: Any) -> Any:
         """Les taxes que l'autre peut demander (un sort contre, sauf si on paie): du mana a garder."""
-        q=s.autre(seat.player); return tuple(sorted({int(x["taxe"]) for x in s.contres[q].values() if x["taxe"]}))
+        q=s.autre(seat.player); L=set(); mover=s.e.seat(q).all_my_moves
+        for c in s.contres[q]:
+            for t in s.lances.get((q,c)) or (None,):            # a {X}: chaque montant qu'il pourrait annoncer
+                if t is not None and mover.with_mana({**m,f"hand:{q}:{c}":1,f"hand:{q}":max(1,m.get(f"hand:{q}",0))},t) is None: break
+                k=s.demande(m,q,c,t)
+                if k is not None and 0<k<INFINI: L.add(ceil(k))
+        return tuple(sorted(L))
     def au_fur(s,seat: Any,m: Any,q: str,root: Any,tout: bool=True) -> Any:
         """`liste`, coup par coup: rend (ce que la transition suivante ajoute, s'il reste des cartes sans aucune note). S'arrete
         avec le temps (`OutOfTime`) sans rien perdre: rappele, il rend ce qui est lu puis continue. Sans `tout`: les coups utiles seulement (`Possibles`)."""

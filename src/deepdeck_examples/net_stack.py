@@ -211,11 +211,10 @@ def play_out(tree: TurnTree, root: Mapping[str, float], deal: Any, objects: Sequ
 
 
 def _countered(tree: TurnTree, root: Mapping[str, float], m: Mapping[str, float], card: str, obj: Any, turn: str) -> Any:
-    paid = tree.facon(m, "me", card, turn)
+    paid, tax, _ = tree.contrer(m, "me", card, turn)
     if paid is None or not tree.vise("me", card, obj[1]):
         return None
-    tax = tree.contres["me"][card]["taxe"]
-    payer = tree.taxe(paid, "opponent", tax) if tax else None
+    payer = tree.taxe(paid, "opponent", tax) if tax is not None else None
     if payer is not None:
         return tree.resout(payer, obj)
     return tree.parole_contre("opponent", paid, tree.lance["me", card], obj, root, 1)

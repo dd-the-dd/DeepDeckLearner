@@ -24,6 +24,7 @@ from .petri_ir import (
     _cascade,
     _controller_of_self,
     _counter_lock,
+    _entry_discard,
     _event_cost,
     _exiled_to_play,
     _gives_free_casts,
@@ -190,9 +191,30 @@ def _must_target(rules: Sequence[Mapping[str, Any]]) -> set[str]:
             and _number(d.get("minimum", 1)) >= 1}
 
 
+def _with_bound(quantity: Any, bound: Mapping[str, Any]) -> Any:
+    """A quantity with what the effects before it named ("where X is ...") in place of the names."""
+    if isinstance(quantity, Mapping):
+        if quantity.get("kind") == "boundValue" and str(quantity.get("id")) in bound:
+            return _with_bound(bound[str(quantity.get("id"))], {})
+        return {k: _with_bound(v, bound) for k, v in quantity.items()}
+    return [_with_bound(v, bound) for v in quantity] if isinstance(quantity, list) else quantity
+
+
+def _as_cast(condition: Mapping[str, Any], kicked: bool) -> bool | None:
+    """Whether a condition on how the spell was cast holds: an optional cost only on the cast that paid it, a mode
+    chosen once. None for any other condition."""
+    kind, selection = condition.get("kind"), condition.get("selection") or {}
+    if kind == "castChoiceMade" or selection.get("decisionId") == "additionalCostMode":
+        return kicked
+    if kind in {"selectionContains", "selectionCountAtLeast"} and selection.get("decisionId") == "chosenModes":
+        least = (condition.get("minimum") or {}).get("value", 1)
+        return isinstance(least, int) and least <= 1
+    return None
+
+
 def _entry_copy(definition: Mapping[str, Any]) -> Any:
-    """The filter of the creature a permanent may enter as a copy of, among its controller's:
-    a replacement of its own entering that copies a chosen permanent. None otherwise."""
+    """The filter of the creature a permanent may enter as a copy of: a replacement of its own
+    entering that copies a chosen permanent. None otherwise."""
     for rule in definition.get("rules") or []:
         if not isinstance(rule, Mapping) or rule.get("kind") != "replacementEffect" or \
                 (rule.get("event") or {}).get("kind") != "wouldEnterBattlefield" or \
@@ -203,10 +225,18 @@ def _entry_copy(definition: Mapping[str, Any]) -> Any:
                 continue
             decision = next((d for d in rule.get("decisions") or [] if isinstance(d, Mapping)
                              and d.get("id") == replacement.get("decisionId")), None)
-            if decision is not None and decision.get("kind") == "chooseBattlefieldPermanent" and \
-                    decision.get("controlledByEnteringController"):
+            if decision is not None and decision.get("kind") == "chooseBattlefieldPermanent":
                 return decision.get("where") or {"kind": "cardTypeContains", "value": "Creature"}
     return None
+
+
+def _entry_copy_unread(definition: Mapping[str, Any]) -> list[str]:
+    """What `copy_variants` leaves aside of a permanent that enters as a copy: the creatures of the other players, and
+    what the copy has besides ("except it's an artifact in addition to its other types")."""
+    rules = [r for r in definition.get("rules") or [] if isinstance(r, Mapping) and r.get("kind") == "replacementEffect"]
+    copies = [(r, e) for r in rules for e in r.get("replacement") or [] if isinstance(e, Mapping) and e.get("kind") == "copyEnteringPermanent"]
+    return [*(["theirs"] if any(not d.get("controlledByEnteringController") for r, _ in copies for d in r.get("decisions") or []) else []),
+            *(["except"] if any(e.get("except") or e.get("grantKeywords") for _, e in copies) else [])]
 
 
 def _toughness_printed(definition: Mapping[str, Any]) -> float:
@@ -220,6 +250,8 @@ PLAYED_FROM = {"hand": "", "gy": "@gy", "playable": "@exiled"}
 class CastsBuilder(AttachmentsBuilder):
     _cost_sacrifice: tuple[Any] | None = None
     """The filter of the creature the graveyard cast being built sacrifices, when its cost does."""
+    _entry_paid: str | None = None
+    """The card the cast being built discards as its permanent enters (`entry_discard_casts`), "" for none; None outside it."""
 
     """Casts and land plays."""
 
@@ -559,14 +591,21 @@ class CastsBuilder(AttachmentsBuilder):
         """Flashback and kin: cast from the graveyard for the keyword's cost; the spell is exiled
         after (back to the graveyard with retrace). Escape's "exile N other cards" and a discard
         are extra inputs on the graveyard or hand counts; a creature it sacrifices has a variant per
-        creature (`_cost_sacrifice`). A cost of several sacrifices is not read: no cast then,
-        rather than one that pays nothing."""
+        creature (`_cost_sacrifice`). A cost of several sacrifices alike, and nothing else, is given up
+        one by one before the cast (`offered_sacrifices`); another cost of several is not read: no
+        cast then, rather than one that pays nothing."""
         single = ability.get("cost")
         costs: list[Mapping[str, Any]] = [single] if isinstance(single, Mapping) else []
         costs += [c for c in ability.get("costs") or [] if isinstance(c, Mapping)]
         costs = [part for c in costs for part in (c.get("costs") or [] if c.get("kind") == "compositeCost" else [c])]
         given = [c for c in costs if c.get("kind") == "sacrificePermanent"]
         if len(given) > 1:
+            if len(given) == len(costs) and all(c.get("where") == given[0].get("where") for c in given):
+                offered = self.net.place(f"offered:{side}:{name}", "rule", side)
+                self.offered[offered] = (side, name, given[0].get("where"), len(given))
+                self.cast(side, name, definition, f"@{kind}", [(window, const(1))], [(offered, const(len(given)))], "{0}",
+                          zone="gy", after=GRAVEYARD_CASTS[kind])
+                return
             self.net.unclassified[f"{kind}:sacrifices"] += 1
             return
         mana_cost: Any = definition.get("manaCost")
@@ -597,6 +636,27 @@ class CastsBuilder(AttachmentsBuilder):
                       after=GRAVEYARD_CASTS[kind])
         finally:
             self._cost_sacrifice = None
+
+    def entry_discard_casts(self, side: str, name: str, definition: Mapping[str, Any], suffix: str,
+                            reads: list[tuple[str, Expr]], extra: list[tuple[str, Expr]], mana_cost: Any, where: Any, *,
+                            zone: str, after: str, card: str | None) -> None:
+        """A permanent whose controller discards a card as it enters, or it goes to the graveyard instead
+        (`_entry_discard`): one cast per card of my hand it accepts (any card of the opponent's), and one that discards
+        none, whose permanent never enters."""
+        cards = [c for c, d in sorted(self.definitions[side].items()) if c not in self.pieces[side] and c not in self.faces[side]
+                 and self._matches(d, where)] if side == "me" else ["a card"]
+        gone = self.net.place(f"discarded:{side}", "event", side)
+        try:
+            for given in cards:
+                self._entry_paid = given
+                named = [(f"hand:{side}:{given}", const(1))] if side == "me" else []
+                self.cast(side, name, definition, f"{suffix}+discard:{given}", reads, [*extra, (f"hand:{side}", const(1)), *named],
+                          mana_cost, zone=zone, after=after, card=card,
+                          paid_out=[(f"gy:{side}", const(1)), (gone, const(1)), *([(f"gy:{side}:{given}", const(1))] if named else [])])
+            self._entry_paid = ""
+            self.cast(side, name, definition, f"{suffix}+discard:none", reads, extra, mana_cost, zone=zone, after=after, card=card)
+        finally:
+            self._entry_paid = None
 
     def modal_casts(self, side: str, name: str, definition: Mapping[str, Any], suffix: str,
                     reads: list[tuple[str, Expr]], extra: list[tuple[str, Expr]], mana_cost: Any,
@@ -702,7 +762,11 @@ class CastsBuilder(AttachmentsBuilder):
             self.modal_casts(side, name, definition, suffix, reads, extra, mana_cost, choice,
                              zone=zone, after=after, card=card, kicker=kicker)
             return
-        permanent = not (_is_type(definition, "Instant") or _is_type(definition, "Sorcery"))
+        discards = _entry_discard(definition)
+        if discards is not None and self._entry_paid is None:
+            self.entry_discard_casts(side, name, definition, suffix, reads, extra, mana_cost, discards, zone=zone, after=after, card=card)
+            return
+        permanent = not (_is_type(definition, "Instant") or _is_type(definition, "Sorcery")) and self._entry_paid != ""
         quiet, always = self._quiet_places(side, name, side) if permanent and (
             self.etb.get(f"{side}:{name}") or self.etb_if.get(f"{side}:{name}")) else ([], False)
         if quiet and not always and not self._quiet:
@@ -738,6 +802,8 @@ class CastsBuilder(AttachmentsBuilder):
                         **({"faceOf": card} if card and card != name else {}),  # a face of the card `card`
                         **({"modePlayers": players} if players else {}),
                         **({"kicked": True} if self._kicked else {}),
+                        **({"discardNamed": side, "entryPaid": True} if self._entry_paid else {}),
+                        **({"discards": self._entry_paid} if self._entry_paid and side == "me" else {}),
                         **({"free": suffix.split("@free:", 1)[1].split("#")[0]} if "@free:" in suffix else {}),
                         **({"pitches": suffix.split(EXILING, 1)[1]} if EXILING in suffix else {}),
                         **({"returns": returned} if returned else {}),
@@ -810,6 +876,7 @@ class CastsBuilder(AttachmentsBuilder):
         for chosen, numbers in [case for base in bases
                                 for case in self.chosen_variants(base, side, spell_rules, x_in_cost=x_in_cost)]:
             self._chosen = numbers  # the targets' damage reads the chosen number too
+            asked = self.asked_to_pay(side, spell_rules, storm)
             cases = [c for x_case in self.x_variants(chosen, side, name, definition)
                      for copy_case in self.copy_variants(x_case, side, name, definition)
                      for c in self.conditioned(copy_case, side, name, picks if copy_case is x_case else [], permanent)]
@@ -825,9 +892,60 @@ class CastsBuilder(AttachmentsBuilder):
                                     for countered in self._spell_counters(kicked, side, definition):
                                         plain = countered.id == t.id  # no target, no copy, no other choice
                                         made = self.net.add(self._copies_joined(countered) if storm else countered)
+                                        if asked:
+                                            self.net.asks[made.id] = asked
                                         if aimless and plain:
                                             self.net.aimless.add(made.id)
             self._chosen = {}
+
+    def asked_to_pay(self, side: str, rules: Sequence[Mapping[str, Any]], storm: bool = False) -> list[
+            tuple[list[tuple[Expr, str, Expr, bool]], Expr | None, Expr]]:
+        """What a spell that counters asks the other player to pay ("unless its controller pays {X}"), for the
+        number chosen as it is cast: `PetriNet.asks`. With storm, each spell cast before it this turn brings a copy
+        that asks for its own payment (CR 702.40a), all of them on the same spell. An amount or a condition the net does not read is said on it."""
+        if not any(e.get("kind") in {"counterSpell", "counterStackObject"} for r in rules for e in _walk_effects(r.get("effects"))):
+            return []
+        out: list[tuple[list[tuple[Expr, str, Expr, bool]], Expr | None, Expr]] = []
+        times = Lin(1.0, tuple((1.0, f"storm:{q}", False) for q in self.net.players)) if storm else const(1)
+        bound: dict[str, Any] = {}
+
+        def read(quantity: Any) -> Expr | None:
+            before = self.net.unclassified.copy()
+            found = self.quantity(_with_bound(quantity, bound), side)
+            if self.net.unclassified == before:
+                return found
+            self.net.unclassified["counter:amountAsked"] += 1
+            return None
+
+        def walk(effects: Any, under: list[tuple[Expr, str, Expr, bool]], known: bool) -> None:
+            for effect in effects if isinstance(effects, list) else []:
+                kind = effect.get("kind") if isinstance(effect, Mapping) else None
+                if kind == "bind":
+                    bound[str(effect.get("id"))] = effect.get("value")
+                elif kind == "tryPayCost" and (effect.get("cost") or {}).get("kind") == "payMana":
+                    cost = effect["cost"]
+                    printed = _mana_value(cost) if cost.get("manaCost") else None
+                    amount = const(printed) if printed is not None else read(cost.get("genericAmount"))
+                    out.append((under, amount if known else None, times))
+                elif kind == "conditional":
+                    condition = effect.get("condition") or {}
+                    if condition.get("kind") == "costWasPaid":
+                        continue  # (what paying, or not, brings)
+                    if (chosen := _as_cast(condition, bool(self._kicked))) is not None:
+                        walk(effect.get("then") if chosen else effect.get("else"), under, known)
+                        continue
+                    left, right = (read(condition.get(k)) for k in ("left", "right")) \
+                        if condition.get("kind") == "compare" else (None, None)
+                    if left is None or right is None:
+                        walk(effect.get("then"), under, False)
+                        walk(effect.get("else"), under, False)
+                        continue
+                    for branch, holds in (("then", True), ("else", False)):
+                        walk(effect.get(branch), [*under, (left, str(condition.get("operator")), right, holds)], known)
+
+        for rule in rules:
+            walk(rule.get("effects"), [], True)
+        return out
 
     def _stormed(self, ability: str, outs: list[tuple[str, Expr]]) -> list[tuple[str, Expr]]:
         """A storm spell's outputs with those of its copies, each in an arc of its own. The copies may choose
@@ -1042,6 +1160,8 @@ class CastsBuilder(AttachmentsBuilder):
         choice = _entry_copy(definition)
         if choice is None or (side, name) not in self.net.kinds:
             return [base]
+        for part in _entry_copy_unread(definition):
+            self.net.unclassified[f"entersAsCopy:{part}"] += 1
         stays = {f"{zone}:{side}:{name}" for zone in IDLE_ZONES} | \
             {f"{count}:{side}" for count in ("perms", "creatures", "artifacts", "lands")} | \
             {place for place, _ in self.net.cards.get(f"{side}:{name}", {}).get("presence", [])}

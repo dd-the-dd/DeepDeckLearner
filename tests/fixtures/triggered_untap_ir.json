@@ -1,0 +1,577 @@
+{
+ "cards": {
+  "Nettle Sentinel": {
+   "name": "Nettle Sentinel",
+   "typeLine": "Creature — Elf Warrior",
+   "manaCost": "{G}",
+   "power": "2",
+   "toughness": "2",
+   "rules": [
+    {
+     "activeWhile": {
+      "kind": "inZone",
+      "object": {
+       "kind": "self"
+      },
+      "zone": {
+       "kind": "battlefield"
+      }
+     },
+     "kind": "staticAbility",
+     "modifiers": [
+      {
+       "kind": "doesNotUntap",
+       "objects": {
+        "kind": "self"
+       }
+      }
+     ],
+     "source": {
+      "kind": "self"
+     }
+    },
+    {
+     "effects": [
+      {
+       "effects": [
+        {
+         "kind": "untapPermanent",
+         "permanent": {
+          "kind": "self"
+         }
+        }
+       ],
+       "kind": "optionalEffects",
+       "player": {
+        "kind": "controllerOf",
+        "object": {
+         "kind": "self"
+        }
+       }
+      }
+     ],
+     "event": {
+      "kind": "spellCast",
+      "player": {
+       "kind": "controllerOf",
+       "object": {
+        "kind": "self"
+       }
+      },
+      "where": {
+       "kind": "colorContains",
+       "value": "Green"
+      }
+     },
+     "kind": "triggeredAbility",
+     "source": {
+      "kind": "self"
+     }
+    }
+   ]
+  },
+  "Stone-Seeder Hierophant": {
+   "name": "Stone-Seeder Hierophant",
+   "typeLine": "Creature — Human Druid",
+   "manaCost": "{2}{G}{G}",
+   "power": "1",
+   "toughness": "1",
+   "rules": [
+    {
+     "effects": [
+      {
+       "kind": "untapPermanent",
+       "permanent": {
+        "kind": "self"
+       }
+      }
+     ],
+     "event": {
+      "kind": "permanentEntered",
+      "player": {
+       "kind": "controllerOf",
+       "object": {
+        "kind": "self"
+       }
+      },
+      "where": {
+       "kind": "cardTypeContains",
+       "value": "Land"
+      }
+     },
+     "kind": "triggeredAbility",
+     "source": {
+      "kind": "self"
+     }
+    },
+    {
+     "costs": [
+      {
+       "kind": "tap",
+       "object": {
+        "kind": "self"
+       }
+      }
+     ],
+     "declaration": {
+      "decisions": [
+       {
+        "candidates": {
+         "kind": "permanents",
+         "where": {
+          "kind": "cardTypeContains",
+          "value": "Land"
+         }
+        },
+        "id": "targetPermanent",
+        "kind": "chooseTargets",
+        "maximum": 1,
+        "minimum": 1
+       }
+      ],
+      "kind": "castingDeclaration"
+     },
+     "effects": [
+      {
+       "kind": "untapPermanent",
+       "permanent": {
+        "id": "targetPermanent",
+        "kind": "chosenTarget"
+       }
+      }
+     ],
+     "kind": "activatedAbility",
+     "source": {
+      "kind": "self"
+     }
+    }
+   ]
+  },
+  "Paradox Engine": {
+   "name": "Paradox Engine",
+   "typeLine": "Legendary Artifact",
+   "manaCost": "{5}",
+   "rules": [
+    {
+     "effects": [
+      {
+       "kind": "untapPermanents",
+       "objects": {
+        "kind": "eachPermanent",
+        "player": {
+         "kind": "controllerOf",
+         "object": {
+          "kind": "self"
+         }
+        },
+        "where": {
+         "kind": "not",
+         "operand": {
+          "kind": "cardTypeContains",
+          "value": "Land"
+         }
+        }
+       }
+      }
+     ],
+     "event": {
+      "kind": "spellCast",
+      "player": {
+       "kind": "controllerOf",
+       "object": {
+        "kind": "self"
+       }
+      },
+      "where": null
+     },
+     "kind": "triggeredAbility",
+     "source": {
+      "kind": "self"
+     }
+    }
+   ]
+  },
+  "Llanowar Elves": {
+   "name": "Llanowar Elves",
+   "typeLine": "Creature — Elf Druid",
+   "manaCost": "{G}",
+   "power": "1",
+   "toughness": "1",
+   "rules": [
+    {
+     "costs": [
+      {
+       "kind": "tap",
+       "object": {
+        "kind": "self"
+       }
+      }
+     ],
+     "effects": [
+      {
+       "kind": "addMana",
+       "mana": "{G}",
+       "player": {
+        "kind": "controllerOf",
+        "object": {
+         "kind": "self"
+        }
+       }
+      }
+     ],
+     "kind": "manaAbility",
+     "source": {
+      "kind": "self"
+     }
+    }
+   ]
+  },
+  "Sol Ring": {
+   "name": "Sol Ring",
+   "typeLine": "Artifact",
+   "manaCost": "{1}",
+   "rules": [
+    {
+     "costs": [
+      {
+       "kind": "tap",
+       "object": {
+        "kind": "self"
+       }
+      }
+     ],
+     "effects": [
+      {
+       "kind": "addMana",
+       "mana": "{C}{C}",
+       "player": {
+        "kind": "controllerOf",
+        "object": {
+         "kind": "self"
+        }
+       }
+      }
+     ],
+     "kind": "manaAbility",
+     "source": {
+      "kind": "self"
+     }
+    }
+   ]
+  },
+  "Peregrine Drake": {
+   "name": "Peregrine Drake",
+   "typeLine": "Creature — Drake",
+   "manaCost": "{4}{U}",
+   "power": "2",
+   "toughness": "3",
+   "rules": [
+    {
+     "ability": {
+      "kind": "flying"
+     },
+     "kind": "keywordAbility",
+     "source": {
+      "kind": "self"
+     }
+    },
+    {
+     "effects": [
+      {
+       "candidates": {
+        "kind": "permanents",
+        "where": {
+         "kind": "cardTypeContains",
+         "value": "Land"
+        }
+       },
+       "id": "effect0:selectedPermanents",
+       "kind": "choosePermanents",
+       "maximum": {
+        "kind": "integer",
+        "value": 5
+       },
+       "minimum": {
+        "kind": "integer",
+        "value": 0
+       },
+       "player": {
+        "kind": "controllerOf",
+        "object": {
+         "kind": "self"
+        }
+       }
+      },
+      {
+       "kind": "untapPermanents",
+       "objects": {
+        "decisionId": "effect0:selectedPermanents",
+        "kind": "decisionResult"
+       }
+      }
+     ],
+     "event": {
+      "kind": "enterBattlefield",
+      "object": {
+       "kind": "self"
+      }
+     },
+     "kind": "triggeredAbility",
+     "source": {
+      "kind": "self"
+     }
+    }
+   ]
+  },
+  "Corridor Monitor": {
+   "name": "Corridor Monitor",
+   "typeLine": "Artifact Creature — Construct",
+   "manaCost": "{1}{U}",
+   "power": "1",
+   "toughness": "4",
+   "rules": [
+    {
+     "declaration": {
+      "decisions": [
+       {
+        "candidates": {
+         "controller": {
+          "kind": "controllerOf",
+          "object": {
+           "kind": "self"
+          }
+         },
+         "kind": "permanents",
+         "where": {
+          "kind": "or",
+          "operands": [
+           {
+            "kind": "cardTypeContains",
+            "value": "Artifact"
+           },
+           {
+            "kind": "cardTypeContains",
+            "value": "Creature"
+           }
+          ]
+         }
+        },
+        "id": "targetPermanent",
+        "kind": "chooseTargets",
+        "maximum": 1,
+        "minimum": 1
+       }
+      ],
+      "kind": "castingDeclaration"
+     },
+     "effects": [
+      {
+       "kind": "untapPermanent",
+       "permanent": {
+        "id": "targetPermanent",
+        "kind": "chosenTarget"
+       }
+      }
+     ],
+     "event": {
+      "kind": "enterBattlefield",
+      "object": {
+       "kind": "self"
+      }
+     },
+     "kind": "triggeredAbility",
+     "source": {
+      "kind": "self"
+     }
+    }
+   ]
+  },
+  "Zacama, Primal Calamity": {
+   "name": "Zacama, Primal Calamity",
+   "typeLine": "Legendary Creature — Elder Dinosaur",
+   "manaCost": "{6}{R}{G}{W}",
+   "power": "9",
+   "toughness": "9",
+   "rules": [
+    {
+     "abilities": [
+      {
+       "kind": "reach"
+      },
+      {
+       "kind": "vigilance"
+      },
+      {
+       "kind": "trample"
+      }
+     ],
+     "kind": "keywordAbilityGroup",
+     "source": {
+      "kind": "self"
+     }
+    },
+    {
+     "condition": {
+      "kind": "wasCast",
+      "object": {
+       "kind": "self"
+      }
+     },
+     "effects": [
+      {
+       "kind": "untapPermanents",
+       "objects": {
+        "kind": "eachPermanent",
+        "player": {
+         "kind": "controllerOf",
+         "object": {
+          "kind": "self"
+         }
+        },
+        "where": {
+         "kind": "cardTypeContains",
+         "value": "Land"
+        }
+       }
+      }
+     ],
+     "event": {
+      "kind": "enterBattlefield",
+      "object": {
+       "kind": "self"
+      }
+     },
+     "kind": "triggeredAbility",
+     "source": {
+      "kind": "self"
+     }
+    },
+    {
+     "costs": [
+      {
+       "kind": "payMana",
+       "manaCost": "{2}{R}"
+      }
+     ],
+     "declaration": {
+      "decisions": [
+       {
+        "candidates": {
+         "kind": "permanents",
+         "where": {
+          "kind": "cardTypeContains",
+          "value": "Creature"
+         }
+        },
+        "id": "targetPermanent",
+        "kind": "chooseTargets",
+        "maximum": 1,
+        "minimum": 1
+       }
+      ],
+      "kind": "castingDeclaration"
+     },
+     "effects": [
+      {
+       "amount": {
+        "kind": "integer",
+        "value": 3
+       },
+       "kind": "dealDamage",
+       "recipient": {
+        "id": "targetPermanent",
+        "kind": "chosenTarget"
+       },
+       "source": {
+        "kind": "self"
+       }
+      }
+     ],
+     "kind": "activatedAbility",
+     "source": {
+      "kind": "self"
+     }
+    },
+    {
+     "costs": [
+      {
+       "kind": "payMana",
+       "manaCost": "{2}{G}"
+      }
+     ],
+     "declaration": {
+      "decisions": [
+       {
+        "candidates": {
+         "kind": "permanents",
+         "where": {
+          "kind": "or",
+          "operands": [
+           {
+            "kind": "cardTypeContains",
+            "value": "Artifact"
+           },
+           {
+            "kind": "cardTypeContains",
+            "value": "Enchantment"
+           }
+          ]
+         }
+        },
+        "id": "targetPermanent",
+        "kind": "chooseTargets",
+        "maximum": 1,
+        "minimum": 1
+       }
+      ],
+      "kind": "castingDeclaration"
+     },
+     "effects": [
+      {
+       "kind": "destroyPermanent",
+       "permanent": {
+        "id": "targetPermanent",
+        "kind": "chosenTarget"
+       }
+      }
+     ],
+     "kind": "activatedAbility",
+     "source": {
+      "kind": "self"
+     }
+    },
+    {
+     "costs": [
+      {
+       "kind": "payMana",
+       "manaCost": "{2}{W}"
+      }
+     ],
+     "declaration": {
+      "decisions": [],
+      "kind": "castingDeclaration"
+     },
+     "effects": [
+      {
+       "amount": {
+        "kind": "integer",
+        "value": 3
+       },
+       "kind": "gainLife",
+       "player": {
+        "kind": "controllerOf",
+        "object": {
+         "kind": "self"
+        }
+       }
+      }
+     ],
+     "kind": "activatedAbility",
+     "source": {
+      "kind": "self"
+     }
+    }
+   ]
+  }
+ }
+}

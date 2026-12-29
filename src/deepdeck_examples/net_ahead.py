@@ -30,6 +30,10 @@ from typing import Any
 from .effect_graph.pace import paced
 
 
+class _Cut(Exception):
+    """A job gave its place to one asked for since (`Ahead.ask`, `now`)."""
+
+
 class Job:
     """One result being made: `value`, or the `error` that stopped it, once `done`."""
 
@@ -43,6 +47,8 @@ class Job:
         """How long it took, the time it was held left out."""
         self.held = 0.0
         """The seconds it stood still for a reading (`Ahead.held`)."""
+        self.cut = False
+        """Whether it is to stop at its next `pace.breathe`: another cannot wait for it."""
         self._done = threading.Event()
 
     @property
@@ -56,6 +62,8 @@ class Job:
     def run(self, free: threading.Event) -> None:
         """Make the value, standing still while `free` is not set."""
         def wait() -> None:
+            if self.cut:
+                raise _Cut
             if not free.is_set():
                 stopped = time.perf_counter()
                 free.wait()
@@ -92,12 +100,15 @@ class Ahead:
         self.job_ms: list[float] = []
         self.thought_ms = 0.0
 
-    def ask(self, key: Hashable, make: Callable[[], Any]) -> Job:
-        """The job `key`: the one waiting, running or finished, else a new one."""
+    def ask(self, key: Hashable, make: Callable[[], Any], now: bool = False) -> Job:
+        """The job `key`: the one waiting, running or finished, else a new one. `now`: the one that runs, if it
+        is another, stops for it (its work is lost)."""
         with self._turn:
             for job in (self._running, self._next, self._done.get(key)):
-                if job is not None and job.key == key:
+                if job is not None and job.key == key and not job.cut:
                     return job
+            if now and self._running is not None:
+                self._running.cut = True
             job = self._next = Job(key, make)
             self._halt.set()  # (a thought gives way)
             self._start()
@@ -196,8 +207,9 @@ class Ahead:
                 job.run(self._free)
                 with self._turn:
                     self._running = None
-                    self._done[job.key] = job
-                    self.job_ms.append(job.ms)
+                    if not isinstance(job.error, _Cut):
+                        self._done[job.key] = job
+                        self.job_ms.append(job.ms)
                 job.over()
             elif thought is not None:
                 began = time.perf_counter()

@@ -19,6 +19,7 @@ from .landmarks import Landmarks
 from .proof_search import AndOrSearch
 from .proof_tree import AdversarialResult, Node
 from .relaxed import INF
+from .repeated_process import again_odds
 from .search import Step
 
 H_CAP = 999.0
@@ -164,6 +165,9 @@ class Expectimax:
         weighted = []
         for steps, child in draws:
             t = self.s.net.transitions[steps[0].transition]
+            if "again" in t.provenance:
+                weighted.append((again_odds(child.marking, t), child))
+                continue
             weighted.append((1.0 if t.card is None else child.marking.get(f"lib:{t.side}:{t.card}", 0.0) + 1.0, child))
         total = sum(w for w, _ in weighted)
         value = 0.0

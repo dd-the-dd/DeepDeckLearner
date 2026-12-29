@@ -196,6 +196,8 @@ class Transition:
             arcs = getattr(self, key)
             if arcs:
                 item[key] = [{"place": p, "weight": _expr_dict(w)} for p, w in arcs]
+        if self.generic is not None:
+            item["generic"] = {"side": self.generic[0], "amount": _expr_dict(self.generic[1])}
         if self.guards:
             item["guards"] = [{"place": g.place, "op": g.op, "rhs": _expr_dict(g.rhs), "family": g.family}
                               for g in self.guards]
@@ -338,6 +340,9 @@ class PetriNet:
         """The transitions it may have while it is built (`NetTooLarge` beyond); None: any number."""
         self.unclassified: Counter[str] = Counter()
         """IR shapes this net could not turn into arcs (a static's modifier kind, a trigger event)."""
+        self.unread: dict[str, list[str]] = {}
+        """Cards the Engine compiled only in part: `text`, more paragraphs than rules (`petri_unread.text_gaps`).
+        `petri_unread.unread_effects` says, card by card, which compiled effect is in no move."""
         self.families: Counter[str] = Counter()
         """Statics sorted into the four families, by `family:modifierKind`."""
         self.cards: dict[str, dict[str, Any]] = {}
@@ -356,6 +361,11 @@ class PetriNet:
         self.poison_keywords: dict[tuple[str, str], tuple[float, tuple[str, ...]]] = {}
         """Per side and creature card: the keywords it has while an opponent has at least n
         poison counters (`poison_grants`), for the reader to place it in their kind."""
+        self.asks: dict[str, list[tuple[list[tuple[Expr, str, Expr, bool]], Expr | None, Expr]]] = {}
+        """What the cast of a counterspell asks of the player it counters ("unless they pay ..."): each amount
+        with the comparisons it is asked under (whether each must hold); None for an amount the net does not read.
+        The last is how many times it is asked: once for the spell, once more for each copy.
+        No move reads it: a reader of the stack does (`TurnTree.contrer`)."""
         self.aimless: set[str] = set()
         """The casts of a spell that must have a target (CR 601.2c) which name none: a spell or an ability
         on the stack, or a permanent the net has no variant for (`CastsBuilder.cast`). They stay moves
@@ -562,6 +572,7 @@ class PetriNet:
             "transitions": [t.to_dict() for t in self.transitions.values()],
             "staticFamilies": dict(sorted(self.families.items())),
             "unclassified": dict(self.unclassified.most_common()),
+            "unread": {name: list(parts) for name, parts in sorted(self.unread.items())},
             "creatureKinds": [{"side": s, "kind": k, **{x: v for x, v in info.items() if x != "keywords"},
                                "keywords": sorted(info["keywords"])} for (s, k), info in self.kinds.items()],
         }

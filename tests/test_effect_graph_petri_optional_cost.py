@@ -1,17 +1,17 @@
 """An additional cost the caster may decline ("bargain", "you may sacrifice an artifact"), and a searched card they may
-then cast for free, read from Engine-shaped IR: each cast pays and does its own branch."""
+then cast for free (Beseech the Mirror's rules as compiled): each cast pays and does its own branch."""
 
 from __future__ import annotations
 
+import json
+from pathlib import Path
 from typing import Any
 
 from deepdeck_examples.effect_graph.petri import build_petri_net, initial_marking
 
 SELF = {"kind": "self"}
 ME = {"kind": "controllerOf", "object": SELF}
-LIBRARY = {"kind": "library", "player": ME}
 PAYS = {"kind": "selectionContains", "selection": {"decisionId": "additionalCostMode", "kind": "decisionResult"}, "value": "pay"}
-FOUND = {"decisionId": "searchedCards", "kind": "decisionResult"}
 
 
 def typed(value: str) -> dict[str, Any]:
@@ -27,20 +27,9 @@ BARGAIN: dict[str, Any] = {
             "where": {"kind": "or", "operands": [typed("Artifact"), typed("Enchantment"), {"kind": "isToken"}]}}}],
         "additionalCosts": [{"kind": "conditional", "condition": PAYS, "else": [], "then": [
             {"kind": "sacrificePermanent", "permanent": {"id": "additionalCostPermanent", "kind": "chosenObject"}}]}]}}
-BARGAINED = {"kind": "castChoiceMade", "choice": "bargain", "spell": SELF}
-MIRROR: dict[str, Any] = {
-    "name": "Mirror", "typeLine": "Sorcery", "manaCost": "{B}", "rules": [BARGAIN, {
-        "kind": "spellAbility", "source": SELF, "effects": [
-            {"id": "searchedCards", "kind": "chooseCards", "minimum": 1, "maximum": 1, "player": ME,
-             "candidates": {"kind": "cards", "where": None, "zone": LIBRARY}},
-            {"cards": FOUND, "kind": "moveCards", "to": {"kind": "exile", "player": ME, "faceDown": True}},
-            {"kind": "shuffleZone", "zone": LIBRARY},
-            {"kind": "conditional", "condition": BARGAINED, "else": [], "then": [
-                {"kind": "castAnyNumber", "bind": "offeredCast", "cards": FOUND, "player": ME, "sourceZone": "exile",
-                 "maximum": {"kind": "integer", "value": 1}, "where": {"kind": "canBeCastAsSpell"}, "withoutPayingManaCost": True,
-                 "spellWhere": {"kind": "compare", "left": {"kind": "manaValueOf", "object": {"kind": "candidate"}},
-                                "operator": "<=", "right": {"kind": "integer", "value": 4}}}]},
-            {"cards": FOUND, "kind": "moveCards", "to": {"kind": "hand", "player": ME}}]}]}
+BESEECH: dict[str, Any] = json.loads(
+    (Path(__file__).parent / "fixtures" / "optional_cost_ir.json").read_text(encoding="utf-8"))["cards"]["Beseech the Mirror"]
+MIRROR = {**BESEECH, "name": "Mirror", "manaCost": "{B}"}  # its rules as the Engine compiles them, at a smaller cost
 PETAL = {"name": "Petal", "typeLine": "Artifact", "manaCost": "{0}", "rules": []}
 BLOOM = {"name": "Bloom", "typeLine": "Artifact", "manaCost": None, "rules": [  # no mana cost: cast for free, or suspended
     {"kind": "keywordAbility", "source": SELF, "ability": {"kind": "suspend", "timeCounters": 3, "cost": {"kind": "payMana", "manaCost": "{0}"}}}]}
@@ -119,3 +108,17 @@ def test_a_card_with_no_mana_cost_is_not_cast_from_the_hand() -> None:
     net = build_petri_net(DECK, DECK)
     assert "cast:me:Bloom" not in net.transitions and "cast:me:Bloom@givenKept" in net.transitions
     assert net.unclassified["keyword:suspend"]  # what the net does not do with it is said
+
+
+def test_mana_value_four_is_cast_and_five_goes_to_the_hand() -> None:
+    four = {"name": "Four", "typeLine": "Creature — Beast", "manaCost": "{3}{B}", "power": "4", "toughness": "4", "rules": []}
+    five = {**four, "name": "Five", "manaCost": "{4}{B}"}
+    net = build_petri_net([BESEECH, PETAL, four, five, SWAMP] * 4, DECK)
+    name = "Beseech the Mirror"
+    marking = ready(net, **{f"hand:me:{name}": 1, "mana:me": 4, "mana:me:B": 4, "lib:me:Four": 4, "lib:me:Five": 4})
+    del marking["hand:me:Mirror"]
+    waiting = resolved(net, marking, f"cast:me:{name}@kicked:Four~Petal")
+    assert waiting["givenKept:me:Four"] == 1 and resolved(net, waiting, "cast:me:Four@givenKept")["creatures:me"] == 1
+    assert resolved(net, marking, f"cast:me:{name}@kicked:Five~Petal")["hand:me:Five"] == 1
+    assert resolved(net, marking, f"cast:me:{name}:Four")["hand:me:Four"] == 1  # not bargained
+    assert not any(name in str(card) for card in net.unread)

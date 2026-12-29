@@ -243,6 +243,7 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         """The last planned step's (entering card, card it copies): the permanent its "enter as a
         copy" replacement (a `replacementChoice`, `entryCopy`) copies."""
         self._convoke: tuple[Step, list[tuple[str, str]], list[tuple[str, str]]] | None = None
+        self._offers: Counter[str] = Counter()  # the creatures the move gives up one by one for its cast (`_plan_offers`)
         """The plan's next move and how it pays a convoke cast (`_convoke_payment`): the creatures
         it taps for convoke (card, zone), and the mana it taps for the rest (card, colour). Read
         only when that very move is matched: another move matched against the Engine (a refused
@@ -250,6 +251,7 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         """Set when a proven line did not match the Engine: the turn it happened and what was
         expected. The net was wrong somewhere, so no proof is searched (nor followed) again that
         turn: Playbook v2 decides, under the expectimax's veto."""
+        self._warded = False  # the plan's next move pays mana or life for the ward of its target
         self._discards: list[tuple[str | None, str, bool]] = []
         """The discards the plan makes as its next move resolves (`_plan_discards`): (the card
         whose effect asks them, None for any; the card discarded; discarded instead of the whole
@@ -462,7 +464,9 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         self._trigger_players = _trigger_players(net, plan, step)
         self._dredge = _dredge_after(net, plan, step)
         self._convoke = _convoke_payment(net, plan, step)
+        self._offers = _plan_offers(net, plan, step)
         self._discards = _plan_discards(net, plan, step)
+        self._warded = _warded(net, step)
         self._put_backs = _plan_put_backs(net, plan, step)
         self._entry = _plan_entry(net, step)
         start = next((i for i, s in enumerate(plan) if s is step), None)
@@ -1429,7 +1433,7 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         keys = _sacrifice_keys(decision.card_for(action))
         paid = _given_as_cost(t)
         if paid is None:
-            return not _given_up(action, keys)
+            return not _given_up(action, keys) or any(p.startswith("offered:") for p, _ in t.inputs)
         info = net.kinds.get((t.side or "me", paid)) or {}
         return _sacrifices(decision, action, keys, str(info.get("card") or paid))
 
@@ -1442,7 +1446,9 @@ class AdversarialPlannerAgent(NetPlannerAgent):
             return [action] if action is not None else None
         self._equip = _equip_aim(net, steps, step)
         self._convoke = _convoke_payment(net, steps, step)  # the expectimax move's own payment
+        self._offers = _plan_offers(net, steps, step)
         self._discards = _plan_discards(net, steps, step)
+        self._warded = _warded(net, step)
         self._put_backs = _plan_put_backs(net, steps, step)
         self._entry = _plan_entry(net, step)
         return self._matching(decision, net, step) or None
@@ -1475,6 +1481,13 @@ class AdversarialPlannerAgent(NetPlannerAgent):
                 if not fitting:
                     self.counters["line.sacrificeState"] += 1
                 actions = fitting or actions
+        if actions and self._offers and t.kind == "cast":
+            offered = [a for a in actions if Counter(
+                _fold(str(_card_name(decision, i))) for i in _given_up(a, costs[a.id])) == self._offers]
+            if not offered:
+                self.counters["line.sacrificeMismatch"] += 1
+                return []
+            actions = offered
         picked = t.provenance.get("picks")
         if isinstance(picked, str) and sum(_pick_names(picked).values()) == 1:
             # the card the move takes by name, when its trigger chooses it as it resolves (an enter
@@ -1782,7 +1795,7 @@ class AdversarialPlannerAgent(NetPlannerAgent):
             super()._planned_sacrifice(decision) or self._planned_copy(decision) or \
             self._planned_colour(decision) or self._planned_trigger_target(decision) or \
             self._planned_trigger_player(decision) or self._planned_dredge(decision) or \
-            self._planned_return(decision) or self._planned_discards(decision) or self._planned_put_backs(decision) or \
+            self._planned_return(decision) or self._planned_ward(decision) or self._planned_discards(decision) or self._planned_put_backs(decision) or \
             self._planned_proliferate(decision) or self._planned_delve(decision) or \
             self._planned_trigger_order(decision) or self._planned_copy_target(decision)
         if planned is None and decision.kind == "resolutionChoice" and self._aimed is not None:
@@ -1989,6 +2002,16 @@ class AdversarialPlannerAgent(NetPlannerAgent):
                 return self._aimed_choice(decision, action, "planned.copy",
                                           f"{action.label or action.id}: the plan's move copies {card}.")
         return None
+
+    def _planned_ward(self, decision: Decision) -> DecisionResponse | None:
+        """The payment the plan counted for the ward of its move's target, when the Engine asks for it."""
+        if not self._warded or decision.kind != "resolutionChoice" or not any(_declines(a) for a in decision.actions):
+            return None
+        pays = next((a for a in decision.actions if not _declines(a)), None)
+        if pays is None:
+            return None
+        self._warded = False
+        return self._aimed_choice(decision, pays, "planned.ward", f"{pays.label or pays.id}: the plan pays for its target.")
 
     def _planned_discards(self, decision: Decision) -> DecisionResponse | None:
         """The discards the plan makes as its move resolves (`_discards`): the card selection, or
@@ -2354,14 +2377,16 @@ def _mana_actions(decision: Decision, net: PetriNet, t: Transition,
 
 
 FLASHBACK_COST = "flashbackCost"
-"""The Engine's name for the permanent a flashback cost sacrifices: among the option's targets, not its decisions."""
+"""The Engine's name for the permanent a flashback cost sacrifices: among the option's targets, not its decisions. A cost
+of several numbers them (`flashbackCost0`, `flashbackCost1`)."""
 
 
 def _given_up(action: Action, keys: set[str]) -> set[str]:
     """The permanents an option names under `keys` (`_sacrifice_keys`)."""
     decisions, targets = action.raw.get("decisions"), action.raw.get("targets")
     named = [decisions.get(k) for k in keys] if isinstance(decisions, Mapping) else []
-    return _target_ids([*named, targets.get(FLASHBACK_COST) if isinstance(targets, Mapping) else None])
+    paying = [v for k, v in targets.items() if k.rstrip("0123456789") == FLASHBACK_COST] if isinstance(targets, Mapping) else []
+    return _target_ids([*named, *paying])
 
 
 def _sacrifice_keys(card: Any) -> set[str]:
@@ -2607,6 +2632,11 @@ def _holder(card: Any) -> str:
     return str(getattr(card, "controller", "") or getattr(card, "owner", "") or "")
 
 
+def _warded(net: PetriNet, step: Step | None) -> bool:
+    """Whether the move pays mana or life for the ward of what it targets (a discard is one of `_plan_discards`)."""
+    return step is not None and net.transitions[step.transition].provenance.get("warded") in {"payMana", "payLife", "costSequence"}
+
+
 def _plan_discards(net: PetriNet, plan: Sequence[Step], step: Step | None) -> list[tuple[str | None, str, bool]]:
     """My discards right after `step` in `plan` (before my next move): the ones its effect asks
     as it resolves (`discard_requests`), each as (the card whose effect asks it, None for any;
@@ -2617,7 +2647,7 @@ def _plan_discards(net: PetriNet, plan: Sequence[Step], step: Step | None) -> li
         return out
     move = net.transitions[plan[start].transition]
     if move.provenance.get("discardNamed") == "me" and isinstance(move.provenance.get("discards"), str):
-        out.append((_fold(_acting_card(net, move)), _fold(move.provenance["discards"]), False))  # (named by the move itself)
+        out.append((_fold(_acting_card(net, move)), _fold(move.provenance["discards"]), bool(move.provenance.get("entryPaid"))))  # (named by the move itself)
     for s in plan[start + 1:]:
         t = net.transitions[s.transition]
         if t.kind not in NOT_ACTIONS:
@@ -2627,8 +2657,21 @@ def _plan_discards(net: PetriNet, plan: Sequence[Step], step: Step | None) -> li
             continue
         request = str(t.provenance.get("request") or "")
         source = _fold(request.split(":", 1)[1].split("@", 1)[0]) if request.startswith("discardUnless:") else None
-        out += [(source, _fold(card), bool(t.provenance.get("instead")))] * max(1, s.times)
+        ward = not out and move.provenance.get("warded") == "discardCard"  # (offered as a payment, the first one asked)
+        out += [(source, _fold(card), bool(t.provenance.get("instead")) or ward)] * max(1, s.times)
     return out
+
+
+def _plan_offers(net: PetriNet, plan: Sequence[Step], step: Step | None) -> Counter[str]:
+    """The creatures the plan gives up one by one before `step`, for its cast (`offered_sacrifices`), by card."""
+    out: Counter[str] = Counter()
+    for s in plan if step is not None else ():
+        if s is step:
+            return out
+        t = net.transitions[s.transition]
+        if t.kind == "offer" and t.side == "me":
+            out[_fold(str(t.provenance.get("offers")))] += max(1, int(s.times))
+    return Counter()
 
 
 def _plan_entry(net: PetriNet, step: Step | None) -> tuple[str, bool] | None:

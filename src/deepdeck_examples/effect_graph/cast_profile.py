@@ -343,6 +343,12 @@ def matches(card: Mapping[str, Any], where: Mapping[str, Any] | None) -> bool:
         return bool(card.get("isToken")) or "Token" in str(card.get("typeLine") or "").split()
     if kind == "colorContains":
         return COLOR_NAMES.get(str(where.get("value")), "") in card_colors(card)
+    if kind == "compare" and (where.get("left") or {}).get("kind") == "colorCountOf" and \
+            (where.get("right") or {}).get("kind") == "integer":
+        # "a colored spell", "a multicolored one": the number of its colours
+        count, n = len(card_colors(card)), int(where["right"]["value"])
+        return {"==": count == n, "!=": count != n, ">=": count >= n, "<=": count <= n, ">": count > n,
+                "<": count < n}.get(str(where.get("operator")), False)
     if kind == "manaCostEquals":
         # Urza's Saga: "an artifact card with mana cost {0} or {1}" (the printed cost, not the mana value).
         return str(card.get("manaCost") or "").replace(" ", "") == str(where.get("value") or "").replace(" ", "")

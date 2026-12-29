@@ -49,12 +49,16 @@ def separate_modes(definition: Mapping[str, Any]) -> Mapping[str, Any]:
 def paid_as_it_resolves(definition: Mapping[str, Any]) -> Mapping[str, Any]:
     """An activated ability whose effect is "(you may) sacrifice a creature; when you do, ..." is read as one that
     costs that sacrifice: what follows is its effect, with the target chosen then and the power of the creature
-    given up (`sacrificed`). A process that may start over is read once (a repeat needs the card milled). Any
+    given up (`sacrificed`). A process that may start over is read once, the whole one kept aside (`processes`). Any
     other card is returned as it is."""
     rules = definition.get("rules") or []
     read = [_sacrifice_first(rule) if isinstance(rule, Mapping) and rule.get("kind") == "activatedAbility" else rule
             for rule in rules]
-    return definition if all(new is old for new, old in zip(read, rules, strict=True)) else {**definition, "rules": read}
+    if all(new is old for new, old in zip(read, rules, strict=True)):
+        return definition
+    again = {i: rule["effects"][0] for i, (rule, new) in enumerate(zip(rules, read, strict=True))
+             if new is not rule and rule["effects"][0].get("kind") == "repeatableProcess"}
+    return {**definition, "rules": read, **({"processes": again} if again else {})}
 
 
 def _sacrifice_first(rule: Mapping[str, Any]) -> Mapping[str, Any]:
