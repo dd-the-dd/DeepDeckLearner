@@ -6,7 +6,8 @@ At a decision of my main phases:
    most 30% of the time; a move no line starts with is worth what its card adds in play, less what it pays (`_unread`).
 2. The most promising first moves (`CANDIDATES`) are played out over `TURNS` turns, on hands and draws dealt at
    random among the cards not seen, the same deals for every move. The next playout goes to the move that looks
-   best so far or was tried least. It stops with the clock, or once one move is clearly ahead.
+   best so far or was tried least. It stops with the clock, once one move is clearly ahead,
+   or, for an opponent's spell when `STAKE` is set, once little is left to win by going on.
 3. Each turn of each playout refines the scores (`net_playouts`), the playouts the clock cut included; when the time
    is up the best score so far is played, however few they are. Those of the last decision still count when the game
    went as they had it (`_Tried`).
@@ -86,8 +87,8 @@ from .net_naming import (
     what_it_does,
     with_name,
 )
-from .net_planner import PASSES, _acting_card, _fold, _names
-from .net_playouts import PRIOR, Score, scores
+from .net_planner import PASSES, _acting_card, _fold, _names, stacked_spells
+from .net_playouts import PRIOR, Score, fitted, scores
 from .net_stack import LEAST_GAIN, Act, nothing_new, play_out, read_stack, seen_on, weigh
 from .net_store import NetStore, store_here
 from .net_value import AT_HAND, NetValueAgent, _NoNet, _Ready, _Seat
@@ -131,6 +132,12 @@ NAMING_SHARE = 1 / 3
 TRACE = "DEEPDECK_AGENT_TRACE"
 PROPOSES = "DEEPDECK_AGENT_PROPOSES"
 """0: the agent receives every legal action. An Engine that does not know `prioritySubmissions` sends them anyway."""
+STAKE = "DEEPDECK_STOP_AT_STAKE"
+"""With an opponent's spell to answer, the playouts stop before the clock once doing so is expected to cost less than this chance of winning, in points
+out of a hundred (`net_playouts.Fit.at_stake`); 0, or not set: they have all their time.
+A main phase always has it: few of its decisions could stop, and most lack playouts."""
+STAKE_PLAYOUTS = 5
+"""The whole playouts each move has before that is asked: fewer say too little of how much they vary."""
 ZONES = {"hand": "hand", "gy": "graveyard", "exile": "exile"}
 READ_BY_TABLES = ("DEEPDECK_BLOCK_ORDER", "DEEPDECK_PROOF_MEMORY_MB", "DEEPDECK_LOOP_ACCELERATION")
 """The settings a net's tables are made with (`search_state`)."""
@@ -412,6 +419,8 @@ class TurnTreeAgent(NetValueAgent):
         self._hands_of: Counter[str] = Counter()
         """The deck `hands` was made for."""
         self.submits = os.environ.get(PROPOSES) != "0"
+        self.stake = float(os.environ.get(STAKE) or 0) / 100
+        """The chance of winning that is not worth more thinking (`STAKE`)."""
         """Whether to declare `prioritySubmissions` (`local_batch._runner`)."""
         self._bottom: list[str] = []
         """The cards to put on the bottom of the hand just kept."""
@@ -1473,6 +1482,9 @@ class TurnTreeAgent(NetValueAgent):
         over: dict[str, set[int]] = {k: set() for k in prior}
         got: dict[str, list[float]] = {k: [] for k in prior}
         far = {k: 0 for k in prior}
+        ask = 0
+        stake = self.stake if stacked_spells(decision.game.raw, decision.player_id) else 0.0
+        least = max(LEAST, STAKE_PLAYOUTS) if stake else LEAST
 
         def read(key: str, n: int) -> None:
             game = games[key][n][1]
@@ -1498,7 +1510,7 @@ class TurnTreeAgent(NetValueAgent):
                             + 0.35 * math.sqrt(math.log(n + 1) / (tried + 1)))
 
                 behind = min(far, key=lambda k: (far[k], -prior[k]))
-                key = behind if far[behind] < LEAST * self.turns else max(got, key=interest)
+                key = behind if far[behind] < least * self.turns else max(got, key=interest)
                 if len(got[key]) >= DEALS or _settled(got):
                     break
                 n = next(i for i in itertools.count() if i not in over[key])
@@ -1507,6 +1519,12 @@ class TurnTreeAgent(NetValueAgent):
                 games[key][n][1].avance()
                 turns += 1
                 read(key, n)
+                if stake and (done := sum(map(len, over.values()))) >= ask and min(map(len, over.values())) >= STAKE_PLAYOUTS:
+                    ask = max(done + 1, math.ceil(done * 1.1))  # (reading them all takes longer the more there are)
+                    fit = fitted(ends, over, prior, self.turns)
+                    if fit is not None and fit.varied and fit.at_stake() / 2 < stake:  # (values go from -1 to 1)
+                        self.value_counters["tree.clear"] += 1
+                        break
         except OutOfTime:
             pass
         finally:
