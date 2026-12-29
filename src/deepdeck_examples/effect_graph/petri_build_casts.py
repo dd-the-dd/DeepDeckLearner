@@ -240,8 +240,12 @@ class CastsBuilder(AttachmentsBuilder):
                 profile = cast_profile(definition)
                 variants: list[tuple[str, list[tuple[str, Expr]], list[tuple[str, Expr]], Any]] = []
                 window = instant_window(side) if profile["timing"] == "instant" else sorcery_window(side)
-                variants.append(("", [(window, const(1))], [], definition.get("manaCost")))
-                if profile["timing"] != "instant":
+                payable = bool(definition.get("manaCost")) or any(f.get("manaCost") for f in definition.get("faces") or [])
+                if payable:  # a card with no mana cost cannot be cast for it (CR 118.6): for free, or for another cost
+                    variants.append(("", [(window, const(1))], [], definition.get("manaCost")))
+                if any(a.get("kind") == "suspend" for a in _keyword_abilities(definition)):
+                    self.net.unclassified["keyword:suspend"] += 1
+                if payable and profile["timing"] != "instant":
                     for source, place in self.flash.get(side, []):
                         if self._matches(definition, source):
                             variants.append(("@flash", [(instant_window(side), const(1)), (place, const(1))], [],

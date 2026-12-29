@@ -113,3 +113,9 @@ def test_each_branch_of_an_optional_sacrifice_is_done_by_its_own_cast() -> None:
     marking = ready(net, **{"hand:me:Surge": 1})
     assert resolved(net, marking, "cast:me:Surge")["lifeGained:me"] == 2
     assert resolved(net, marking, "cast:me:Surge@kicked~Petal")["lifeGained:me"] == 4
+
+
+def test_a_card_with_no_mana_cost_is_not_cast_from_the_hand() -> None:
+    net = build_petri_net(DECK, DECK)
+    assert "cast:me:Bloom" not in net.transitions and "cast:me:Bloom@givenKept" in net.transitions
+    assert net.unclassified["keyword:suspend"]  # what the net does not do with it is said
