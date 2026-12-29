@@ -338,6 +338,9 @@ class PetriNet:
         """The transitions it may have while it is built (`NetTooLarge` beyond); None: any number."""
         self.unclassified: Counter[str] = Counter()
         """IR shapes this net could not turn into arcs (a static's modifier kind, a trigger event)."""
+        self.unread: dict[str, list[str]] = {}
+        """Cards the Engine compiled only in part: `text`, more paragraphs than rules (`petri_unread.text_gaps`).
+        `petri_unread.unread_effects` says, card by card, which compiled effect is in no move."""
         self.families: Counter[str] = Counter()
         """Statics sorted into the four families, by `family:modifierKind`."""
         self.cards: dict[str, dict[str, Any]] = {}
@@ -562,6 +565,7 @@ class PetriNet:
             "transitions": [t.to_dict() for t in self.transitions.values()],
             "staticFamilies": dict(sorted(self.families.items())),
             "unclassified": dict(self.unclassified.most_common()),
+            "unread": {name: list(parts) for name, parts in sorted(self.unread.items())},
             "creatureKinds": [{"side": s, "kind": k, **{x: v for x, v in info.items() if x != "keywords"},
                                "keywords": sorted(info["keywords"])} for (s, k), info in self.kinds.items()],
         }
