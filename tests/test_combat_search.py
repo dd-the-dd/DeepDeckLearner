@@ -129,6 +129,13 @@ def test_a_removal_in_hand_with_its_mana_changes_what_the_attack_is_worth() -> N
     assert not attackers(without)
 
 
+def test_with_no_time_at_all_there_is_still_a_choice_between_nobody_and_everybody() -> None:
+    net = build_petri_net([BEAR, PUP], [LYNX])
+    marking = board(net, "me", [BEAR, BEAR, PUP], [LYNX])
+    choice = CombatSearch(ScenarioSearch(WinShare(AndOrSearch(net, "me")))).choose(marking, None, blocks=False, max_seconds=0.0)
+    assert choice.cut and choice.best is not None and len(choice.lines) == 2
+
+
 def test_every_attack_set_is_read_when_there_are_more_than_the_old_cap() -> None:
     six = [creature(f"C{i}", 1, 1) for i in range(6)]
     assert len(attack(six, []).lines) == 2 ** 6

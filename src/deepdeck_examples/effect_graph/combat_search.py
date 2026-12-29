@@ -65,13 +65,15 @@ class CombatSearch:
     def __init__(self, scenarios: ScenarioSearch) -> None:
         self.s = scenarios
         self.e: WinShare = scenarios.e
+        self.end: float | None = None
 
     def choose(self, marking: Mapping[str, float], holdings: Holdings | None = None, *, blocks: bool,
                max_seconds: float = 1.0) -> Choice:
         """The best declaration at `marking`: my blocks (`blocks`) or my attack."""
         e = self.e
         began, before, width = time.perf_counter(), e.readings, e.block_sets
-        e.deadline = began + max_seconds
+        # (the clock starts to count once there is something to choose between: `_attack`, `_block`)
+        e.deadline, self.end = None, began + max_seconds
         sets: list[_Set] = []
         finished = False
         root: dict[str, float] = dict(marking)
@@ -160,6 +162,7 @@ class CombatSearch:
         seeds = [] if everybody is None else [everybody[0][:-1]]
         for _ in self._grown(root, seat.attack_moves(), seeds, close, worth):
             if len(sets) > len(seeds):
+                e.deadline = self.end
                 self._stands(sets, root, theirs, mine)
         self._stands(sets, root, theirs, mine)
         for one in sorted((x for x in sets if mine and not x.line.weighed), key=lambda x: Choice.rank(x.line), reverse=True):
@@ -214,16 +217,21 @@ class CombatSearch:
                     scenario.reading.events[0] = made
             return value
 
-        grown = self._grown(root, moves, [steps for steps, _ in seat._natural_block_sets(root, NO_LANDMARKS, seat._blocks)],
-                            close, worth)
+        seeds = [steps for steps, _ in seat._natural_block_sets(root, NO_LANDMARKS, seat._blocks)]
+        grown = self._grown(root, moves, seeds, close, worth)
         spent = followed = 0.0
+        looked = 0
         more = True
         while more or waiting:
             began = time.perf_counter()
             if more and (not waiting or followed * (1 - FOLLOWED) > spent * FOLLOWED or len(ends) < 2):
                 more = next(grown, self) is None
+                looked += 1
+                if looked > len(seeds):
+                    e.deadline = self.end
                 spent += time.perf_counter() - began
                 continue
+            e.deadline = self.end
             one = heapq.heappop(waiting)[2]
             self._follow(one, root, tricks)
             followed += time.perf_counter() - began
