@@ -624,6 +624,9 @@ class StaticsBuilder(NamesBuilder):
 
         self.bans: list[tuple[str, str, str, Mapping[str, Any]]] = []
         """(modifier kind, the place that says it holds, side, modifier) of each of `BANS`."""
+        self.holds: list[tuple[str, str, str, str, int, Mapping[str, Any]]] = []
+        """(modifier kind, the place that says it holds, side, card, rule, modifier) of what keeps permanents tapped or
+        cards from being drawn (`untap_locks`, `draw_locks`)."""
         self.reducers: dict[str, list[tuple[Any, tuple[float, str, bool]]]] = defaultdict(list)
         self.flash: dict[str, list[tuple[Any, str]]] = defaultdict(list)
         self.prohibited: dict[str, list[str]] = defaultdict(list)
@@ -708,6 +711,9 @@ class StaticsBuilder(NamesBuilder):
                         self.attached_prohibitions.append((side, name))
                     else:
                         self.net.unclassified[f"prohibition:{kind}:{_object_sources(modifier)}"] += 1
+                elif kind == "untapLimitPerUntapStep":
+                    self.net.families[f"prohibition:{kind}"] += 1
+                    self.holds.append((kind, here, side, name, self._rule_index(side, name, rule), modifier))
                 elif kind in BANS:
                     self.net.families[f"prohibition:{kind}"] += 1
                     self.bans.append((kind, here, side, modifier))
@@ -719,9 +725,14 @@ class StaticsBuilder(NamesBuilder):
                     scope = PROHIBITIONS[kind]
                     if kind == "prohibitPlayerAction" and modifier.get("action") == "gainLife":
                         scope = "gainLife"  # "players can't gain life" (`life_gain_prohibited`)
-                    if scope in {"draw", "untap", "action"}:  # no move reads it
-                        if kind != "doesNotUntap" or (modifier.get("objects") or {}).get("kind") != "self":
-                            self.net.unclassified[f"prohibition:{modifier.get('action') or kind}"] += 1
+                    if scope in {"draw", "untap", "action"}:
+                        objects = modifier.get("objects") or {}
+                        if scope == "draw" or kind == "doesNotUntap" and objects.get("kind") == "permanents":
+                            self.holds.append((kind, here, side, name, self._rule_index(side, name, rule), modifier))
+                            for q in self.net.players if kind == "drawLimitPerTurn" else ():
+                                self.counted_draws.add(q)
+                        elif kind != "doesNotUntap" or objects.get("kind") != "self" or rule.get("condition"):
+                            self.net.unclassified[f"prohibition:{modifier.get('action') or kind}"] += 1  # no move reads it
                         continue
                     caused = modifier.get("causedBy") or {}
                     # a trigger suppression with no player named stops every player's triggers
@@ -989,6 +1000,9 @@ class StaticsBuilder(NamesBuilder):
         if left.get("kind") == "countPermanents" and q == side and not left.get("excludeSource"):
             return self.tally_guard(q, left.get("where"), ">=", n), self.tally_guard(q, left.get("where"), "<=", n - 1)
         return None
+
+    def _rule_index(self, side: str, name: str, rule: Mapping[str, Any]) -> int:
+        return next((n for n, r in enumerate(self.definitions[side][name].get("rules") or []) if r is rule or r == rule), -1)
 
     def _turn_gate(self, side: str) -> tuple[Guard, Guard]:
         """The guards that hold during `side`'s turn, and outside it."""

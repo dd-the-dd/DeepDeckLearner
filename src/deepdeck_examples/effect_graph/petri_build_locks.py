@@ -18,8 +18,8 @@ from .petri_build_statics import IN_PLAY, READY
 from .petri_build_wards import WardsBuilder
 from .petri_ir import _is_type, _mana_value
 from .petri_kinds import in_play_places
-from .petri_net import BIG_GUARD, Expr, Guard, Least, Lin, Transition, Unless, const, tokens
-from .petri_zones import STEPS, phase_place, sorcery_window
+from .petri_net import BIG_GUARD, ORDER, Expr, Guard, Least, Lin, Transition, Unless, const, tokens
+from .petri_zones import PRIORITY_MOVES, STEPS, phase_place, sorcery_window
 
 FAMILY = "prohibition"
 ZONES = {"hand": "hand", "graveyard": "gy", "library": "lib", "exile": "exile"}
@@ -31,12 +31,124 @@ class LocksBuilder(WardsBuilder):
     def locks(self) -> None:
         """Put each prohibition (`bans`) on the casts, activations and arrivals it names. Run once every move is built."""
         for kind, there, side, modifier in self.bans:
-            player = (modifier.get("players") or modifier.get("player") or {}).get("kind")
-            sides = [other(side)] if player in {"opponentsOf", "opponent"} else [side] if player in {"controllerOf", "you"} \
-                else list(self.net.players)
+            sides = self._whose(side, modifier)
             for t in list(self.net.transitions.values()):
                 if t.side in sides or kind.startswith(("prohibitEnter", "prohibitUncast")):
                     self._lock(t, kind, there, side, modifier)
+
+    def _whose(self, side: str, modifier: Mapping[str, Any]) -> list[str]:
+        """The players a static of `side`'s names, every one when it names none."""
+        player = (modifier.get("players") or modifier.get("player") or {}).get("kind")
+        return [other(side)] if player in {"opponentsOf", "opponent"} else [side] if player in {"controllerOf", "you"} \
+            else list(self.net.players)
+
+    def untap_locks(self) -> None:
+        """What an untap step leaves tapped (CR 502.3): the permanents a static names ("Islands don't untap during their
+        controllers' untap steps"), and all but N of those it limits ("players can't untap more than one land"), the
+        ones that untap chosen by their controller (`untapOwed:side:card`) before the step ends."""
+        limited: set[tuple[str, str]] = set()
+        for q in self.net.players:
+            steps = [t for t in self.net.transitions.values() if t.kind == "pass" and any(p == phase_place(q, "untap") for p, _ in t.outputs)]
+            held: dict[str, list[str]] = {}
+            for kind, there, _, _, _, modifier in self.holds:
+                if kind == "doesNotUntap":
+                    for k in self._tappable(q, (modifier.get("objects") or {}).get("where")):
+                        held.setdefault(k, []).append(there)
+            owed: list[str] = []
+            free = dict(held)
+            for kind, there, side, name, _, modifier in self.holds:
+                if kind != "untapLimitPerUntapStep" or q not in self._whose(side, modifier):
+                    continue
+                kinds = [k for k in self._tappable(q, (modifier.get("objects") or {}).get("where")) if any(
+                    a == f"tapped:{q}:{k}" for t in steps for a, _ in t.transfers)]
+                if any((q, k) in limited for k in kinds):
+                    self.net.unclassified["prohibition:untapLimitPerUntapStep:another"] += 1
+                    continue
+                if not kinds:
+                    continue
+                limited |= {(q, k) for k in kinds}
+                most = float((modifier.get("maximum") or {}).get("value") or 0)
+                place = self.net.place(f"untapOwed:{q}:{name}", "rule", q)
+                owed.append(place)
+                there_now = Least(const(most), tokens(there, BIG_GUARD))
+                for t in steps:
+                    t.outputs.append((place, Least(there_now, Lin(0.0, tuple((1.0, f"tapped:{q}:{k}", False) for k in kinds)))))
+                for k in kinds:
+                    free[k] = [*free.get(k, []), there]
+                    self.net.add(Transition(
+                        f"untapOwed:{q}:{name}:{k}", "trigger", q, name, f"{q} untaps {k}",
+                        inputs=[(place, const(1)), (f"tapped:{q}:{k}", const(1))], outputs=[(self.net.place(f"bf:{q}:{k}", "card", q), const(1))],
+                        guards=[Guard(ban, "<=", const(0), FAMILY) for ban in held.get(k, [])],
+                        provenance={"card": name, "path": "staticAbility", "owes": place}))
+                choices = [f"tapped:{q}:{k}" for k in kinds if k not in held]
+                nothing = [Guard(choices[0], "<=", Lin(0.0, tuple((-1.0, p, False) for p in choices[1:]), floor=-float(BIG_GUARD)))] \
+                    if choices else []
+                self.net.add(Transition(f"untapOwed:{q}:{name}:none", "trigger", q, name, f"{q} untaps nothing more", inputs=[(place, const(1))],
+                                        guards=nothing, provenance={"card": name, "path": "staticAbility", "owes": place}))
+            for t in steps:
+                for k, places in free.items():
+                    move = (f"tapped:{q}:{k}", f"bf:{q}:{k}")
+                    if move in t.transfers:
+                        t.transfers.remove(move)
+                        loose: Expr = tokens(move[0])
+                        for ban in places:
+                            loose = Least(loose, Lin(float(BIG_GUARD), ((-float(BIG_GUARD), ban, False),)))
+                        t.inputs.append((move[0], loose))
+                        t.outputs.append((move[1], loose))
+            waits = [Guard(place, "<=", const(0), ORDER) for place in owed]
+            for t in self.net.transitions.values() if waits else ():
+                if t.kind == "pass" or t.kind in PRIORITY_MOVES and t.side is not None:
+                    t.guards = [*t.guards, *waits]
+
+    def draw_locks(self) -> None:
+        """Cards not drawn: more than N in a turn ("each opponent can't draw more than one card each turn", CR 121.2a),
+        and draws replaced by something else (CR 614.11). Each request to draw (`drawReq`) asks for what is left, and a
+        replaced one does the effects of the static instead, once per card. Run once every request is made."""
+        for kind, there, side, name, index, modifier in self.holds:
+            if kind in {"doesNotUntap", "untapLimitPerUntapStep"}:
+                continue
+            effects = [e for e in modifier.get("effects") or [] if isinstance(e, Mapping)]
+            if kind == "replaceDraw" and [e.get("kind") for e in effects] == ["winGame"]:
+                self._wins_with_no_library(there, side, name)
+                continue
+            instead: list[tuple[str, Expr]] = []
+            if effects:
+                taken, instead, picks = self._effect_arcs(side, name, index)
+                if taken or picks or any(w.constant() != 1 for p, w in instead if not p.startswith("trig:")) or not instead:
+                    self.net.unclassified[f"prohibition:{kind}"] += 1
+                    continue
+            most = float((modifier.get("maximum") or {}).get("value") or 0) if kind == "drawLimitPerTurn" else 0.0
+            absent = Lin(float(BIG_GUARD), ((-float(BIG_GUARD), there, False),))
+            for q in self._whose(side, modifier):
+                request = f"drawReq:{q}"
+                for t in list(self.net.transitions.values()):
+                    if any(p == request for p, _ in t.inputs) or not any(p == request for p, _ in t.outputs) or \
+                            modifier.get("exceptFirstInDrawStep") and t.kind == "pass":
+                        continue
+                    outputs: list[tuple[str, Expr]] = []
+                    for place, asked in t.outputs:
+                        if place != request:
+                            outputs.append((place, asked))
+                            continue
+                        outputs.append((request, Least(asked, absent)))
+                        present = Least(asked, tokens(there, BIG_GUARD))
+                        if kind == "drawLimitPerTurn":
+                            left = Lin(most, ((-1.0, f"drawnThisTurn:{q}", False), (-1.0, request, False)))
+                            outputs.append((request, Least(present, left)))
+                        for made, one in instead:
+                            outputs.append((made, Least(present, tokens(there, BIG_GUARD)) if one.constant() == 1 else Least(present, one)))
+                    t.outputs = outputs
+
+    def _wins_with_no_library(self, there: str, side: str, name: str) -> None:
+        """"If you would draw a card while your library has no cards in it, you win the game instead"."""
+        loses = self.net.transitions.get(f"lose:{side}:library")
+        if loses is None:
+            return
+        self.net.add(Transition(
+            f"win:{side}:{name}:library", "win", side, name, f"{side} wins ({name}, an empty library)", inputs=list(loses.inputs),
+            guards=[g for g in loses.guards if not g.place.startswith("Lost:")] + [Guard(there, ">=", const(1))],
+            outputs=[(self.net.place(f"wins:{side}", "victory", side), const(1))], urgent=True, provenance={"card": name}))
+        loses.guards = [*loses.guards, Guard(there, "<=", const(0), FAMILY)]
 
     def _lock(self, t: Transition, kind: str, there: str, side: str, modifier: Mapping[str, Any]) -> None:
         if kind == "prohibitActivation":

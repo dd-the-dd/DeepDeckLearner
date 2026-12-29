@@ -1089,59 +1089,6 @@
     }
    ]
   },
-  "Meekstone": {
-   "name": "Meekstone",
-   "typeLine": "Artifact",
-   "manaCost": "{1}",
-   "rules": [
-    {
-     "activeWhile": {
-      "kind": "inZone",
-      "object": {
-       "kind": "self"
-      },
-      "zone": {
-       "kind": "battlefield"
-      }
-     },
-     "kind": "staticAbility",
-     "modifiers": [
-      {
-       "kind": "doesNotUntap",
-       "objects": {
-        "kind": "permanents",
-        "where": {
-         "kind": "and",
-         "operands": [
-          {
-           "kind": "cardTypeContains",
-           "value": "Creature"
-          },
-          {
-           "kind": "compare",
-           "left": {
-            "kind": "powerOf",
-            "object": {
-             "kind": "candidate"
-            }
-           },
-           "operator": ">=",
-           "right": {
-            "kind": "integer",
-            "value": 3
-           }
-          }
-         ]
-        }
-       }
-      }
-     ],
-     "source": {
-      "kind": "self"
-     }
-    }
-   ]
-  },
   "Mother of Runes": {
    "name": "Mother of Runes",
    "typeLine": "Creature — Human Cleric",
@@ -1638,42 +1585,6 @@
        },
        "addManaCost": "{2}",
        "kind": "modifyActivationCost"
-      }
-     ],
-     "source": {
-      "kind": "self"
-     }
-    }
-   ]
-  },
-  "Spirit of the Labyrinth": {
-   "name": "Spirit of the Labyrinth",
-   "typeLine": "Enchantment Creature — Spirit",
-   "manaCost": "{1}{W}",
-   "power": "3",
-   "toughness": "1",
-   "rules": [
-    {
-     "activeWhile": {
-      "kind": "inZone",
-      "object": {
-       "kind": "self"
-      },
-      "zone": {
-       "kind": "battlefield"
-      }
-     },
-     "kind": "staticAbility",
-     "modifiers": [
-      {
-       "kind": "drawLimitPerTurn",
-       "maximum": {
-        "kind": "integer",
-        "value": 1
-       },
-       "players": {
-        "kind": "eachPlayer"
-       }
       }
      ],
      "source": {
