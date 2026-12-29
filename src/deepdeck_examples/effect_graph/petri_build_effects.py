@@ -57,7 +57,17 @@ from .petri_ir import (
     _walk_effects,
 )
 from .petri_kinds import ANIMATED, GRANTED, _protection_choices, is_combat_keyword, register_kind
-from .petri_net import APPROX_PREFIX, BIG_GUARD, Expr, Least, Lin, Transition, const, tokens
+from .petri_net import (
+    APPROX_PREFIX,
+    BIG_GUARD,
+    Expr,
+    Least,
+    Lin,
+    Transition,
+    carried_const,
+    const,
+    tokens,
+)
 from .petri_zones import BATTLEFIELD_ZONES, ENGINE_STEPS
 
 TARGET_EFFECTS = frozenset({"destroyPermanent", "exilePermanent", "returnToOwnersHand", "dealDamage",
@@ -370,7 +380,7 @@ class EffectsBuilder(StaticsBuilder):
                 (effect.get("object") or {}).get("kind") != "eachPermanent":
             return []
         values = [effect.get(key) or {} for key in ("power", "toughness")]
-        amounts = [const(_number(v.get("value")) or 0.0) if v.get("kind") == "integer" else self.quantity(v, side) for v in values]
+        amounts = [carried_const(_number(v.get("value")) or 0.0) if v.get("kind") == "integer" else self.quantity(v, side) for v in values]
         if any(v.get("kind") != "integer" and (not isinstance(w, Lin) or not w.terms or w.const < 0 or
                                                any(coef < 0 for coef, _, _ in w.terms)) for v, w in zip(values, amounts, strict=True)):
             return []

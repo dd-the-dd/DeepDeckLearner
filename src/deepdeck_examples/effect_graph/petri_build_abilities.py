@@ -184,11 +184,11 @@ def _delayed_return_step(rule: Mapping[str, Any]) -> str | None:
     return ENGINE_STEPS.get(str(effects[0].get("step")), str(effects[0].get("step")))
 
 
-def _sizes_the_team(rule: Mapping[str, Any]) -> bool:
-    """Whether a rule does something until end of turn to each permanent a filter accepts ("creatures you control
+def _sizes_the_team(rule: Mapping[str, Any]) -> list[Any]:
+    """The filters of what a rule does until end of turn to each permanent they accept ("creatures you control
     get +X/+X and gain trample"): what it changes, and often its size, depend on who is there as it resolves."""
-    return any(isinstance(e, Mapping) and e.get("duration") and (e.get("object") or {}).get("kind") == "eachPermanent"
-               for e in rule.get("effects") or [])
+    return [e["object"].get("where") for e in rule.get("effects") or []
+            if isinstance(e, Mapping) and e.get("duration") and (e.get("object") or {}).get("kind") == "eachPermanent"]
 
 
 def _optional(rule: Mapping[str, Any]) -> bool:
@@ -611,7 +611,7 @@ class AbilitiesBuilder(CastsBuilder):
         events = event.get("events") if event.get("kind") == "oneOf" else [event]
         # an enter trigger's arcs fold into the move that brings the permanent in, which reads
         # them before it is there: what counts the permanent counts it too (`devotion`)
-        waits_there = _sizes_the_team(rule)
+        waits_there = any(self._matches(self.definitions[side][name], where) for where in _sizes_the_team(rule))
         self._entering = (side, name) if not waits_there and any(
             isinstance(e, Mapping) and e.get("kind") == "enterBattlefield" and (e.get("object") or {}).get("kind") == "self"
             for e in events or []) else None
