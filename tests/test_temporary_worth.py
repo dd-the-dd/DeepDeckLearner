@@ -11,6 +11,7 @@ from typing import Any
 import pytest
 from deepdeck_agent import Decision
 from test_net_adversary import ME, THEM, WURM, Stub
+from test_net_tree import net_ready
 from test_net_value import PASS, race
 
 from deepdeck_examples.effect_graph.cast_profile import parse_cost
@@ -79,6 +80,7 @@ def table(hand: list[dict[str, Any]], *, lands: int, library: list[dict[str, Any
 
 def scores(agent: TurnTreeAgent, asked: Decision, *names: str, deals: int = 12) -> dict[str, float]:
     """The mean of each first cast's playouts and of the pass's, on the same deals, no clock."""
+    net_ready(agent, asked)
     asyncio.run(agent.make_decision(asked))
     seat = agent._seat(asked)
     tree, root = agent._tree(seat, asked), seat.net.settle(seat.marking)
