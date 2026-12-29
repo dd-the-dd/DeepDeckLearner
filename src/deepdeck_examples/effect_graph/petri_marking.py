@@ -627,6 +627,8 @@ def marking_from_decision(net: PetriNet, decision: Mapping[str, Any], *,
             lands = {t.card for t in net.transitions.values() if t.kind == "land" and t.side == q}
             marking[f"landNames:{q}"] = float(sum(
                 any(marking.get(f"{zone}:{q}:{name}", 0) >= 1 for zone in ("bf", "tapped")) for name in lands))
+    for product, (casts, there) in net.per_cast.items():
+        marking[product] = marking[casts] * sum(marking[p] for p in there)
     return {k: v for k, v in marking.items() if v}
 
 

@@ -631,7 +631,7 @@ class TurnTree(_Base):
             ci=[(p,w) for p,w in t.inputs if mien(p) or p in terre]; ei=[(p,w) for p,w in t.inputs if not mien(p) and p not in terre]
             if t.provenance.get("entryPaid"):                    # la carte defaussee pour entrer: a la resolution, pas au lancement
                 for x in [next(a for a in reversed(ci) if a[0]==f"hand:{q}"),*(a for a in ci if a[0]==f"hand:{q}:{t.provenance.get('discards')}")]: ci.remove(x); ei.append(x)
-            vie=[(p,w) for p,w in t.outputs if p in(f"lifeLost:{q}",f"lostAtTurn:{q}") and "@alt" in t.id]; storm=[(p,w) for p,w in t.outputs if p.startswith("storm:") or p.startswith("giveReq:") and p.endswith(":cascade")]
+            vie=[(p,w) for p,w in t.outputs if p in(f"lifeLost:{q}",f"lostAtTurn:{q}") and "@alt" in t.id]; storm=[(p,w) for p,w in t.outputs if p.startswith(("storm:","perCast:")) or p.startswith("giveReq:") and p.endswith(":cascade")]
             main=[(p,w) for p,w in t.outputs if rend and p in(f"hand:{q}",*(f"hand:{q}:{c}" for c in rend))]
             tete=[x for x in t.outputs if x in vie or x in storm or x in main]; reste=[x for x in t.outputs if x not in tete]
             s.coupes[t.id]=(replace(t,id=t.id+"~cout",inputs=ci,outputs=tete,resets=[],transfers=[],urgent=False),replace(t,id=t.id+"~effet",inputs=ei,outputs=reste,reads=[],guards=[],generic=None,max_fires=None))
