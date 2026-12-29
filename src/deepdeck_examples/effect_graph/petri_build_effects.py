@@ -25,6 +25,7 @@ from .petri_ir import (
     _army_counters,
     _bends_earth,
     _copied_keywords,
+    _counter_unless,
     _dig,
     _earthbent,
     _effect_paths,
@@ -725,7 +726,7 @@ class EffectsBuilder(StaticsBuilder):
                 elif resource == "counters":
                     outputs.append((f"poison:{owner}" if str(edge.get("counter")) == "poison"
                                     else f"counters:{owner}", amount))
-                else:
+                elif _counter_unless(own_rule) is None:  # (else: paid by the move that targets it, `targeting_paid`)
                     self.net.unclassified[f"edge:targets:{resource}"] += 1
             elif kind == "consumes" and edge["to"] == ability:
                 _, owner, resource = str(edge["from"]).split(":", 2)

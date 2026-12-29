@@ -26,6 +26,7 @@ from .petri_ir import (
     _copied_keywords,
     _copies_for_each_target,
     _counter_lock,
+    _counter_unless,
     _creature_count_guards,
     _damage_lifegain,
     _destroys_damaged,
@@ -811,6 +812,8 @@ class AbilitiesBuilder(CastsBuilder):
                                       "yard": rule.get("triggerZone") == "graveyard"})
             elif kind == "permanentDealtDamage":
                 self.damage_triggers.append((place, side, name, item))  # `damage_signals`
+            elif kind == "becameTarget" and _counter_unless(rule) is not None:
+                pass  # a payment of the move that targets it (`targeting_paid`)
             elif kind == "becameTarget":
                 self.targeted.append((place, side, name, item))  # `targeted_signals`
             elif kind == "sagaChapterReached":
