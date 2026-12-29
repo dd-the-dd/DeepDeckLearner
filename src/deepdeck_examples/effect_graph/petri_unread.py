@@ -7,8 +7,9 @@ in no move, whichever reader should have made it. A list of kinds could not say 
 card and lost on another. The answer is about the card alone, so it is stored once per card and made again only
 when its rules or the net's code change.
 
-The small net has a board of its own (`BOARD`): an effect whose targets are not on it would look lost, so the
-board has a permanent of each colour and type, a spell of each speed, a token maker and a graveyard filler.
+The small net has a board of its own: an effect whose targets are not on it would look lost, so the board has a
+permanent of each colour and type, a spell of each speed and a graveyard filler (`BOARD`), a card for each subtype and
+keyword the card asks for (`_asked`), and all of them in a sideboard too, for the cards a wish takes.
 """
 
 from __future__ import annotations
@@ -38,6 +39,14 @@ HOLDERS = CHOICES | {
 REPORTS = frozenset({"unclassified", "approximate", "unread", "cards", "families"})
 """The parts of a net that are not its moves (`cards` holds the rules themselves)."""
 
+_BASICS = ("Plains", "Island", "Swamp", "Mountain", "Forest")
+_SUBTYPES = {
+    "Land": {"Desert", "Gate", "Locus", "Urza's", "Mine", "Power-Plant", "Tower", "Cave", "Town", "Lair", "Sphere"},
+    "Artifact": {"Equipment", "Vehicle", "Clue", "Food", "Treasure", "Blood", "Map", "Powerstone", "Contraption", "Fortification", "Gold"},
+    "Enchantment": {"Aura", "Saga", "Curse", "Shrine", "Room", "Class", "Case", "Cartouche", "Background", "Rune"},
+    "Instant": {"Arcane", "Trap", "Adventure"}, "Sorcery": {"Lesson"}}
+"""The subtypes of cards that are not creatures (CR 205.3); any other one is read as a creature's."""
+
 _YOU = {"kind": "controllerOf", "object": {"kind": "self"}}
 
 
@@ -50,7 +59,7 @@ def _spell(*effects: Mapping[str, Any]) -> dict[str, Any]:
 
 
 BOARD: tuple[dict[str, Any], ...] = (
-    *(_card(f"Audit {land}", f"Basic Land — {land}") for land in ("Plains", "Island", "Swamp", "Mountain", "Forest")),
+    *(_card(f"Audit {land}", f"Basic Land — {land}") for land in _BASICS),
     _card("Audit Soldier", "Creature — Human Soldier", "{W}", size="1"), _card("Audit Merfolk", "Creature — Merfolk Wizard", "{U}", size="2"),
     _card("Audit Zombie", "Creature — Zombie", "{B}", size="2"), _card("Audit Goblin", "Creature — Goblin Warrior", "{R}", size="1"),
     _card("Audit Elf", "Creature — Elf Druid", "{G}", size="1"), _card("Audit Beast", "Legendary Creature — Beast", "{5}{G}", size="6"),
@@ -58,6 +67,24 @@ BOARD: tuple[dict[str, Any], ...] = (
     _card("Audit Seal", "Enchantment", "{1}{W}"), _card("Audit Walker", "Legendary Planeswalker — Jace", "{2}{U}"),
     _card("Audit Insight", "Instant", "{U}", [_spell({"kind": "drawCards", "player": _YOU, "count": {"kind": "integer", "value": 1}})]),
     _card("Audit Dirge", "Sorcery", "{B}", [_spell({"kind": "mill", "player": _YOU, "count": {"kind": "integer", "value": 3}})]))
+
+
+def _asked(card: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """A card for each subtype and each keyword the filters of `card` name."""
+    from .cast_profile import _walk
+
+    wanted = {(str(n["kind"]), str(n["value"])) for n in _walk(card.get("rules"))
+              if n.get("kind") in {"subtypeContains", "hasKeyword"} and isinstance(n.get("value"), str)}
+    out = []
+    for kind, value in sorted(wanted):
+        if kind == "hasKeyword":
+            out.append(_card(f"Audit {value} one", "Creature — Audit", "{1}", [
+                {"kind": "keywordAbility", "ability": {"kind": value}}], size="2"))
+        elif value not in _BASICS:
+            types = next((line for line, held in _SUBTYPES.items() if value in held), "Creature")
+            out.append(_card(f"Audit {value} one", f"{types} — {value}", "" if types == "Land" else "{1}",
+                             size="2" if types == "Creature" else None))
+    return out
 
 
 def text_gaps(cards: Sequence[Mapping[str, Any]]) -> dict[str, list[str]]:
@@ -94,19 +121,18 @@ def _moves(net: PetriNet) -> dict[str, str]:
         if key in REPORTS:
             continue
         if key == "transitions":
-            value = sorted(json.dumps(t.to_dict(), sort_keys=True, default=repr) for t in value.values())
+            value = sorted(repr(sorted(vars(t).items())) for t in value.values())  # (`to_dict` leaves out the generic mana)
         elif key == "places":
             value = sorted(value)
-        said = repr(value)
-        if " at 0x" not in said:  # (an object with no text of its own differs at each build)
-            out[key] = said
+        out[key] = re.sub(r" at 0x[0-9A-Fa-f]+", "", repr(value))  # (an address differs at each build)
     return out
 
 
 def _built(card: Mapping[str, Any]) -> tuple[dict[str, str], Any]:
     """The card's small net, and what is said of it."""
-    deck = [entry for entry in (card, *(c for c in BOARD if c["name"] != card.get("name"))) for _ in range(4)]
-    foe = [entry for entry in BOARD for _ in range(4)]
+    board = [c for c in (*BOARD, *_asked(card)) if c["name"] != card.get("name")]
+    deck = [entry for entry in (card, *board, *({**c, "isSideboard": True} for c in board)) for _ in range(4)]
+    foe = [entry for entry in board for _ in range(4)]
     net = build_petri_net(deck, foe)
     said = [u["kind"] for u in build_effect_graph(deck, foe)["unmapped"] if u["side"] == "me" and u.get("card") == card.get("name")]
     return _moves(net), (dict(net.unclassified), sorted(map(str, said)))

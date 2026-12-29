@@ -25,6 +25,12 @@ def test_an_effect_in_no_move_is_named_and_the_others_are_not() -> None:
     assert unread_effects(spell(DRAW, lost)) == [{"kind": "unattachPermanent", "path": "rules[0].effects[1]"}]
 
 
+def test_a_generic_mana_cost_is_paid_by_the_move() -> None:
+    relic = {"name": "Relic", "typeLine": "Artifact", "manaCost": "{1}", "rules": [
+        {"kind": "activatedAbility", "costs": [{"kind": "payMana", "manaCost": "{3}"}], "effects": [DRAW]}]}
+    assert unread_effects(relic) == []
+
+
 def test_an_effect_with_a_narrow_target_finds_one_on_the_board() -> None:
     aim = {"kind": "chooseTargets", "id": "aim", "minimum": 1, "maximum": 1, "candidates": {"kind": "permanents", "where": RED}}
     destroy = {"kind": "destroyPermanent", "permanent": {"kind": "chosenTarget", "id": "aim"}}
@@ -37,3 +43,14 @@ def test_the_net_names_the_cards_whose_text_is_not_all_compiled() -> None:
     field = {"name": "Field", "typeLine": "Basic Land — Forest", "manaCost": "", "rules": []}
     net = build_petri_net([whole, part, field] * 4, [field] * 12)
     assert net.unread == {"Half Lesson": ["text"]} and net.to_dict()["unread"] == net.unread
+
+
+def test_a_card_a_wish_takes_and_a_card_of_a_named_subtype_are_there() -> None:
+    def take(where: dict[str, Any], zone: str) -> list[dict[str, Any]]:
+        return [{"kind": "chooseCards", "id": "taken", "player": YOU, "minimum": {"kind": "integer", "value": 0},
+                 "maximum": {"kind": "integer", "value": 1},
+                 "candidates": {"kind": "cards", "where": where, "zone": {"kind": zone, "player": YOU}}},
+                {"kind": "moveCards", "cards": {"kind": "decisionResult", "decisionId": "taken"}, "to": {"kind": "hand", "player": YOU}}]
+
+    assert unread_effects(spell(*take({"kind": "cardTypeContains", "value": "Sorcery"}, "outsideGame"))) == []
+    assert unread_effects(spell(*take({"kind": "subtypeContains", "value": "Sphinx"}, "library"))) == []

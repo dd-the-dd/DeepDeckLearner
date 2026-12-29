@@ -196,6 +196,8 @@ class Transition:
             arcs = getattr(self, key)
             if arcs:
                 item[key] = [{"place": p, "weight": _expr_dict(w)} for p, w in arcs]
+        if self.generic is not None:
+            item["generic"] = {"side": self.generic[0], "amount": _expr_dict(self.generic[1])}
         if self.guards:
             item["guards"] = [{"place": g.place, "op": g.op, "rhs": _expr_dict(g.rhs), "family": g.family}
                               for g in self.guards]
