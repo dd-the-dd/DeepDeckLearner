@@ -212,8 +212,8 @@ def _as_cast(condition: Mapping[str, Any], kicked: bool) -> bool | None:
 
 
 def _entry_copy(definition: Mapping[str, Any]) -> Any:
-    """The filter of the creature a permanent may enter as a copy of, among its controller's:
-    a replacement of its own entering that copies a chosen permanent. None otherwise."""
+    """The filter of the creature a permanent may enter as a copy of: a replacement of its own
+    entering that copies a chosen permanent. None otherwise."""
     for rule in definition.get("rules") or []:
         if not isinstance(rule, Mapping) or rule.get("kind") != "replacementEffect" or \
                 (rule.get("event") or {}).get("kind") != "wouldEnterBattlefield" or \
@@ -224,10 +224,18 @@ def _entry_copy(definition: Mapping[str, Any]) -> Any:
                 continue
             decision = next((d for d in rule.get("decisions") or [] if isinstance(d, Mapping)
                              and d.get("id") == replacement.get("decisionId")), None)
-            if decision is not None and decision.get("kind") == "chooseBattlefieldPermanent" and \
-                    decision.get("controlledByEnteringController"):
+            if decision is not None and decision.get("kind") == "chooseBattlefieldPermanent":
                 return decision.get("where") or {"kind": "cardTypeContains", "value": "Creature"}
     return None
+
+
+def _entry_copy_unread(definition: Mapping[str, Any]) -> list[str]:
+    """What `copy_variants` leaves aside of a permanent that enters as a copy: the creatures of the other players, and
+    what the copy has besides ("except it's an artifact in addition to its other types")."""
+    rules = [r for r in definition.get("rules") or [] if isinstance(r, Mapping) and r.get("kind") == "replacementEffect"]
+    copies = [(r, e) for r in rules for e in r.get("replacement") or [] if isinstance(e, Mapping) and e.get("kind") == "copyEnteringPermanent"]
+    return [*(["theirs"] if any(not d.get("controlledByEnteringController") for r, _ in copies for d in r.get("decisions") or []) else []),
+            *(["except"] if any(e.get("except") or e.get("grantKeywords") for _, e in copies) else [])]
 
 
 def _toughness_printed(definition: Mapping[str, Any]) -> float:
@@ -1147,6 +1155,8 @@ class CastsBuilder(AttachmentsBuilder):
         choice = _entry_copy(definition)
         if choice is None or (side, name) not in self.net.kinds:
             return [base]
+        for part in _entry_copy_unread(definition):
+            self.net.unclassified[f"entersAsCopy:{part}"] += 1
         stays = {f"{zone}:{side}:{name}" for zone in IDLE_ZONES} | \
             {f"{count}:{side}" for count in ("perms", "creatures", "artifacts", "lands")} | \
             {place for place, _ in self.net.cards.get(f"{side}:{name}", {}).get("presence", [])}
