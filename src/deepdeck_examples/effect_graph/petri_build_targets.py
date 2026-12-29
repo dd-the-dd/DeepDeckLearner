@@ -1574,6 +1574,11 @@ class TargetsBuilder(CountersBuilder):
             out.append(t)
         if zone == "side" and out:
             return [*out, replace(base, provenance={**base.provenance, "picks": None})]  # "you may": it takes none
+        if zone == "hand" and base.kind in {"cast", "trigger"} and self._may_choose_none(base, edge):
+            # "you may put a land card from your hand onto the battlefield": the rest is done without one
+            return [*out, replace(base, inputs=list(base.inputs), reads=list(base.reads), guards=list(base.guards),
+                                  outputs=list(base.outputs), resets=list(base.resets), transfers=list(base.transfers),
+                                  provenance={**base.provenance, "picks": None})]
         if not out:
             self.net.unclassified[f"pick:{source}->{target}:noMatch"] += 1
             return [base]
@@ -1600,6 +1605,16 @@ class TargetsBuilder(CountersBuilder):
                 outputs=list(base.outputs), generic=base.generic, max_fires=base.max_fires,
                 provenance={**base.provenance, "picks": None}))
         return out
+
+    def _may_choose_none(self, base: Transition, edge: Mapping[str, Any]) -> bool:
+        """The cards the move at `edge` takes are a choice of none or more ("you may")."""
+        rules = (self.definitions.get(str(base.side), {}).get(str(base.card)) or {}).get("rules") or []
+        path = str(edge.get("provenance", {}).get("path", ""))
+        moved = _node_at(rules, path)
+        chosen = (moved.get("cards") or {}).get("decisionId") if isinstance(moved, Mapping) else None
+        choice = next((e for e in _walk_effects((_node_at(rules, path.split(".")[0]) or {}).get("effects"))
+                       if chosen is not None and e.get("kind") == "chooseCards" and e.get("id") == chosen), None)
+        return choice is not None and (choice.get("minimum") or {}) == {"kind": "integer", "value": 0}
 
     def _found_tapped(self, t: Transition, edge: Mapping[str, Any], side: str, name: str) -> None:
         """The card a search puts onto the battlefield tapped, unless the same rule untaps it on a count ("then if you

@@ -36,20 +36,20 @@ export function InterruptedAttempts({ match, onReplays }: { match: CompetitionMa
   return <details><summary>Interrupted attempts & recordings</summary><div className="match-log-popover">{match.attempts.map((attempt, index) => attempt.error && attempt.replayId ? <p key={index}>Attempt {index + 1}: {attempt.error} <button type="button" onClick={() => onReplays(attempt.replayId!)}>Replay interrupted attempt {index + 1}</button></p> : null)}</div></details>;
 }
 
-/** One match on one line: who, the score, what can be done. */
+/** One match on one line: who, the score, what can be done. In a round the two players mirror each other around the score. */
 export function MatchRow({ match: m, place, actions, context, lead = false }: { match: CompetitionMatch; place: string; actions: MatchActions; /** The round, where rows of several rounds meet: the two players are then one above the other. */ context?: string; lead?: boolean }) {
   const { people } = actions;
   const names = m.players.map(p => p ? people.get(p)?.name ?? '…' : 'Bye');
   const title = names.join(' vs ');
   const failure = m.status === 'error' ? [...m.attempts ?? []].reverse().find(attempt => attempt.error)?.error : undefined;
   const seats = m.players.length ? m.players : [null, null];
-  const seat = (p: string | null, i: number) => <span key={i} className={`match-seat ${p && p === m.winner ? 'match-winner' : ''}`} title={p ? people.get(p)?.deckName : undefined}>
+  const seat = (p: string | null, i: number) => <span key={i} className={`match-seat ${p && p === m.winner ? 'match-winner' : ''}`} title={p ? [names[i], people.get(p)?.deckName].filter(Boolean).join(' · ') : undefined}>
     {p ? <EntrantBadge name={names[i]} persona={people.get(p)?.persona} size={22}>{people.get(p)?.deckName && !names[i].includes(people.get(p)!.deckName!) && <small className="match-deck-name">{people.get(p)!.deckName}</small>}</EntrantBadge> : m.status === 'bye' ? 'Bye' : 'To be determined'}</span>;
   const human = isHumanMatch(m, people);
   const duel = seats.length === 2 && !context;
   return <li className={`match-row ${m.status} ${lead ? 'competition-live-row' : ''} ${duel ? 'is-duel' : context ? 'is-stacked' : ''}`}>
     <div className="match-line">
-      {duel ? <>{seat(seats[0], 0)}<strong className="match-score">{m.status === 'bye' || (!isLive(m) && m.status !== 'done') ? 'vs' : <>{seatScore(m, 0)}–{seatScore(m, 1)}</>}</strong>{seat(seats[1], 1)}</>
+      {duel ? <>{seat(seats[0], 0)}<strong className="match-score">{m.status === 'bye' || (!isLive(m) && m.status !== 'done') ? 'vs' : <><span>{seatScore(m, 0)}</span>–<span>{seatScore(m, 1)}</span></>}</strong>{seat(seats[1], 1)}</>
         : <span className="match-table">{seats.map((p, i) => <span key={i}>{seat(p, i)}<strong>{seatScore(m, i)}</strong></span>)}</span>}
       <span className="match-state">{context && <small>{context}</small>}{matchState(m)}{m.seriesWins && m.liveScore && <small title="The large score counts the matches won in the series">this match {m.liveScore.wins.join('–')}</small>}{m.rematch && <small title="They already played each other: no other pairing was left">rematch</small>}</span>
       <span className="match-actions">
@@ -88,7 +88,7 @@ function RoundMatches({ overview, round, actions }: { overview: CompetitionOverv
     {!value && !error && <Skeleton label="matches" rows={Math.min(ROUND_ROWS, round.total + round.byes)} height={50} />}
     {value && <>
       {round.total > 4 && <div className="panel-filters" role="group" aria-label={`Matches of ${roundName(overview, round.stage, round.round)}`}>{FILTERS.map(f => (f.id === 'all' || f.id === filter || f.count(round) > 0) && <button type="button" key={f.id} aria-pressed={f.id === filter} onClick={() => setFilter(f.id)}>{f.label} <span>{f.count(round)}</span></button>)}</div>}
-      {matches.length ? <ul className="match-rows">{shown.map(m => <MatchRow key={m.id} match={live.has(m.id) ? { ...m, liveScore: live.get(m.id)!.liveScore } : m} place={`round-${round.stage}-${round.round}`} actions={actions} />)}</ul> : <p className="panel-note">No match here right now.</p>}
+      {matches.length ? <ul className="match-rows is-round">{shown.map(m => <MatchRow key={m.id} match={live.has(m.id) ? { ...m, liveScore: live.get(m.id)!.liveScore } : m} place={`round-${round.stage}-${round.round}`} actions={actions} />)}</ul> : <p className="panel-note">No match here right now.</p>}
       {matches.length > ROUND_ROWS && <button type="button" className="show-all" aria-expanded={all} onClick={() => setAll(!all)}>{all ? `Show only the first ${ROUND_ROWS}` : `Show all ${matches.length} matches`}</button>}
     </>}
   </>;

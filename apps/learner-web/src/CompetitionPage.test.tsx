@@ -87,6 +87,20 @@ test('a player or a deck is found without unfolding the standings', async () => 
   expect(screen.getByText('No player or deck matches.')).toBeInTheDocument();
 });
 
+test('a round shows two mirrored players and is still read from the first player to the second', async () => {
+  server.entrants[0] = { ...server.entrants[0], name: 'Ada « A Very Long Nickname »', persona: { country: 'fr', portrait: 1 } };
+  const { container } = show();
+  await waitFor(() => expect(container.querySelectorAll('.is-round .match-row.is-duel')).toHaveLength(10));
+  const [first] = container.querySelectorAll('.is-round .match-row.is-duel');
+  const [left, score, right] = first.querySelector('.match-line')!.children;
+  expect(score).toHaveTextContent(/^2–1$/);
+  expect(left).toHaveTextContent('Ada « A Very Long Nickname »');
+  // A name the row cuts is still given whole.
+  expect(left).toHaveAttribute('title', 'Ada « A Very Long Nickname » · Demo deck 1');
+  expect(right).toHaveTextContent('Player 51');
+  expect(first.querySelector('.match-state')).toHaveTextContent('done');
+});
+
 test('a round filters its matches', async () => {
   show();
   const filters = within(await screen.findByRole('group', { name: 'Matches of Swiss round 6' }));
