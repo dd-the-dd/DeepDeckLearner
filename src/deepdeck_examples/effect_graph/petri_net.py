@@ -392,6 +392,7 @@ class PetriNet:
         """(counted place, creature kind zone prefix side:kind, bonus place, per-unit amount): the
         bonus a creature's count static gives its kind, for the reader to set while none is out."""
         self._urgent: tuple[int, list[Transition]] = (-1, [])
+        self._weights: dict[tuple[str, Expr], tuple[str, Expr]] = {}  # (`arc`, while it is built)
         self._anchors: dict[str | None, list[tuple[int, Transition]]] = {}
         self.kernel: Any = None
         """The compiled integer net (`netkernel.attach`); None: the Python code below runs."""
@@ -410,6 +411,24 @@ class PetriNet:
         self.resolvers: dict[str, list[Transition]] = {}
 
     # building
+
+    def arc(self, place: str, weight: Expr) -> tuple[str, Expr]:
+        """The arc, the same object for every equal one: a weight is never changed once made (`Expr` is frozen).
+        A big net has a million arcs and a few thousand different ones. A pass that knows a move by a weight it
+        shares with another arc (`w is taken[0]`, a mill) must have run before its arcs go through here."""
+        made = (place, weight)
+        return self._weights.setdefault(made, made)
+
+    def share_arcs(self) -> None:
+        """Every arc and guard amount of the finished net, once each (`arc`)."""
+        amounts: dict[Expr, Expr] = {}
+        for t in self.transitions.values():
+            t.inputs = [self.arc(*a) for a in t.inputs]
+            t.reads = [self.arc(*a) for a in t.reads]
+            t.outputs = [self.arc(*a) for a in t.outputs]
+            for guard in t.guards:
+                guard.rhs = amounts.setdefault(guard.rhs, guard.rhs)
+        self._weights = {}
 
     def place(self, place_id: str, kind: str, side: str | None = None, label: str = "",
               conserved: bool = True) -> str:
