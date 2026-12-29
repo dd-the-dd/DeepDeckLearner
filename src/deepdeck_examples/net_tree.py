@@ -591,7 +591,7 @@ class TurnTreeAgent(NetValueAgent):
         means = self._explore(tree, dict.fromkeys(roots, 0.0), play, left[first], root, said)
         if means is None:
             return None
-        best = max(means, key=lambda k: means[k])
+        best = max(means, key=lambda k: (round(means[k], 6), not said[k].startswith("tapped")))  # (alike so far: the one ready to act)
         self._explanation = {"kind": decision.kind, "choice": best, "reason": f"Keep the copy that is {said[best]}: " + ", ".join(
             f"{means[k]:+.2f} ({said[k]})" for k in sorted(means, key=lambda k: -means[k])) + " over the next turns.",
                              "netPlan": {"model": V5}}
