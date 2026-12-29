@@ -527,9 +527,10 @@ def test_amass_makes_one_army_that_grows() -> None:
     assert (second["new:me:Army"], second["creatures:me"], second["ctr:me:Army"], second["boost:me:Army"]) == (1, 1, 3, 3)
 
 
-def test_an_earthbent_land_is_a_creature_that_taps_for_mana_and_comes_back() -> None:
+def _bender() -> dict[str, Any]:
+    """A creature that earthbends a land as it enters."""
     land = {"kind": "chosenTarget", "id": "earthbendLand"}
-    cub = _card("Cub", "Creature — Badger", "{G}", _enters(
+    return _card("Cub", "Creature — Badger", "{G}", _enters(
         {"kind": "becomeCreature", "object": land, "addTypes": ["Creature"], "basePower": _n(0), "baseToughness": _n(0)},
         {"kind": "grantKeyword", "keyword": "haste", "object": land},
         {"kind": "putCounters", "counter": "+1/+1", "count": _n(1), "permanent": land},
@@ -539,6 +540,10 @@ def test_an_earthbent_land_is_a_creature_that_taps_for_mana_and_comes_back() -> 
             "candidates": {"kind": "permanents", "controller": ME, "where": {"kind": "cardTypeContains", "value": "Land"}}}]}), {
         "kind": "triggeredAbility", "source": SELF, "effects": [{"kind": "addMana", "mana": "{G}", "player": ME}],
         "event": {"kind": "controlledPermanentManaAbilityActivated", "player": ME, "where": CREATURE}}, power="2", toughness="2")
+
+
+def test_an_earthbent_land_is_a_creature_that_taps_for_mana_and_comes_back() -> None:
+    cub = _bender()
     bolt = _spell("Bolt", "{U}", {"kind": "destroyPermanent", "permanent": {"kind": "chosenTarget", "id": "it"}}, declaration={
         "kind": "castingDeclaration", "decisions": [{"kind": "chooseTargets", "id": "it", "minimum": 1, "maximum": 1,
                                                      "candidates": {"kind": "permanents", "where": CREATURE}}]})
@@ -553,6 +558,32 @@ def test_an_earthbent_land_is_a_creature_that_taps_for_mana_and_comes_back() -> 
     back = _do(net, tapped, next(t.id for t in net.transitions.values() if t.card == "Bolt" and t.provenance.get("target") == "Island+earth"
                                  and net.enabled(tapped, t)))
     assert (back["tapped:me:Island"], back["lands:me"], back["creatures:me"], back.get("gy:me:Island", 0)) == (1, 1, 1, 0)
+
+
+def test_a_live_earthbent_land_is_the_land_that_comes_back() -> None:
+    # the Engine shows it as "Land Creature": it must not be read as a creature that no list has
+    net = build_petri_net([_bender(), ISLAND], [BEAR])
+    marking = marking_from_decision(net, {"playerId": "a", "observation": {
+        "turnNumber": 3, "activePlayer": 0, "step": "precombatMain", "stack": [], "events": [],
+        "calculatedStats": {"a:1": {"currentPower": 2, "currentToughness": 2}},
+        "players": [{"id": "a", "life": 20, "hand": [], "library": [], "battlefield": [
+                        {**ISLAND, "instanceId": "a:1", "typeLine": "Basic Land Creature — Island", "counters": {"+1/+1": 2}}]},
+                    {"id": "b", "life": 20, "hand": [], "battlefield": [], "library": []}]}})
+    assert marking["bf:me:Island+earth"] == marking["lands:me"] == marking["creatures:me"] == 1
+    dead = net.settle({**marking, "bf:me:Island+earth": 0, "blocking:me:Island+earth": 1, "dmg:me:Island+earth": 5})
+    assert (dead["tapped:me:Island"], dead["lands:me"], dead.get("creatures:me", 0), dead.get("gy:me:Island", 0)) == (1, 1, 0, 0)
+
+
+@pytest.mark.parametrize(("life", "left"), [(20, 10), (17, 8), (7, 3), (2, 1), (1, 0), (45, 22.5)])
+def test_losing_half_a_life_total_rounded_up(life: int, left: float) -> None:
+    half = {"kind": "divide", "round": "up", "right": _n(2),
+            "left": {"kind": "lifeTotal", "player": {"kind": "triggeringPlayer"}}}
+    slasher = _card("Slasher", "Creature — Zombie", "{B}", {
+        "kind": "triggeredAbility", "source": SELF, "event": {"kind": "combatDamageToPlayer", "source": SELF},
+        "effects": [{"kind": "loseLife", "player": {"kind": "triggeringPlayer"}, "amount": half}]}, power="0", toughness="3")
+    net = build_petri_net([slasher], [BEAR])
+    start = {**_at(net), "startLife:opponent": float(life), "trig:me:Slasher:0": 1.0}
+    assert life - net.settle(start).get("lifeLost:opponent", 0) == left
 
 
 def _dig(look: int, take: int, where: Any = None, rest: str = "library", more: Any = None) -> list[dict[str, Any]]:

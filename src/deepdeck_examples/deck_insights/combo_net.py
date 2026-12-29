@@ -30,8 +30,10 @@ from .combo_machine import (
     GONE,
     GRAVEYARD,
     HAND,
+    IGNORED,
     LANDS,
     ME,
+    NEVER,
     OPPONENT,
     TOP,
     Info,
@@ -49,6 +51,8 @@ Place = tuple[Any, ...]
 Arcs = dict[Place, float]
 MAX_ALTERNATIVES = 2500
 """Ways to resolve one program at most (its choices of one card each), or two per card of a large pool."""
+MADE = 1000.0
+"""How often a token acts for each time it is made, as good as without end."""
 COPY = "'"
 """`Pestermite'`: a token copy of Pestermite."""
 
@@ -89,8 +93,14 @@ class Net:
     """The linear net of `cards` (names of the machine's definitions). Two cards of `pool` never meet in a
     move: a set holds at most one of them, so its moves grow with the pool, not with its square."""
 
-    def __init__(self, machine: Machine, cards: Sequence[str], pool: Iterable[str] = ()) -> None:
+    def __init__(self, machine: Machine, cards: Sequence[str], pool: Iterable[str] = (),
+                 twice: Iterable[str] | None = None) -> None:
+        """`twice`: the cards the deck plays several copies of (None: any may be)."""
         self.machine = machine
+        self.twice = frozenset(cards if twice is None else twice)
+        self.copiers = [c for c in cards if any(_kind(n) == "copyStackItem" for n in walk(machine.definitions[c].get("rules")))]
+        self._parts: dict[Any, Any] = {}
+        """The parts of an effect on "each" object (`_split`)."""
         self.pool = frozenset(pool)
         self.most = max(MAX_ALTERNATIVES, 4 * len(cards))
         self._fits: dict[Any, bool] = {}
@@ -180,6 +190,11 @@ class Net:
         for target in sorted({p[1] for move in self.moves for p in move.arcs if p[0] == "zone" and p[2] == TOP}):
             self._move("draw", Draft({("draw",): -1, ("zone", target, TOP): -1, ("zone", target, HAND): 1},
                                      frozenset({target}), {}))
+
+        for move in list(self.moves):
+            # A token that acts was made: in the loop or, once and for all, before it, by the same cards.
+            for place in [p for p, a in move.arcs.items() if p[0] == "in" and p[2] and a > 0]:
+                self._move("", Draft({("made", place[1]): MADE}, move.cards, {}))
 
     # -- cards ---------------------------------------------------------------------------------------------------
 
@@ -299,6 +314,7 @@ class Net:
         drafts = self._choices(text.decisions, draft, subject, program)
         if text.once:
             drafts = [d.add((("once", subject, text.once), -1)) for d in drafts]
+        drafts = [d.add(*((("made", s), -1.0) for s in dict.fromkeys((subject, giver)) if self.token(s) and s != BASIC_LAND)) for d in drafts]
         for cost in text.costs:
             drafts = [paid for d in drafts for paid in self._cost(cost, d, subject, giver)]
         for effect in text.effects:
@@ -324,12 +340,28 @@ class Net:
                 if not free:
                     paid = self._mana(paid, max(0, generic - len(cheaper)), pips)
                 paid = self._event(paid, "cast", subject)
+                if any(self.machine.programs[p].extra for p in info.spells):
+                    paid = paid.add((("extra", subject), -1))
+                    self._extra(subject, info, draft)
                 if info.spell:
                     paid = paid.add((("zone", subject, GRAVEYARD), 1), (("resolve", subject), 1))
                     self._later("resolve", subject)
                     self._move(f"cast {subject}", paid)
                 else:
                     self._move(f"cast {subject}", self._enters(paid, subject))
+
+    def _extra(self, subject: str, info: Info, draft: Draft) -> None:
+        """Paying the additional costs of a spell is a move of its own: a copy of the spell does not pay them."""
+        for program in info.spells:
+            text = self.machine.programs[program]
+            due = [c for c in text.extra if _kind(c) != "conditional"]
+            drafts = [draft]
+            if due:
+                drafts = self._choices([d for d in text.decisions if _kind(d) == "chooseObjects"], draft, subject, -1)
+            for cost in due:
+                drafts = [paid for d in drafts for paid in self._cost(cost, d, subject, subject)]
+            for paid in drafts:
+                self._move(f"{subject}: additional cost", paid.add((("extra", subject), 1)))
 
     def _later(self, *what: Any) -> None:
         if what not in self.known:
@@ -342,12 +374,19 @@ class Net:
         drafts = [Draft({(kind, *what): -1.0}, frozenset(self.owner(subject)), {})]
         if kind == "resolve":
             programs = self.info(subject).spells
+        elif kind == "part":
+            effect, target = self._parts[what[1]]
+            for done in self._effect(effect, drafts[0].bind("each", (target,)).add(cards=self.owner(target)), subject, subject):
+                self._move(f"{subject}: each", done)
+            return
         elif kind == "again":
             programs = [what[1]]
         elif kind == "P":
             programs = [what[1]]
             about = what[2]
             drafts = [d.bind("event", (about,)).add(cards=self.owner(about) if about else ()) for d in drafts]
+            if self.token(subject):
+                drafts = [d.add((("made", subject), -1.0)) for d in drafts]
         elif kind in self.returners:
             self._come_back(kind, subject, drafts[0])
             return
@@ -446,7 +485,9 @@ class Net:
             arcs += [(("clean", subject, k), 1) for k in self.returners]
         arcs += [(("counter", subject, k), n) for k, n in self.machine._starting_counters(info)]
         arcs += [(("once", subject, once), 1) for once in
-                 {self.machine.programs[a].once for a in info.abilities if self.machine.programs[a].once} | {"permission"}]
+                 {self.machine.programs[a].once for a in info.abilities if self.machine.programs[a].once}]
+        # The permission of a copy is its own, as good as the card's (`_casts`).
+        arcs.append((("once", subject.removesuffix(COPY), "permission"), 1))
         return self._event(draft.add(*arcs), "entered", subject)
 
     def _leaves(self, draft: Draft, subject: str, zone: str) -> Draft:
@@ -610,7 +651,32 @@ class Net:
             return [draft]
         if kind == "discardHand":
             return [draft]
+        if kind == "exileSource":
+            zone = str(cost.get("zone") or BATTLEFIELD)
+            return [self._leaves(draft, subject, EXILE) if zone == BATTLEFIELD
+                    else draft.add((("zone", subject, zone), -1), (("zone", subject, EXILE), 1))]
         return []
+
+    def _split(self, effect: Mapping[str, Any], field: str, draft: Draft, subject: str, giver: str) -> list[Draft] | None:
+        """An effect on each of several objects is, for each, the right to do it: a set of cards is not asked for
+        the ones it does not hold."""
+        ref = effect.get(field) or {}
+        if _kind(ref) not in {"eachPermanent", "permanents", "cards", "cardsInZone"}:
+            return None
+        named = [t for t in self._refs(ref, draft, subject, giver) if t not in {ME, OPPONENT}]
+        if len(named) < 2:
+            return None
+        zone = _zone(ref.get("zone")) if _kind(ref) in {"cards", "cardsInZone"} else BATTLEFIELD
+        for target in named:
+            key = (id(effect), subject, target)
+            if key not in self._parts:
+                self._kept.append(effect)
+                name = f"{len(self._parts)}"
+                self._parts[key] = name
+                self._parts[name] = ({**effect, field: {"kind": "boundObjects", "binding": "each"}, "from": zone}, target)
+            self._later("part", subject, self._parts[key])
+            draft = draft.add((("part", subject, self._parts[key]), 1))
+        return [draft.bind(effect.get("bind") or "moved", tuple(named))]
 
     def _amount(self, value: Any) -> int:
         """A constant, or one for an amount only the position knows."""
@@ -624,18 +690,29 @@ class Net:
         if "host" not in draft.binds and self._on_host(effect):
             return [o for d in self._hosts(draft, subject) for o in self._effect(effect, d, subject, giver)]
         nested: list[Any] = []
+        if not hasattr(self.machine, f"_do_{kind}") and kind not in IGNORED:
+            return []  # The machine cannot play it: no proof can go through it.
         if kind in {"optionalEffects", "simultaneous", "forEachObject", "optionalPayCostPerformEffects"}:
             nested = [effect.get("effects")]
-        elif kind == "conditional":
+        elif kind in {"conditional", "conditionalEffect"}:
             nested = [effect.get("then"), effect.get("else")]
+            if _kind(effect.get("condition")) in NEVER or _kind(effect.get("condition")) == "wasCastFromZone" \
+                    and not self._cast_from(str(effect["condition"].get("zone"))):
+                nested = nested[1:]
+                if not nested[0]:
+                    return [draft]
+        elif kind == "forEachPlayer":
+            nested = [effect.get("effects")]
         elif kind == "chooseOneEffect":
             nested = [o.get("effects") for o in effect.get("options") or []]
         if nested:
-            out = [] if kind in {"simultaneous", "forEachObject"} else [draft]
+            out = [] if kind in {"simultaneous", "forEachObject", "forEachPlayer"} else [draft]
             if kind == "optionalPayCostPerformEffects":
                 paid = self._cost(effect.get("cost") or {}, draft, subject, giver)
             else:
                 named = self._refs(effect.get("objects"), draft, subject, giver) if kind == "forEachObject" else []
+                if kind == "forEachPlayer":
+                    named = [p for p in self._players(effect.get("players"), draft) if p == ME] or [OPPONENT]
                 paid = [draft.bind(effect.get("bind"), tuple(named))]
             for effects in nested:
                 drafts = paid
@@ -646,6 +723,10 @@ class Net:
         method = getattr(self, f"_do_{kind}", None)
         found: list[Draft] = method(effect, draft, subject, giver) if method is not None else [draft]
         return found
+
+    def _cast_from(self, zone: str) -> bool:
+        return any((TOP if m["kind"] == "playCardsFromTopLibrary" else _zone(m.get("sourceZone"))) == zone
+                   for _giver, m in self.permissions)
 
     def _one_by_one(self, effect: Mapping[str, Any], draft: Draft, subject: str, giver: str) -> list[str]:
         return self._refs(effect.get("permanent") or effect.get("objects") or effect.get("object"), draft, subject, giver)
@@ -670,7 +751,7 @@ class Net:
         amount = self._amount(effect.get("quantity", 1))
         if _kind(token) == "copyOf":
             named = [t.removesuffix(COPY) + COPY for t in self._refs(token.get("object"), draft, subject, giver)
-                     if t not in {ME, OPPONENT, ""}][:1]
+                     if t not in {ME, OPPONENT, ""}]
         else:
             try:
                 named = [self.machine.token_card(token)]
@@ -679,10 +760,14 @@ class Net:
         for target in named:
             for _ in range(min(amount, 5)):
                 draft = self._enters(draft, target)
+                if effect.get("tapped") or effect.get("attacking") or effect.get("blockingAttacker"):
+                    draft = draft.add((("untapped", target), -1), (("tapped", target), 1))
         return [draft.bind(effect.get("bind") or "createdTokens", tuple(named))]
 
     def _do_exilePermanent(self, effect: Any, draft: Draft, subject: str, giver: str) -> list[Draft]:
         ref = effect.get("permanent")
+        if not effect.get("linkToSource") and (parts := self._split(effect, "permanent", draft, subject, giver)) is not None:
+            return parts
         named = [t for t in self._refs(ref, draft, subject, giver) if t not in {ME, OPPONENT}]
         if effect.get("linkToSource"):
             # Each card exiled this way comes back in a move of its own.
@@ -701,6 +786,8 @@ class Net:
     def _do_moveCards(self, effect: Any, draft: Draft, subject: str, giver: str) -> list[Draft]:
         to, ref = effect.get("to") or {}, effect.get("cards")
         zone, kind = _zone(to), _kind(ref)
+        if (parts := self._split(effect, "cards", draft, subject, giver)) is not None:
+            return parts
         if kind in {"cardsExiledWithSource", "cardExiledWithSource"}:
             for target in [s for s in self._near(draft.cards) if not self.token(s)]:
                 self._later("back", subject, target)
@@ -727,6 +814,9 @@ class Net:
         return EXILE if _kind(ref) in {"boundObjects", "singleBoundObject"} else GRAVEYARD
 
     def _do_returnToOwnersHand(self, effect: Any, draft: Draft, subject: str, giver: str) -> list[Draft]:
+        for field in ("object", "objects"):
+            if (parts := self._split(effect, field, draft, subject, giver)) is not None:
+                return parts
         for target in self._one_by_one(effect, draft, subject, giver):
             if target not in {ME, OPPONENT}:
                 draft = self._leaves(draft, target, HAND)
@@ -744,11 +834,33 @@ class Net:
             for host in [s for s in self._near(draft.cards) if not self.token(s) and "Creature" in self.info(s).type_line]:
                 out.append(self._leaves(draft.add((("animated", subject, host), -1)), host, GRAVEYARD))
             return out
+        for field in ("permanent", "objects"):
+            if (parts := self._split(effect, field, draft, subject, giver)) is not None:
+                return parts
         for target in self._refs(ref, draft, subject, giver)[:1]:
             draft = self._leaves(draft, target, GRAVEYARD)
         return [draft]
 
     _do_destroyPermanent = _do_sacrificePermanent
+
+    def _do_sacrificePermanents(self, effect: Any, draft: Draft, subject: str, giver: str) -> list[Draft]:
+        if ME not in self._players(effect.get("player"), draft):
+            return [draft]
+        if effect.get("objects"):
+            return self._do_sacrificePermanent({"objects": effect["objects"]}, draft, subject, giver)
+        found = [s for s, _ in self._pool({"kind": "permanents", "where": effect.get("where")}, draft.cards)]
+        return [draft, *(self._leaves(draft, s, GRAVEYARD) for s in found)]
+
+    def _do_counterSpell(self, effect: Any, draft: Draft, subject: str, giver: str) -> list[Draft]:
+        """The spell countered goes to the graveyard and does not resolve."""
+        out = [draft]
+        for target in self._refs(effect.get("spell"), draft, subject, giver):
+            if target not in {ME, OPPONENT, ""} and target != subject:
+                out.append(draft.add((("resolve", target), -1), cards=self.owner(target)) if self.info(target).spell else draft)
+        return out
+
+    def _do_ventureDungeon(self, effect: Any, draft: Draft, subject: str, giver: str) -> list[Draft]:
+        return [draft.add((("gain", "ventures"), 1))]
 
     def _lost(self, draft: Draft, player: str) -> Draft:
         draft = draft.add((("gain", "damage"), 1) if player == OPPONENT else (("life",), -1))
@@ -800,6 +912,8 @@ class Net:
         if isinstance(mana, str):
             generic, pips = parse_mana(mana)
             return [draft.add((("mana", "1"), generic + len(pips)))]
+        if _kind(mana) == "chooseCommanderColor":
+            return [draft.add((("mana", "*"), self._amount(mana.get("amount", 1))))] if self.machine.commander else []
         if _kind(mana) == "fixedMana":
             return [draft.add((("mana", str(mana.get("symbol"))), max(self._amount(mana.get("amount", 1)), 5
                                                                        if isinstance(mana.get("amount"), Mapping)
@@ -853,8 +967,13 @@ class Net:
         return draft.add((("resolve", spell), 1), cards=(spell,))
 
     def _do_copyStackItem(self, effect: Any, draft: Draft, subject: str, giver: str) -> list[Draft]:
-        named = self._refs(effect.get("object"), draft, subject, giver)
-        return [self._event(self._resolves(draft, s), "copied", s) for s in named] or [draft]
+        out = []
+        for spell in self._refs(effect.get("object"), draft, subject, giver):
+            # A spell copies the same card only when another one is on the stack: a second copy, or what copied it.
+            others = [c for c in self.copiers if c != spell and self._meet(c, draft)] if spell == subject else []
+            for more in [()] if spell != subject or spell in self.twice else [(c,) for c in others]:
+                out.append(self._event(self._resolves(draft.add(cards=more), spell), "copied", spell))
+        return out or [draft]
 
     def _do_copyResolvingStackObject(self, effect: Any, draft: Draft, subject: str, giver: str) -> list[Draft]:
         return [self._event(self._resolves(draft, subject), "copied", subject), draft]

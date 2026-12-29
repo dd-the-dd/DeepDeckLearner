@@ -55,15 +55,16 @@ from deepdeck_agent import Action, Agent, Decision, DecisionResponse, Game
 
 from oracle_ai.decision_choices import LOOP_SHORTCUT_ITERATIONS, PROPOSE_LOOP_SHORTCUT
 
+from .effect_graph.combat_search import CombatSearch
 from .effect_graph.holdings import Holdings
 from .effect_graph.petri_ir import _dig, _wished
 from .effect_graph.petri_marking import ONCE_PER_TURN_FLAGS
 from .effect_graph.petri_net import NAMING, NetTooLarge, PetriNet, Transition
 from .effect_graph.premove import Plan, Point
 from .effect_graph.relevant import postponed
-from .effect_graph.scenarios import PLAYS, Choice, Line
+from .effect_graph.scenarios import OWN, PLAYS, Choice, Line, ScenarioSearch
 from .effect_graph.search import Step, marking_key
-from .effect_graph.turn_tree import Depense, Partie, Suivie, TurnTree
+from .effect_graph.turn_tree import Bras, Depense, Partie, Suivie, TurnTree
 from .effect_graph.win_share import EPS, OutOfTime
 from .loop_shortcut import LoopMeter, loop_shortcut_response
 from .net_adversary import AdversarialPlannerAgent, _card_name
@@ -97,6 +98,12 @@ LEAST = 3
 """The playouts per move aimed at before the most promising ones have the rest."""
 TURN_SHARE = 1 / 3
 """The part of the time left that searches my turn as a whole; the playouts have the rest."""
+ALL_IN_PRIOR = 8
+"""The games what a move is worth otherwise counts for, beside the turns played to their end from it: one game won or
+lost (a spread of about 0.45) says that much less than how the odds differ from a position to another (about 0.15)."""
+ALL_IN_SHARE = 1 / 3
+"""The part of the time left that plays this turn to its end, for the odds of winning in it. Twice that once a game is
+won; else less with each game, as the chance left that one is, but for how near the nearest came to it."""
 LAND_DROP = 0.005
 """What a land played adds to a score when the moves are ranked: enough to break a tie, no more."""
 FIRST_SHARE, FIRST_SECONDS = 0.3, 3.0
@@ -318,6 +325,48 @@ def _state_of(card: Mapping[str, Any], raw: Mapping[str, Any]) -> str:
     return ", ".join(parts)
 
 
+@dataclass(frozen=True)
+class _Played:
+    """A turn of mine played to its end."""
+    dealt: Mapping[str, float]
+    """The hidden cards of its deal."""
+    path: Sequence[tuple[Any, str, int]]
+    """Each of its moves: the position it was made at (`marking_key`), its transition, and the steps before it."""
+    ends: Sequence[Mapping[str, float]]
+    """Where it ended, and where nothing more came (the last spells still in hand), if it did."""
+    won: bool
+    way: Bras
+    """The way to play it followed."""
+    steps: Sequence[Step] | None
+    """All it did, when nothing in it was drawn: the same for any library."""
+
+
+@dataclass(frozen=True)
+class _AllIn:
+    """Turns of mine played to their end (`TurnTreeAgent._all_in`), this one and my next: by way to play them (`Bras`), the
+    score of each game and whether it was won. A first move is worth its best way: the ways tried are not a sample of
+    what will be played."""
+    now: Mapping[str, Mapping[Bras, list[tuple[float, bool]]]]
+    later: Mapping[Bras, list[tuple[float, bool]]]
+    firsts: Mapping[str, tuple[Sequence[Step], dict[str, float]]]
+    sure: _Played | None
+    """A game won with nothing drawn, whose steps can be read as a line."""
+
+    def this_turn(self, first: str, value: float) -> tuple[float, float, int]:
+        """(score, odds, games) of its best way. `value`: what the move is worth otherwise."""
+        return self._best(self.now[first], [x for ways in self.now.values() for games in ways.values() for x in games], value)
+
+    def next_turn(self, value: float) -> tuple[float, float, int]:
+        return self._best(self.later, [x for games in self.later.values() for x in games], value) if self.later else (0.0, 0.0, 0)
+
+    @staticmethod
+    def _best(ways: Mapping[Bras, list[tuple[float, bool]]], every: list[tuple[float, bool]], value: float) -> tuple[float, float, int]:
+        """A way with few games is read with the games of the others, and those with `value`: `ALL_IN_PRIOR` games each."""
+        mean = (sum(s for s, _ in every) + ALL_IN_PRIOR * value) / (len(every) + ALL_IN_PRIOR)
+        return max(((sum(s for s, _ in games) + ALL_IN_PRIOR * mean) / (len(games) + ALL_IN_PRIOR), sum(w for _, w in games) / len(games),
+                    len(games)) for games in ways.values())
+
+
 class TurnTreeAgent(NetValueAgent):
     """Playbook v5 (the module's docstring)."""
 
@@ -345,6 +394,10 @@ class TurnTreeAgent(NetValueAgent):
         self._cost = 0.15
         """The seconds of a playout, from the last decision's."""
         self._tried: _Tried | None = None
+        self._gone: tuple[int, int] = (0, 0)
+        self._went: list[_Played] = []
+        self._deal = 0
+        """The turns played to their end from the turn's last decision (`_all_in`)."""
         self.store = store_here()
         """The nets kept on disk; None: none is."""
         self._ids: dict[str, set[str]] = {}
@@ -1017,10 +1070,21 @@ class TurnTreeAgent(NetValueAgent):
 
     # -- my moves
 
+    def _scenarios_on(self, net: PetriNet, andor: Any, lines: Any) -> ScenarioSearch:
+        found = super()._scenarios_on(net, andor, lines)
+        found.own = OWN
+        found.e.divides = True
+        return found
+
     def _found(self, decision: Decision, seat: _Seat) -> Point | None:
         """The plan's point, but in a main phase of mine that was not weighed yet: a plan made at upkeep, at the
-        draw or in their turn was read before the card drawn and in little time, so it does not choose what I play."""
+        draw or in their turn was read before the card drawn and in little time, so it does not choose what I play.
+        Nor does it choose who attacks and who blocks: it was made for my plays, few declarations read each time."""
         here = (decision.game.turn, str(decision.game.step))
+        if decision.kind in ("attackers", "blockers"):
+            if self._plan is not None:
+                self._lost("combat")
+            return None
         if decision.kind == "priority" and "Main" in here[1] and decision.game.is_my_turn and self._looked != here:
             if self._plan is not None:
                 self._lost("main")
@@ -1036,6 +1100,10 @@ class TurnTreeAgent(NetValueAgent):
     def _read_on(self, read: Callable[..., Choice], seconds: float, prefer: Callable[[Line], bool] | None) -> Choice:
         assert self._at is not None
         decision, seat, marking = self._at
+        if decision.kind in ("attackers", "blockers"):
+            holdings = self.planner._holdings(decision, seat.net, marking)
+            return CombatSearch(self._search(seat.net, seat.andor)).choose(
+                marking, holdings, blocks=decision.kind == "blockers", max_seconds=seconds)
         if "Main" in str(decision.game.step):
             self._looked = (decision.game.turn, str(decision.game.step))
         if self.max_ms < self.full_ms or decision.kind != "priority" or "Main" not in str(decision.game.step):
@@ -1091,7 +1159,13 @@ class TurnTreeAgent(NetValueAgent):
                   prefer: Callable[[Line], bool] | None, again: Callable[..., Choice]) -> Choice:
         tree = self._tree(seat, decision)
         root = dict(marking)
+        all_in = self._all_in(tree, decision, root)
         choice = self._every_move(choice, tree, seat, root)
+        if all_in is not None and all_in.sure is not None:
+            # what wins with nothing drawn is a line like another, its answers read by the playouts
+            steps, game = tuple(all_in.sure.steps or ()), all_in.sure
+            end = {p: v - game.dealt.get(p, 0) for p, v in game.ends[0].items() if v > game.dealt.get(p, 0)}
+            choice = replace(choice, lines=[*choice.lines, Line(steps, end, tree.e.label(steps), value=1.0, plays=len(game.path), weighed=True)])
         moves: dict[str, Line] = {}
         names: dict[str, str] = {}
         own: str | None = None
@@ -1133,13 +1207,134 @@ class TurnTreeAgent(NetValueAgent):
                               {k: tuple(moves[k].steps) for k in kept})
         if means is None:
             self.value_counters["tree.short"] += 1
-            lines = choice.lines  # (the scores so far)
-            return replace(choice, best=self._first(lines, root, self._drops(seat.net, lines)))
+            return self._gone_for(replace(choice, best=self._first(choice.lines, root, self._drops(seat.net, choice.lines))),
+                                  list(moves.values()), all_in, tree, root, decision)  # (the scores so far)
         # a move that was not followed keeps its first score, on the playouts' scale
         moved = statistics.mean(means.values()) - statistics.mean(moves[k].value for k in kept)
         lines = [replace(li, value=means[k], weighed=True) if k in means else replace(li, value=li.value + moved)
                  for k, li in moves.items()]
-        return replace(choice, lines=lines, best=self._first(lines, root, self._drops(seat.net, lines)))
+        return self._gone_for(replace(choice, lines=lines, best=self._first(lines, root, self._drops(seat.net, lines))),
+                              lines, all_in, tree, root, decision)
+
+    def _gone_for(self, choice: Choice, lines: list[Line], all_in: _AllIn | None, tree: TurnTree, root: dict[str, float],
+                  decision: Decision) -> Choice:
+        """`choice` with the moves worth more as the first of a turn played to its end (`_all_in`) than for what they do: only
+        that move is planned, the turn is weighed again after it. Passing is worth going for it next turn, when more."""
+        if all_in is None or not lines:
+            return choice
+        weighed: dict[int, Line] = {}
+        begun = {next((s.transition for s in line.steps if tree.net.transitions[s.transition].kind in PLAYS), "") for line in lines}
+        waits = [line.value for line in lines if self._waits(tree.net, line)] or [min(line.value for line in lines)]
+        # (a first move no line starts with: worth no more than waiting, but for the turn it starts)
+        more = [Line(tuple(steps), after, tree.e.label(tuple(steps)), value=waits[0], plays=1, weighed=True)
+                for first, (steps, after) in all_in.firsts.items() if first not in begun]
+        lines = [*lines, *(line for line in more if self._move(decision, tree.net, line) is not None)]
+        for line in lines:
+            first = next((s.transition for s in line.steps if tree.net.transitions[s.transition].kind in PLAYS), None)
+            if self._waits(tree.net, line):
+                value, odds, games = all_in.next_turn(line.value)
+                steps, position = tuple(line.steps), line.position
+            elif first is not None and first in all_in.firsts:
+                value, odds, games = all_in.this_turn(first, line.value)
+                steps, position = tuple(all_in.firsts[first][0]), all_in.firsts[first][1]
+            else:
+                continue
+            if games and value > line.value:
+                said = f"{tree.e.label(steps) if first else 'nothing now'}, then everything {'this' if first else 'next'} turn: won {odds:.0%} of {games} games"
+                weighed[id(line)] = Line(steps, position, said, value=value, plays=1 if first else 0, weighed=True)
+        if not weighed:
+            return choice
+        self.value_counters["allIn.scored"] += 1
+        new = [weighed.get(id(li), li) for li in lines]
+        return replace(choice, lines=new, best=self._first(new, root, self._drops(tree.net, new)))
+
+    def _all_in(self, tree: TurnTree, decision: Decision, root: dict[str, float]) -> _AllIn | None:
+        """This turn played to its end, everything played: the mana first, then what draws (`TurnTree.fougue`), each game
+        on its own deal; and the same of my next turn, when nothing is played in this one. What a game won or lost
+        teaches of the way to play it serves the next ones, and the next decisions of the turn. None when no game
+        of this turn was won: the turn is worth what its moves are. A game of the last decision that came through this
+        very position is one of this one's: only what it did from here counts."""
+        if tree.e.where(root)[0] != "me" or not decision.game.is_my_turn:
+            return None
+        turn = (id(tree), decision.game.turn)
+        if self._gone != turn:
+            self._gone = turn
+            tree.bras, self._deal, self._went = {False: [], True: []}, 0, []
+        deals = self._deals(decision, root)
+        now: dict[str, dict[Bras, list[tuple[float, bool]]]] = {}
+        later: dict[Bras, list[tuple[float, bool]]] = {}
+        began, left = time.perf_counter(), max(0.0, self._left())
+        before = self._deal  # (other deals than those of the turn's last decisions)
+        spent = {True: 0.0, False: 0.0}
+        tree.compte(root)
+        played, won, near, tree.presse = 0, 0, 0.0, True
+        went = self._through(root)
+        # (a way to play is judged on what it did from here)
+        for way in (*tree.bras[False], *tree.bras[True]):
+            way.parties = sum(game.way is way for game in went)
+            way.gagnees = sum(game.won for game in went if game.way is way)
+        for later_ways in tree.bras.values():
+            later_ways[:] = [way for way in later_ways if way.parties]
+        for game in went:
+            now.setdefault(game.path[0][1], {}).setdefault(game.way, []).append((self._ended(tree, root, game), game.won))
+            won += game.won
+            near = 1.0 if game.won else max(near, tree.pres(game.ends[0]))
+        self.value_counters["allIn.kept"] += len(went)
+        try:
+            while True:
+                here = not won or spent[True] <= spent[False]  # (nothing to wait for as long as nothing wins)
+                tree.e.deadline = began + left * ALL_IN_SHARE * 2 * max(near, 1 / (len(went) + 2))
+                start = time.perf_counter()
+                deal = deals(before + played)
+                turns = Partie(tree, root, lambda deal=deal: tree.melange(root, deal), 1 if here else 3, not here)
+                turns.fonce = 0 if here else 2
+                while turns.avance():
+                    pass
+                played += 1
+                spent[here] += time.perf_counter() - start
+                end = turns.bouts[-1]
+                win = bool(tree.e.result(end, "me") == 1)
+                game = _Played(deal[0], tuple(tree.chemin), [m for m in (end, tree.arret) if m is not None], win, tree.bras_joue,
+                               tuple(tree.suite_jouee) if win and not tree.hasard else None)
+                score = self._ended(tree, root, game)
+                if not here:
+                    later.setdefault(game.way, []).append((score, win))
+                elif not game.path:
+                    break
+                else:
+                    went.append(game)
+                    now.setdefault(game.path[0][1], {}).setdefault(game.way, []).append((score, win))
+                    won += win
+                    near = 1.0 if win else max(near, tree.pres(end))
+        except OutOfTime:
+            pass
+        finally:
+            tree.e.deadline = None
+            tree.fonce = tree.presse = False
+        self._went, self._deal = went, before + played
+        self.value_counters["allIn.played"] += played
+        self.value_counters["allIn.won"] += won
+        if not won:
+            return None
+        sure = min((game for game in went if game.steps), key=lambda game: len(game.steps or ()), default=None)
+        firsts = {t: (steps, after) for t, steps, after, *_ in tree.elans(tree.e.seat("me"), root, "me") if t in now}
+        return _AllIn(now, later, firsts, sure)
+
+    @staticmethod
+    def _ended(tree: TurnTree, root: dict[str, float], game: _Played) -> float:
+        return 1.0 if game.won else max(tree.acquis(root, m, "me") for m in game.ends)
+
+    def _through(self, root: dict[str, float]) -> list[_Played]:
+        """The last decision's turns that came through this position, from here on."""
+        out = []
+        for game in self._went:
+            here = marking_key(_with(root, game.dealt))
+            at = next((i for i, (key, *_) in enumerate(game.path) if key == here), None)
+            if at is not None:
+                skip = game.path[at][2]
+                out.append(replace(game, path=[(key, move, n - skip) for key, move, n in game.path[at:]],
+                                   steps=game.steps[skip:] if game.steps else None))
+        return out
 
     @staticmethod
     def _drops(net: PetriNet, lines: Sequence[Line]) -> set[int]:
@@ -1289,7 +1484,7 @@ class TurnTreeAgent(NetValueAgent):
         if turns:
             self._cost = max(0.01, (time.perf_counter() - began) * self.turns / turns)
         if lines is not None:
-            self._tried = _Tried(tree.net, root, {k: (lines[k], games[k]) for k in prior})
+            self._tried = _Tried(tree.net, root, {k: (lines[k], games[k]) for k in prior if k in lines})
         found: dict[str, Score] | None = scores(ends, over, prior, self.turns)
         if found is None:
             return None

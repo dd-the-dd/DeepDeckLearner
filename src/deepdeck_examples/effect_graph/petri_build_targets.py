@@ -1077,10 +1077,11 @@ class TargetsBuilder(CountersBuilder):
                 # an attacking or blocking creature only, taken from that place (CR 506.4)
                 variants = [(f"{':attacking' if zone == 'atk' else ':' + zone}{':mine' if q == side else ''}",
                              [(f"{zone}:{q}:{kind}", const(1)), *leave[1:]]) for zone in sorted(combat)]
-            elif inputs is leave and effect == "modifyPowerToughness":
-                # -X/-X kills a creature in combat as it kills one at rest (CR 704.5f): a blocker
-                # stops blocking as one that dies of its damage does (`fallen`), an attacker of
-                # mine stops attacking (a blocked attacker: `blocked_attacker_shrinks`)
+            elif inputs is leave and (q != side or effect == "modifyPowerToughness"):
+                # a blocker is taken out of combat as one at rest is, and deals no damage; the creature it
+                # blocked stays blocked (CR 506.4, 509.1h). -X/-X kills a creature in combat as it kills one
+                # at rest (CR 704.5f): a blocker stops blocking as one that dies of its damage does
+                # (`fallen`), an attacker of mine stops attacking (a blocked one: `blocked_attacker_shrinks`)
                 variants += [(f"@{zone}:mine" if q == side else f":{zone}", [(f"{zone}:{q}:{kind}", const(1)), *leave[1:]])
                              for zone in (("atk", "blocking") if q == side else ("blocking",))]
             for suffix, taken in variants:

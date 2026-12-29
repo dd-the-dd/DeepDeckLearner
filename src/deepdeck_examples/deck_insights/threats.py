@@ -55,9 +55,19 @@ from ..deck_profile import (
 from ..dependency import LATE_TURN, assembled
 from ..effect_graph.cast_profile import parse_cost
 from .disruption import ONCE, disruption, hits, interacts, object_of, text_of
-from .plans import DeckRead, Piece, Plan, activates, read_deck, union, with_plans
+from .plans import (
+    DeckRead,
+    Piece,
+    Plan,
+    activates,
+    makes_mana,
+    read_deck,
+    relies,
+    union,
+    with_plans,
+)
 
-MODEL = 2
+MODEL = 3
 """Raise it when `harm` changes: every stored cell is then stale."""
 CLOCK = 2
 """Turns a body on the table takes to win: a removal used that much later still answers it."""
@@ -175,7 +185,7 @@ def _dead(effect: Mapping[str, Any], deck: DeckRead, plan: Plan) -> dict[str, fl
         elif kind == "uncast":
             off = piece.cheated and accepts
         elif kind == "activation":
-            off = accepts and piece.ability and activates(deck.by_name[piece.name], mana=not effect.get("sparesMana"))
+            off = accepts and piece.ability and relies(piece, deck.by_name[piece.name], mana=not effect.get("sparesMana"))
         elif kind == "castBan":
             off = piece.cast and accepts
         elif kind == "enterTriggers":
@@ -210,7 +220,7 @@ def _named(effect: Mapping[str, Any], deck: DeckRead, plan: Plan) -> dict[str, f
         elif kind == "nameCard":
             ok = bool(piece.yard or effect.get("anywhere"))
         elif kind == "activation":
-            ok = piece.ability and activates(deck.by_name[piece.name], mana=False)
+            ok = piece.ability and relies(piece, deck.by_name[piece.name], mana=not effect.get("sparesMana"))
         else:
             ok = piece.cast
         if ok:
@@ -299,7 +309,8 @@ def _dead_spells(effect: Mapping[str, Any], deck: DeckRead) -> dict[str, float]:
         elif kind == "landType":
             out[name] = _colour_screw(card, effect, deck)
         elif hits(where, obj) and "Creature" not in obj["types"]:
-            out[name] = float(activates(card, mana=not effect.get("sparesMana")))
+            spares = bool(effect.get("sparesMana"))
+            out[name] = float(activates(card, mana=not spares) and not (spares and makes_mana(card)))
     return {n: share for n, share in out.items() if share}
 
 
