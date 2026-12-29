@@ -260,6 +260,9 @@ class DeckLines:
         self.lines = list(lines)
         self.lands = frozenset(lands)
         self.tutors = list(tutors)
+        self._finds: defaultdict[str, frozenset[str]] = defaultdict(frozenset)
+        for tutor in self.tutors:
+            self._finds[tutor.card] |= tutor.finds
         self.costs = dict(costs or {})
         """Each card's mana value as cast (what a card found into my hand still costs)."""
         self.turns = turns
@@ -352,6 +355,12 @@ class DeckLines:
             odds = self._odds[key] = tuple(curve)
         return odds
 
+    def _findable(self, need: Need, library: Mapping[str, int]) -> Need:
+        """The need without the cards that would search the library for a copy it no longer holds."""
+        own = {w.card for w in need.ways if not w.finds and library.get(w.card, 0) > 0}
+        ways = tuple(w for w in need.ways if not w.finds or self._finds[w.card] & own)
+        return need if len(ways) == len(need.ways) else Need(ways, need.stays, need.binned)
+
     def _by(self, line: DeckLine, seen: Seen, turn: int) -> float:
         play, hand = Counter(seen.play), Counter(seen.hand)
         if line.family not in STAYING:
@@ -359,7 +368,7 @@ class DeckLines:
                 play.pop(card, None)  # the copies in play are counted already: this is the next one
         fixed: list[int] = []  # the mana of each piece at hand
         missing: list[Need] = []
-        for need in self._needs[line]:
+        for need in (self._findable(n, seen.library) for n in self._needs[line]):
             if any(seen.graveyard.get(c, 0) > 0 for c in need.binned):
                 continue
             there = next((w for w in need.ways if need.stays and not w.finds and play[w.card] > 0), None)

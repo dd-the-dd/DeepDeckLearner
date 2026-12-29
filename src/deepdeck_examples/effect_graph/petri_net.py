@@ -409,6 +409,11 @@ class PetriNet:
         while transition.id in self.transitions:
             n += 1
             transition.id = f"{base}#{n}"
+        # lists of its own: one shared by the variants of a move would take what is added to each of them (a card put
+        # on top of a library, a shuffle) once per variant
+        transition.inputs, transition.reads, transition.outputs, transition.guards, transition.resets, \
+            transition.transfers = (list(transition.inputs), list(transition.reads), list(transition.outputs),
+                                    list(transition.guards), list(transition.resets), list(transition.transfers))
         for place, _ in [*transition.inputs, *transition.reads, *transition.outputs]:
             if place not in self.places:
                 self.place(place, "resource")

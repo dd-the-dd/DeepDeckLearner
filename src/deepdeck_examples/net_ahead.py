@@ -127,6 +127,11 @@ class Ahead:
             left = max(0.0, each - spent) if running is not None else 0.0
             return left if job is running else left + each
 
+    def spent(self, job: Job) -> float:
+        """The seconds given to `job` so far, 0 while it waits for its turn."""
+        with self._turn:
+            return time.perf_counter() - job.began - job.held if job is self._running and job.began is not None else 0.0
+
     def think(self, thought: Callable[[Callable[[], bool]], None]) -> None:
         """Run `thought` when no job waits; it is given what says that it must stop."""
         with self._turn:
