@@ -211,9 +211,16 @@ def _free(costs: Any) -> bool:
     return bool(costs) and all(c.get("kind") == "payMana" and parse_cost(c.get("manaCost"))["total"] == 0 for c in costs)
 
 
+def _ordered(value: Any) -> Any:
+    """The same JSON, its keys sorted: a database gives them back in its own order, and the rows must not change."""
+    if isinstance(value, Mapping):
+        return {key: _ordered(value[key]) for key in sorted(value)}
+    return [_ordered(one) for one in value] if isinstance(value, (list, tuple)) else value
+
+
 class _Links:
     def __init__(self, card: Mapping[str, Any]) -> None:
-        self.card = card
+        self.card = card = _ordered(card)
         self.name = str(card.get("name"))
         self.rules = [r if isinstance(r, Mapping) else {} for r in card.get("rules") or []]
         self.rows: list[Row] = []
@@ -355,7 +362,8 @@ class _Links:
                     where = {"kind": "cardTypeContains", "value": BOARD[resource]}
                 return f"{_side(node_id)}:battlefield", where
             if resource == "counters":
-                return f"{_side(node_id)}:counters:{edge.get('counter') or node.get('counter') or 'any'}", where
+                named = edge.get("counter") or node.get("counter")  # (or a kind chosen in play)
+                return f"{_side(node_id)}:counters:{named if named and isinstance(named, str) else 'any'}", where
             return (f"{_side(node_id)}:{resource}" if resource else ""), where
 
         if kind == "moves":
@@ -609,7 +617,7 @@ def _links(card: Mapping[str, Any]) -> _Links:
     links.targeted()
     links.binned()
     links.unread = rest(links)
-    for mark, path, half in _halves(card):
+    for mark, path, half in _halves(links.card):
         part = _links({**half, "name": links.name})
         number = int(path[6:path.index("]")])
         for row in part.rows:

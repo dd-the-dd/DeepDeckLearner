@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import os
+import subprocess
+import sys
 from typing import Any
 
 from deepdeck_examples.deck_insights.card_links import card_links, unread_parts
@@ -121,3 +124,31 @@ def test_counters_it_arrives_with_and_life_paid_beside_a_card() -> None:
              {"kind": "exileCard", "where": {"kind": "colorContains", "value": "Blue"}, "zone": {"kind": "hand", "player": ME}}]
     free = _card({"kind": "keywordAbility", "ability": {"kind": "alternativeCost", "costs": costs}}, line="Instant")
     assert {r["hub"] for r in card_links(free) if r["arc"] == "take" and r["rule"] == 0} == {"me:life", "me:hand"}
+
+
+def _reordered(value: Any) -> Any:
+    if isinstance(value, dict):
+        return {key: _reordered(value[key]) for key in reversed(value)}
+    return [_reordered(one) for one in value] if isinstance(value, list) else value
+
+
+def test_the_order_of_the_keys_changes_nothing() -> None:
+    lands = {"kind": "countPermanents", "player": ME, "where": {"kind": "cardTypeContains", "value": "Land"}}
+    artifacts = {"kind": "compare", "left": {**lands, "where": {"kind": "cardTypeContains", "value": "Artifact"}}, "operator": ">=",
+                 "right": {"kind": "integer", "value": 3}}
+    tap = {"kind": "manaAbility", "activationCondition": artifacts, "costs": [], "effects": [
+        {"kind": "addMana", "amount": lands, "mana": "{C}", "player": ME}]}
+    chosen = {"kind": "activatedAbility", "effects": [{"kind": "drawCards", "count": {"kind": "integer", "value": 1}, "player": ME}], "costs": [
+        {"kind": "removeCounters", "permanent": {"kind": "self"}, "counter": {"kind": "decisionResult", "decisionId": "c"},
+         "count": {"kind": "integer", "value": 1}}]}
+    card = _card(tap, chosen, line="Land")
+    assert card_links(_reordered(card)) == card_links(card)
+    assert unread_parts(_reordered(card)) == unread_parts(card)
+    assert not [r["hub"] for r in card_links(card) if "{" in r["hub"]]
+
+
+def test_reading_a_card_loads_no_pilot_nor_client() -> None:
+    code = ("import sys, deepdeck_examples.deck_insights.card_links\n"
+            "print([m for m in sys.modules if m.startswith(('deepdeck_agent', 'deepdeck_examples.strategic', 'deepdeck_examples.alexios'))])")
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True, env={**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)})
+    assert done.stdout.strip() == "[]"

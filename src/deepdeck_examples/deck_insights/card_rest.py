@@ -249,6 +249,12 @@ def rest(links: Any) -> list[str]:
     return unread
 
 
+def _named(node: Mapping[str, Any]) -> str:
+    """The kind of counter; `any` when none is said or it is chosen in play."""
+    counter = node.get("counter")
+    return counter if counter and isinstance(counter, str) else "any"
+
+
 def _lifelink(node: Any, path: str) -> Iterator[str]:
     """Where a rule has, gives or puts lifelink; not where it only asks for it."""
     if isinstance(node, Mapping):
@@ -291,7 +297,7 @@ def _events(links: Any, find: _Where, i: int, event: Mapping[str, Any], path: st
             unread.append(f"event:{kind}")
             continue
         place, how, source = EVENTS[kind]
-        place = f"counters:{one.get('counter') or 'any'}" if place == "counters" else place
+        place = f"counters:{_named(one)}" if place == "counters" else place
         for side in find.sides(one.get("player") or moved.get("controller")):
             links.add(f"{side}:{place}", "triggers on", how, i, path or f"rules[{i}].event", filter=one.get("where") or moved.get("where"),
                       other=source and f"{side}:{source}")
@@ -393,7 +399,7 @@ def _effect(links: Any, find: _Where, i: int, path: str, kind: str, node: Mappin
         return True
     if kind in {"putCounters", "putEnteringCounters", "putCountersOnSource", "removeAllCounters"}:
         about = about or (["me"], "battlefield", None, True)
-        links.add(f"me:counters:{node.get('counter') or 'any'}", "consumes" if kind == "removeAllCounters" else "produces", kind, i, path,
+        links.add(f"me:counters:{_named(node)}", "consumes" if kind == "removeAllCounters" else "produces", kind, i, path,
                   amount=amount, **own(about))
         return True
     if kind in {"tap", "tapPermanent", "untap", "untapPermanent", "untapPermanents"}:
