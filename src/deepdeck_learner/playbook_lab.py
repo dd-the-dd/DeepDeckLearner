@@ -51,6 +51,7 @@ from deepdeck_examples.playbook.runtime import (
     PlaybookState,
 )
 from deepdeck_examples.playbook.sources import PlaybookCompiler, playbook_path
+from deepdeck_examples.session_errors import session_failure
 from deepdeck_examples.strategic_graph import STRATEGY_NODES
 
 from . import deck_legality
@@ -433,7 +434,7 @@ async def play_capture_game(engine_url: str, lab: LabSession, decks: Sequence[li
                     break
                 view = (await client.get(f"/game/sessions/{session_id}")).json()
                 state = view.get("state") or {}
-                if view.get("error") or (isinstance(state, Mapping) and (state.get("outcome") or str(
+                if session_failure(view) or (isinstance(state, Mapping) and (state.get("outcome") or str(
                         state.get("status", "")) in {"completed", "turnLimitReached", "abandoned"})):
                     stop = "gameOver"
                     break

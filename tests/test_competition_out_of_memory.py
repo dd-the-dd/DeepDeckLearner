@@ -9,7 +9,12 @@ import pytest
 from test_local_competitions import FakeManager, event, service
 
 from deepdeck_learner import competitions
-from deepdeck_learner.competitions import OUT_OF_MEMORY, CompetitionService, out_of_memory
+from deepdeck_learner.competitions import (
+    OUT_OF_MEMORY,
+    CompetitionService,
+    failure_reason,
+    out_of_memory,
+)
 
 Event = dict[str, Any]
 
@@ -135,3 +140,36 @@ def test_any_other_error_still_pauses_the_event(tmp_path: Path) -> None:
     _, manager, c, first = starved(tmp_path, "swiss", 6, "Engine failed", rounds=2)
     assert c["status"] == "paused" and c["error"] == "Engine failed" and len(manager.requests) == 1
     assert not out_of_memory(first)
+
+
+def group_log(*errors: Exception) -> list[str]:
+    """What a worker's log holds after an exception group: Python's own text of it."""
+    parts = "".join(
+        f"    +---------------- {i} ----------------\n    | Traceback (most recent call last):\n"
+        f'    |   File "runner.py", line 1, in run\n    | {type(e).__name__}{f": {e}" if str(e) else ""}\n'
+        for i, e in enumerate(errors, 1)
+    )
+    return (
+        "  + Exception Group Traceback (most recent call last):\n"
+        '  |   File "local_batch.py", line 1, in run\n'
+        f"  | ExceptionGroup: unhandled errors in a TaskGroup ({len(errors)} sub-exceptions)\n"
+        f"  +-+{parts[5:]}    +------------------------------------"
+    ).split("\n")
+
+
+def test_a_lack_of_memory_is_found_inside_an_exception_group(tmp_path: Path) -> None:
+    store, manager = service(tmp_path)
+    c = event("swiss", 4, parallel_matches=1, rounds=2)
+    store._save(c)
+    store.tick(c)
+    first = next(m for m in c["matches"] if m["status"] == "playing")
+    manager.jobs["1"].update(status="failed", exit_code=1, logs=group_log(MemoryError(), ValueError("late")))
+    store.tick(c)
+    assert out_of_memory(first) and first["attempts"][-1]["error"] == f"{OUT_OF_MEMORY} (MemoryError)"
+    assert c["status"] == "running"
+
+
+def test_a_failure_is_told_by_a_line_that_can_be_read() -> None:
+    assert failure_reason(group_log(ValueError("no such card"))) == ("ValueError: no such card", False)
+    assert failure_reason(["Traceback", "RuntimeError: the Engine left"]) == ("RuntimeError: the Engine left", False)
+    assert failure_reason(["    +------------------------------------"])[0] == "The local match stopped without a reason."

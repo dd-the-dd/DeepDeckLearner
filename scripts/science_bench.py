@@ -41,6 +41,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import line_agent_benchmark as lab  # noqa: E402
 
 from deepdeck_examples.forge_reference import ForgeReferenceAgent  # noqa: E402
+from deepdeck_examples.session_errors import engine_error, recovered_error  # noqa: E402
 from deepdeck_examples.stack_threat import payable_mana  # noqa: E402
 
 BENCH: dict[str, Any] = {
@@ -445,8 +446,8 @@ async def _play(spec: dict[str, Any]) -> dict[str, Any]:
                     view = (await client.get(f"/game/sessions/{session_id}")).json()
             finally:
                 await client.delete(f"/game/sessions/{session_id}")
-        if view.get("error"):
-            raise RuntimeError(str(view["error"])[:500])
+        if error := engine_error(view):
+            raise RuntimeError(error[:500])
         wall = time.monotonic() - started
         winner = _winner(view)
     finally:
@@ -465,6 +466,7 @@ async def _play(spec: dict[str, Any]) -> dict[str, Any]:
         **{k: v for k, v in spec.items() if k not in {"cache", "engineUrl"}},
         "result": 1.0 if winner == "batch-seat-1" else 0.0 if winner else 0.5,
         "turn": max(subject.turn, opponent.turn),
+        **({"recoveredError": gap} if (gap := recovered_error(view)) else {}),
         "mulligans": [subject.mulligans, opponent.mulligans],
         "decisions": len(subject.trace), "trace": subject.trace,
         "opponentTrace": hashlib.blake2s("".join(opponent.trace).encode(), digest_size=6).hexdigest(),

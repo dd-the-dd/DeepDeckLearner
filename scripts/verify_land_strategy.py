@@ -16,6 +16,7 @@ from deepdeck_agent import Decision, Game
 
 from deepdeck_examples.engine_targets import compatible_action
 from deepdeck_examples.forge_reference import ForgeReferenceAgent
+from deepdeck_examples.session_errors import session_failure
 from deepdeck_examples.strategic_graph import STRATEGY_GRAPH_IMPLEMENTATION
 from deepdeck_learner.dependencies import engine_binary
 from deepdeck_learner.runtime import hidden_process_options
@@ -102,8 +103,8 @@ async def exercise(client: httpx.Client) -> dict:
         report = None
         try:
             for _ in range(240):
-                if view.get("error"):
-                    raise RuntimeError(view["error"])
+                if error := session_failure(view):
+                    raise RuntimeError(error)
                 if selected_target:
                     enemy = next(
                         player for player in view["state"]["players"] if player["id"] == "p2"
