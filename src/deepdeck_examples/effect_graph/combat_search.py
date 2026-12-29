@@ -35,7 +35,7 @@ from .search import Step, marking_key
 from .win_share import BLOCKED, NATURAL, NO_LANDMARKS, Answer, Event, OutOfTime, Reading, WinShare
 
 FOLLOWED = 0.5
-"""The share of the time spent following the best blocks, against growing new ones."""
+"""The share of the time kept, at its end, for following the best blocks grown before."""
 
 
 @dataclass
@@ -223,22 +223,17 @@ class CombatSearch:
 
         seeds = [steps for steps, _ in seat._natural_block_sets(root, NO_LANDMARKS, seat._blocks)]
         grown = self._grown(root, moves, seeds, close, worth)
-        spent = followed = 0.0
-        looked = 0
-        more = True
+        began, looked, more = time.perf_counter(), 0, True
+        turn = float("inf") if self.end is None else began + (self.end - began) * (1 - FOLLOWED)
         while more or waiting:
-            began = time.perf_counter()
-            if more and (not waiting or followed * (1 - FOLLOWED) > spent * FOLLOWED or len(ends) < 2):
+            if more and (not waiting or looked <= len(seeds) or time.perf_counter() < turn):
                 more = next(grown, self) is None
                 looked += 1
                 if looked > len(seeds):
                     e.deadline = self.end
-                spent += time.perf_counter() - began
                 continue
             e.deadline = self.end
-            one = heapq.heappop(waiting)[2]
-            self._follow(one, root, tricks)
-            followed += time.perf_counter() - began
+            self._follow(heapq.heappop(waiting)[2], root, tricks)
 
     def _follow(self, one: _Set, root: dict[str, float], tricks: list[_Group]) -> None:
         """What the block is worth once my next attack is read too, over what the attacker may hold."""
