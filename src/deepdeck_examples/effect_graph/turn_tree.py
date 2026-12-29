@@ -542,7 +542,17 @@ def noeuds(n,k):
         for v in n.values(): yield from noeuds(v,k)
     elif isinstance(n,list):
         for v in n: yield from noeuds(v,k)
-INFINI=float("inf"); MOST_COPIES=10
+INFINI=float("inf")
+class Repliques:
+    """Les lancements d'un sort par nombre de copies payees, sans maximum: chacun est fait quand on le demande. Qui les lit s'arrete au
+    premier que le mana ne paie pas; chacun coute au moins un mana de plus que le precedent, donc il y en a un."""
+    def __init__(s,t: Any,une_de_plus: Any) -> None: s.faits=[t]; s.une_de_plus=une_de_plus
+    def __getitem__(s,n: int) -> Any:
+        while len(s.faits)<=n: s.faits.append(s.une_de_plus(len(s.faits)))
+        return s.faits[n]
+    def __iter__(s) -> Any:
+        n=0
+        while True: yield s[n]; n+=1
 COMPARE={">=":ge,">":gt,"<=":le,"<":lt,"==":eq}
 def contresort(c):
     """Lu dans les regles de la carte: ce qu'elle peut contrer, la taxe, les couts de remplacement. None: pas un contresort lance de la main."""
@@ -597,7 +607,7 @@ class TurnTree(_Base):
         s.lances={(q,c): X for q in("me","opponent") for c in s.contres[q] if (X:=sorted((t for t in s.net.transitions.values() if t.kind=="cast" and t.side==q and t.card==c and "x" in t.provenance and t.id in s.net.asks and t.id.startswith(f"cast:{q}:{c}:n")),key=lambda t:t.provenance["x"]))}
         for (q,c),t in list(s.lance.items()):                      # replique: un lancement par nombre de copies payees
             prix=next((parse_cost((a.get("cost") or {}).get("manaCost")) for r in s.cartes[q][c].get("rules") or [] if (a:=r.get("ability") or {}).get("kind")=="replicate"),None)
-            if prix and prix["total"] and t.id in s.net.asks and (q,c) not in s.lances: s.lances[q,c]=[t,*(s.replique(t,prix,n) for n in range(1,MOST_COPIES+1))]
+            if prix and prix["total"] and t.id in s.net.asks and (q,c) not in s.lances: s.lances[q,c]=Repliques(t,lambda n,t=t,prix=prix: s.replique(t,prix,n))
         for k,X in s.lances.items(): s.lance[k]=X[0]
     autre=staticmethod(lambda q:"opponent" if q=="me" else "me")
     combats=3
