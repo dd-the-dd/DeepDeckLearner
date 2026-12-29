@@ -1,0 +1,359 @@
+{
+ "cards": {
+  "Beseech the Mirror": {
+   "name": "Beseech the Mirror",
+   "typeLine": "Sorcery",
+   "manaCost": "{1}{B}{B}{B}",
+   "rules": [
+    {
+     "declaration": {
+      "additionalCosts": [
+       {
+        "condition": {
+         "kind": "selectionContains",
+         "selection": {
+          "decisionId": "additionalCostMode",
+          "kind": "decisionResult"
+         },
+         "value": "pay"
+        },
+        "else": [],
+        "kind": "conditional",
+        "then": [
+         {
+          "kind": "sacrificePermanent",
+          "permanent": {
+           "id": "additionalCostPermanent",
+           "kind": "chosenObject"
+          }
+         }
+        ]
+       }
+      ],
+      "decisions": [
+       {
+        "id": "additionalCostMode",
+        "kind": "chooseModes",
+        "maximum": 1,
+        "minimum": 1,
+        "options": [
+         "decline",
+         "pay"
+        ]
+       },
+       {
+        "candidates": {
+         "controller": {
+          "kind": "controllerOf",
+          "object": {
+           "kind": "self"
+          }
+         },
+         "kind": "permanents",
+         "where": {
+          "kind": "or",
+          "operands": [
+           {
+            "kind": "cardTypeContains",
+            "value": "Artifact"
+           },
+           {
+            "kind": "cardTypeContains",
+            "value": "Enchantment"
+           },
+           {
+            "kind": "isToken"
+           }
+          ]
+         }
+        },
+        "condition": {
+         "kind": "selectionContains",
+         "selection": {
+          "decisionId": "additionalCostMode",
+          "kind": "decisionResult"
+         },
+         "value": "pay"
+        },
+        "id": "additionalCostPermanent",
+        "kind": "chooseObjects",
+        "quantity": {
+         "kind": "exactly",
+         "value": {
+          "kind": "integer",
+          "value": 1
+         }
+        }
+       }
+      ],
+      "kind": "castingDeclaration"
+     },
+     "effects": [],
+     "keywordProvenance": {
+      "keyword": "bargain",
+      "parameters": {},
+      "part": 0,
+      "rulesSection": "702.166a",
+      "templateVersion": 1
+     },
+     "kind": "spellAbility",
+     "source": {
+      "kind": "self"
+     }
+    },
+    {
+     "effects": [
+      {
+       "candidates": {
+        "kind": "cards",
+        "where": null,
+        "zone": {
+         "kind": "library",
+         "player": {
+          "kind": "controllerOf",
+          "object": {
+           "kind": "self"
+          }
+         }
+        }
+       },
+       "id": "searchedCards",
+       "kind": "chooseCards",
+       "maximum": 1,
+       "minimum": 1,
+       "player": {
+        "kind": "controllerOf",
+        "object": {
+         "kind": "self"
+        }
+       }
+      },
+      {
+       "cards": {
+        "decisionId": "searchedCards",
+        "kind": "decisionResult"
+       },
+       "kind": "recordLibrarySearch",
+       "player": {
+        "kind": "controllerOf",
+        "object": {
+         "kind": "self"
+        }
+       }
+      },
+      {
+       "cards": {
+        "decisionId": "searchedCards",
+        "kind": "decisionResult"
+       },
+       "kind": "moveCards",
+       "to": {
+        "faceDown": true,
+        "kind": "exile",
+        "player": {
+         "kind": "ownerOf",
+         "object": {
+          "kind": "candidate"
+         }
+        }
+       }
+      },
+      {
+       "kind": "shuffleZone",
+       "zone": {
+        "kind": "library",
+        "player": {
+         "kind": "controllerOf",
+         "object": {
+          "kind": "self"
+         }
+        }
+       }
+      },
+      {
+       "condition": {
+        "choice": "bargain",
+        "kind": "castChoiceMade",
+        "spell": {
+         "kind": "self"
+        }
+       },
+       "else": [
+        {
+         "cards": {
+          "decisionId": "searchedCards",
+          "kind": "decisionResult"
+         },
+         "kind": "moveCards",
+         "to": {
+          "kind": "hand",
+          "player": {
+           "kind": "controllerOf",
+           "object": {
+            "kind": "self"
+           }
+          }
+         }
+        }
+       ],
+       "kind": "conditional",
+       "then": [
+        {
+         "additionalCostsApply": true,
+         "alternativeCostsAllowed": false,
+         "bind": "offeredCast",
+         "cards": {
+          "decisionId": "searchedCards",
+          "kind": "decisionResult"
+         },
+         "kind": "castAnyNumber",
+         "maximum": {
+          "kind": "integer",
+          "value": 1
+         },
+         "player": {
+          "kind": "controllerOf",
+          "object": {
+           "kind": "self"
+          }
+         },
+         "sourceZone": "exile",
+         "spellWhere": {
+          "kind": "compare",
+          "left": {
+           "kind": "manaValueOf",
+           "object": {
+            "kind": "candidate"
+           }
+          },
+          "operator": "<=",
+          "right": {
+           "kind": "integer",
+           "value": 4
+          }
+         },
+         "timing": {
+          "kind": "duringResolution"
+         },
+         "variableManaValue": {
+          "kind": "integer",
+          "value": 0
+         },
+         "where": {
+          "kind": "canBeCastAsSpell"
+         },
+         "withoutPayingManaCost": true
+        },
+        {
+         "condition": {
+          "binding": "offeredCast",
+          "kind": "bindingNotEmpty"
+         },
+         "else": [
+          {
+           "cards": {
+            "decisionId": "searchedCards",
+            "kind": "decisionResult"
+           },
+           "kind": "moveCards",
+           "to": {
+            "kind": "hand",
+            "player": {
+             "kind": "controllerOf",
+             "object": {
+              "kind": "self"
+             }
+            }
+           }
+          }
+         ],
+         "kind": "conditional",
+         "then": []
+        }
+       ]
+      }
+     ],
+     "kind": "spellAbility",
+     "source": {
+      "kind": "self"
+     }
+    }
+   ]
+  },
+  "Lotus Petal": {
+   "name": "Lotus Petal",
+   "typeLine": "Artifact",
+   "manaCost": "{0}",
+   "rules": [
+    {
+     "costs": [
+      {
+       "kind": "tap",
+       "object": {
+        "kind": "self"
+       }
+      },
+      {
+       "kind": "sacrificePermanent",
+       "permanent": {
+        "kind": "self"
+       }
+      }
+     ],
+     "effects": [
+      {
+       "kind": "addMana",
+       "mana": {
+        "amount": 1,
+        "kind": "chooseColor"
+       },
+       "player": {
+        "kind": "controllerOf",
+        "object": {
+         "kind": "self"
+        }
+       }
+      }
+     ],
+     "kind": "manaAbility",
+     "source": {
+      "kind": "self"
+     }
+    }
+   ]
+  },
+  "Mox Jet": {
+   "name": "Mox Jet",
+   "typeLine": "Artifact",
+   "manaCost": "{0}",
+   "rules": [
+    {
+     "costs": [
+      {
+       "kind": "tap",
+       "object": {
+        "kind": "self"
+       }
+      }
+     ],
+     "effects": [
+      {
+       "kind": "addMana",
+       "mana": "{B}",
+       "player": {
+        "kind": "controllerOf",
+        "object": {
+         "kind": "self"
+        }
+       }
+      }
+     ],
+     "kind": "manaAbility",
+     "source": {
+      "kind": "self"
+     }
+    }
+   ]
+  }
+ }
+}

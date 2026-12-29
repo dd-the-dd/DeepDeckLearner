@@ -8,20 +8,70 @@ block is a flag instead: a place read by the moves it changes, which adds no kin
 
 from __future__ import annotations
 
+import json
 from collections import defaultdict
 from collections.abc import Mapping
 from dataclasses import replace
 from typing import Any
 
+from .graph import other
 from .petri_build_stack import StackBuilder
-from .petri_ir import KEYWORD_COUNTERS, _is_type, _keywords, _own_entry, _untaps_entered
-from .petri_kinds import UNKNOWN_KINDS, in_play_places, power_of, toughness_of
+from .petri_ir import (
+    KEYWORD_COUNTERS,
+    _is_type,
+    _keyword_abilities,
+    _keywords,
+    _own_entry,
+    _untaps_entered,
+)
+from .petri_kinds import UNKNOWN_KINDS, in_play_places, owner_of, power_of, toughness_of
 from .petri_net import BIG_GUARD, ORDER, Expr, Guard, Least, Lin, Transition, Unless, const, tokens
 from .petri_turn import life_payable
-from .petri_zones import BATTLEFIELD_ZONES, IDLE_ZONES, PRIORITY_MOVES, sorcery_window
+from .petri_zones import (
+    BATTLEFIELD_ZONES,
+    IDLE_ZONES,
+    PRIORITY_MOVES,
+    SACRIFICE_ZONES,
+    sorcery_window,
+)
 
 INDESTRUCTIBLE = "indestructible"
 Kind = tuple[str, str]
+
+
+def _counted_entry(definition: Mapping[str, Any]) -> list[tuple[Mapping[str, Any], int]]:
+    """The +1/+1 (1) or -1/-1 (-1) counters a permanent always enters with, when their number is counted on the board."""
+    out = []
+    for rule in definition.get("rules") or []:
+        event = (rule.get("event") or {}) if isinstance(rule, Mapping) and rule.get("kind") == "replacementEffect" else {}
+        if event.get("kind") != "wouldEnterBattlefield" or (event.get("object") or {}).get("kind") != "self" or rule.get("condition"):
+            continue
+        for effect in rule.get("replacement") or []:
+            if isinstance(effect, Mapping) and effect.get("kind") == "putEnteringCounters" and \
+                    effect.get("counter") in {"+1/+1", "-1/-1"} and \
+                    any(k in repr(effect.get("count")) for k in ("'countCards'", "'countPermanents'")):
+                out.append((effect["count"], 1 if effect["counter"] == "+1/+1" else -1))
+    return out
+
+
+def _reads_places(count: Any) -> bool:
+    """Whether a number is only counts of what the net keeps, and numbers."""
+    if not isinstance(count, Mapping):
+        return False
+    if count.get("kind") in {"add", "multiply", "subtract"}:
+        left, right = count.get("left"), count.get("right")
+        return _reads_places(left) and _reads_places(right) and \
+            (count["kind"] != "multiply" or "integer" in {(left or {}).get("kind"), (right or {}).get("kind")})
+    return count.get("kind") == "integer" or count.get("kind") in {"countCards", "countPermanents"} and _of_types(count.get("where"))
+
+
+def _of_types(where: Any) -> bool:
+    """Whether a filter reads types and subtypes only."""
+    if not where:
+        return True
+    if where.get("kind") in {"and", "or"}:
+        return all(_of_types(o) for o in where.get("operands") or [])
+    return where.get("kind") in {"cardTypeContains", "subtypeContains"}
 
 
 def _effects_done(rule: Mapping[str, Any]) -> list[Mapping[str, Any]]:
@@ -130,6 +180,10 @@ class FlagsBuilder(StackBuilder):
         printed = {(q, kind) for (q, kind), info in self.net.kinds.items() if not info.get("blank") and
                    not info.get("token") and kind not in UNKNOWN_KINDS and
                    INDESTRUCTIBLE in _keywords(self.definition_of(q, kind, info) or {})}
+        made = {(q, name) for (q, key), name in self.token_kinds.items()  # a token whose maker says so (Marit Lage)
+                if any(isinstance(a, Mapping) and a.get("kind") == INDESTRUCTIBLE for a in json.loads(key).get("abilities") or [])}
+        printed |= {(q, kind) for (q, kind), info in self.net.kinds.items() if not info.get("blank") and info.get("token") and
+                    (owner_of(q, kind), str(info.get("card"))) in made}
         if not printed and not flagged:
             return
         waiting: dict[str, tuple[Transition, Kind]] = {}
@@ -141,6 +195,10 @@ class FlagsBuilder(StackBuilder):
                     t.transfers = kept
                     t.inputs = [(p, _without(w, spared)) for p, w in t.inputs]
                     t.outputs = [(p, _without(w, spared)) for p, w in t.outputs]
+            if spared := {p for p in t.provenance.get("destroysTokens", []) if self._kind_in(p) in printed}:
+                t.resets = [p for p in t.resets if p not in spared]
+                t.inputs = [(p, _without(w, spared)) for p, w in t.inputs]
+                t.outputs = [(p, _without(w, spared)) for p, w in t.outputs]
             kind = self._destroyed(t)
             if kind is None or kind not in printed and kind not in flagged:
                 continue
@@ -202,7 +260,8 @@ class FlagsBuilder(StackBuilder):
             return None
         target = str(t.provenance.get("target"))
         return next((k for p, _ in t.inputs if (k := self._kind_in(p)) is not None and k[1] == target
-                     and any(place.startswith(f"gy:{k[0]}") for place, _ in t.outputs)), None)
+                     and any(place.startswith((f"gy:{k[0]}", f"creaturesDied:{k[0]}") if self.net.kinds[k].get("token")
+                                              else f"gy:{k[0]}") for place, _ in t.outputs)), None)
 
     def own_entries(self) -> None:
         """"You may pay 2 life. If you don't, it enters tapped", "it enters tapped unless you control ..." (`_own_entry`):
@@ -244,6 +303,51 @@ class FlagsBuilder(StackBuilder):
                 if how == "life":
                     t.provenance = {**t.provenance, "tapped": name}
                 break
+
+    def counted_entries(self) -> None:
+        """"This enters with a +1/+1 counter on it for each creature card in your graveyard": each move that puts it onto
+        the battlefield puts as many as there are then, the cards the same move puts there (its costs) included, and
+        itself when it comes from there. Run once every move that puts a card onto the battlefield is made."""
+        for side in self.net.players:
+            for name, definition in sorted(self.definitions[side].items()):
+                for count, sign in _counted_entry(definition):
+                    if (side, name) not in self.net.kinds or not _reads_places(count):
+                        self.net.unclassified["entersWith:counters"] += 1
+                        continue
+                    amount = self._board_number(count, side)
+                    here = {f"{zone}:{side}:{name}" for zone in IDLE_ZONES}
+                    for t in self.net.transitions.values():
+                        if not any(p in here for p, _ in t.outputs) or \
+                                not any(p == f"perms:{side}" for p, _ in t.outputs) or any(p in here for p, _ in t.inputs):
+                            continue
+                        own = {f"gy:{side}", f"gy:{side}:{name}"}
+                        added = sum(c * (w.constant() or 0.0) for c, place, _ in amount.terms for p, w in t.outputs
+                                    if p == place and place.startswith("gy:"))
+                        gone = sum(c * (w.constant() or 0.0) for c, place, _ in amount.terms for p, w in t.inputs
+                                   if p == place and p not in own)
+                        n = Lin(amount.const + added - gone, amount.terms, floor=0.0)
+                        size = Lin(sign * n.const, tuple((sign * c, p, h) for c, p, h in n.terms), floor=0.0 if sign > 0 else -BIG_GUARD)
+                        t.outputs = [*t.outputs, (f"boost:{side}:{name}", size), (f"tough:{side}:{name}", size),
+                                     (self.net.place(f"{'ctr' if sign > 0 else 'mctr'}:{side}:{name}", "rule", side), n)]
+
+    def _board_number(self, count: Mapping[str, Any], side: str) -> Lin:
+        """A number `_reads_places` accepts, as the board stands before the permanent is there."""
+        kind = count.get("kind")
+        if kind == "integer":
+            return Lin(float(count.get("value") or 0))
+        if kind in {"add", "multiply", "subtract"}:
+            left, right = self._board_number(count["left"], side), self._board_number(count["right"], side)
+            if kind == "multiply":
+                by, n = (left.const, right) if not left.terms else (right.const, left)
+                return Lin(by * n.const, tuple((by * c, p, h) for c, p, h in n.terms))
+            by = -1.0 if kind == "subtract" else 1.0
+            return Lin(left.const + by * right.const, (*left.terms, *((by * c, p, h) for c, p, h in right.terms)))
+        read = {k: v for k, v in count.items() if k != "excludeSource"}
+        if kind == "countPermanents" or not count.get("allPlayers"):
+            found = [self.quantity(read, side)]
+        else:
+            found = [self.quantity({**read, "allPlayers": False}, q) for q in self.net.players]
+        return Lin(sum(n.const for n in found if isinstance(n, Lin)), tuple(t for n in found if isinstance(n, Lin) for t in n.terms))
 
     def enters_tapped(self) -> None:
         """"Creatures your opponents control enter tapped" (`permanentsEnterTapped`, CR 614.13):
@@ -325,6 +429,48 @@ class FlagsBuilder(StackBuilder):
                     inputs=[(place, const(1)), (f"tapped:{side}:{kind}", there)],
                     outputs=[(self.net.place(f"{'new' if sick else 'bf'}:{side}:{kind}", "card", side), there)],
                     provenance={"card": name, "ability": index, "path": f"rules[{index}]", "owes": place}))
+
+    def annihilators(self) -> None:
+        """Annihilator N (CR 702.86a): as it attacks, the defending player sacrifices N permanents, their choice, before
+        blocks (`annihilated:side`, N per attacker). Everything but the other attacks waits. A creature kind and zone, or
+        another card, per move; in one order of them (`annihilatedAt:`), since they leave together."""
+        asked: set[str] = set()
+        for t in list(self.net.transitions.values()):
+            info = self.net.kinds.get((str(t.side), t.id.split(":", 2)[2])) if t.kind == "attack" and t.id.count(":") >= 2 else None
+            if info is None or info.get("blank") or info.get("token"):
+                continue
+            printed = _keyword_abilities(self.definition_of(str(t.side), t.id.split(":", 2)[2], info) or {})
+            count = sum(float((a.get("quantity") or {}).get("value") or 0) for a in printed if a.get("kind") == "annihilator")
+            if count:
+                foe = other(str(t.side))
+                t.outputs = [*t.outputs, (self.net.place(f"annihilated:{foe}", "rule", foe), const(count))]
+                asked.add(foe)
+        for side in sorted(asked):
+            owed = f"annihilated:{side}"
+            base = Transition(owed, "sacrifice", side, None, f"{side} sacrifices a permanent", inputs=[(owed, const(1))])
+            waits = Guard(owed, "<=", const(0), ORDER)
+            for t in self.net.transitions.values():
+                if not t.urgent and t.kind != "attack":
+                    t.guards = [*t.guards, waits]
+            cards = self.own_card_sacrifices(base, side, "", None, False)
+            for move in cards:
+                move.inputs = [*move.inputs, (f"perms:{side}", const(1))]
+            moves = [m for m in (*self.own_sacrifices(base, side, "", None, False, counted=False), *cards)
+                     if all(p in self.net.places for p, _ in m.inputs)]
+            before = [self.net.place(f"annihilatedAt:{side}:{n}", "rule", side) for n in range(len(moves))]
+            holds = [next(p for p, _ in m.inputs if p.split(":", 1)[0] in SACRIFICE_ZONES) for m in moves]
+            for n, move in enumerate(moves):
+                move.outputs = [*move.outputs, (before[n], const(1))]
+                # what is left to choose from, this one and those after it, covers what is still owed
+                move.guards = [*move.guards, *(Guard(turn, "<=", const(0), ORDER) for turn in before[n + 1:]),
+                               Guard(owed, "<=", Lin(0.0, tuple((1.0, p, False) for p in holds[n:])), ORDER)]
+                self.net.add(move)
+            self.net.add(Transition(f"{owed}:none", "clear", side, None, f"{side} has nothing left to sacrifice", urgent=True,
+                                    guards=[Guard(owed, ">=", Lin(1.0, tuple((1.0, p, False) for p in holds)))],
+                                    inputs=[(owed, const(1))]))
+            for turn in before:
+                self.net.add(Transition(f"{turn}:done", "clear", side, None, f"{side}'s sacrifices are made", urgent=True,
+                                        guards=[Guard(owed, "<=", const(0)), Guard(turn, ">=", const(1))], resets=before))
 
     def triggered_untaps(self) -> None:
         """What a trigger untaps ("whenever you cast a green spell, you may untap this creature", "whenever you cast a

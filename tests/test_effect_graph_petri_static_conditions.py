@@ -75,6 +75,6 @@ def test_the_abolisher_stops_the_opponent_on_its_controller_s_turn_alone(active:
 
 
 def test_a_condition_the_net_does_not_read_is_reported() -> None:
-    assert built(["Trinisphere"], []).unclassified["staticCondition:not"] == 1
+    assert not built(["Trinisphere"], []).unclassified["staticCondition:not"]  # (its untapped copies are counted)
     assert built(["Fireblade Charger"], []).unclassified["staticCondition:objectMatchesFilter"] == 1
     assert not any(k.startswith("staticCondition") for k in built(["Elvish Reclaimer", "Bloodghast"], ["Grand Abolisher"]).unclassified)

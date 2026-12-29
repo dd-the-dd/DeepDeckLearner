@@ -348,6 +348,7 @@ class CombatBuilder(AbilitiesBuilder):
                     gone["creatures"].append(place)
                     if made or info.get("token") or not info.get("cardCopy"):
                         t.resets.append(place)
+                        t.provenance = {**t.provenance, "destroysTokens": [*t.provenance.get("destroysTokens", []), place]}
                     else:
                         owner = owner_of(q, kind)
                         gone[f"gy:{owner}"].append(place)

@@ -14,7 +14,7 @@ from . import numbers
 from .graph import other
 from .petri_build_core import _counters_entered_with
 from .petri_build_legends import LegendsBuilder
-from .petri_build_wards import WardsBuilder
+from .petri_build_locks import LocksBuilder
 from .petri_ir import (
     _animation,
     _counter_lock,
@@ -44,7 +44,7 @@ from .petri_turn import add_control_net
 from .petri_zones import COMBAT_ZONES
 
 
-class NetBuilder(WardsBuilder, LegendsBuilder):
+class NetBuilder(LocksBuilder, LegendsBuilder):
     """Compiles two decklists (with their Engine `rules`) into a `PetriNet`, through the v1 graph."""
 
     def graveyards_exiled(self) -> None:
@@ -281,6 +281,7 @@ class NetBuilder(WardsBuilder, LegendsBuilder):
         self.exiled_first()
         self.damage_dealt()
         self.own_entries()
+        self.counted_entries()
         self.enters_attached()
         self.owed_picks_first()
         self.player_protection()
@@ -313,6 +314,7 @@ class NetBuilder(WardsBuilder, LegendsBuilder):
         self.countered_triggers()
         self.attach_at_once()
         self.untaps_at_once()
+        self.annihilators()
         self.symbol_ways()
         self.colors_spent_counters()
         self.sunbursts()
@@ -349,6 +351,10 @@ class NetBuilder(WardsBuilder, LegendsBuilder):
         self.mana_kept()
         self.searches_forgotten()
         self.counter_locks()
+        self.locks()
+        self.untap_locks()
+        self.draw_locks()
+        self.sources_in_play()
         self.legend_arrivals()
         self.stack_waits()
         self.draws_atomic()

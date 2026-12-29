@@ -1427,9 +1427,9 @@ class AbilitiesBuilder(CastsBuilder):
         return self._nth(f"drawnThisTurn:{side}", n)
 
     def turn_draws(self) -> None:
-        """The place that counts a player's cards drawn this turn, for the triggers on the Nth one (`nth_draws`). Run
-        before the turn is built, whose first step empties it."""
-        for side, _ in self.nth_draws.values():
+        """The place that counts a player's cards drawn this turn, for the triggers on the Nth one (`nth_draws`) and the
+        limits (`counted_draws`). Run before the turn is built, whose first step empties it."""
+        for side in sorted({side for side, _ in self.nth_draws.values()} | self.counted_draws):
             self.net.place(f"drawnThisTurn:{side}", "counter", side, conserved=False)
 
     def _other_face(self, t: Transition, side: str, name: str, how: str) -> list[Transition]:
@@ -1492,7 +1492,7 @@ class AbilitiesBuilder(CastsBuilder):
                 continue
             fed = [(place, Least(weight, self._nth_draw(place)) if place in self.nth_draws else weight)
                    for place, weight in self.signal(f"cardDrawn:{t.side}")]
-            if any(q == t.side for q, _ in self.nth_draws.values()):
+            if t.side in self.counted_draws or any(q == t.side for q, _ in self.nth_draws.values()):
                 t.outputs.append((f"drawnThisTurn:{t.side}", const(1)))
             if not {p for p, _ in fed} & {p for p, _ in t.outputs}:
                 t.outputs += fed
