@@ -122,6 +122,9 @@ KEPT_NETS, KEPT_TRANSITIONS = 3, 15_000
 LARGE = 14_000
 """The transitions a net has at most with cards that were not seen (an opponent's creature that only two can block
 has a transition per pair of mine: 70,000 were met, 600 MB, against 7,000 for a usual net)."""
+FULL = 60_000
+"""The transitions a net of the cards seen has at most while it is built: beyond, it takes gigabytes to make and
+minutes to read, and the nets of the cards at hand are played on instead (`NetValueAgent._at_hand`)."""
 GUESSES = 2
 SURE = 0.25
 """A deck is guessed from this probability on (the decks that share its list counted with it)."""
@@ -247,19 +250,30 @@ class _TreePlanner(AdversarialPlannerAgent):
         """By assumed decks: how many of them the net has room for, once it was too large with more."""
         self._place: dict[int, int] = {}
         """By card (its id; the decks keep them): 0 it was seen, else the rank of the assumed deck it is from."""
+        self._refused: list[tuple[frozenset[tuple[str, str]], int]] = []
+        """The cards (and the known depth) of the nets that went over `FULL`: with more cards they would again."""
 
     def _built(self, deck: Sequence[Mapping[str, Any]], mine: Sequence[Mapping[str, Any]],
                seen: Sequence[Mapping[str, Any]], depth: int, most: int | None = None) -> Any:
         """The net; one too large to search is made again with the likeliest deck only, or the cards seen. The build
-        stops at twice the size: finished, such a net took a gigabyte only to be refused."""
+        stops at twice the size: finished, such a net took a gigabyte only to be refused. With the cards seen alone it
+        stops at `FULL`, and `NetTooLarge` is raised."""
         decks = tuple(d.id for d in self.assumed)
         limit = self._limits.get(decks, len(decks))
         while True:
             cards = [c for c in seen if self._place.get(id(c), 0) <= limit]
             guessed = limit > 0 and any(self._place.get(id(c), 0) for c in cards)
             built = None
+            there = frozenset((zone, str(c.get("name"))) for zone, part in (("deck", deck), ("mine", mine), ("seen", cards))
+                              for c in part)
+            if not guessed and any(less <= there and known <= depth for less, known in self._refused):
+                raise NetTooLarge(most or FULL)
             with contextlib.suppress(NetTooLarge):
-                built = super()._built(deck, mine, cards, depth, 2 * LARGE if guessed else most)
+                built = super()._built(deck, mine, cards, depth, 2 * LARGE if guessed else most or FULL)
+            if built is None and not guessed:
+                self._refused.append((there, depth))
+                gc.collect()
+                raise NetTooLarge(most or FULL)  # (a new one: the first holds the unfinished net by its traceback)
             if built is not None and (not guessed or len(built[0].transitions) <= LARGE):
                 return built
             limit = self._limits[decks] = min(limit - 1, 1) if built is not None else 0

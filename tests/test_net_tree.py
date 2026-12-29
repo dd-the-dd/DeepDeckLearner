@@ -23,6 +23,7 @@ from deepdeck_examples.local_batch import _tree_variant, number_copies, runner_k
 from deepdeck_examples.net_adversary import AdversarialPlannerAgent
 from deepdeck_examples.net_playouts import PRIOR, trust
 from deepdeck_examples.net_tree import (
+    FULL,
     KEPT_NETS,
     KEPT_TRANSITIONS,
     LARGE,
@@ -154,6 +155,28 @@ def test_a_net_too_large_is_made_with_fewer_guessed_cards(size: int, names: str,
     assert made[-1] == names and len(made) <= 2
     planner._built([], [], seen, 1)
     assert made[-1] == names and len(made) <= 3  # (what was too large is not tried again)
+
+
+def test_a_net_of_the_cards_seen_has_a_limit_too(monkeypatch: pytest.MonkeyPatch) -> None:
+    asked: list[tuple[int, int | None]] = []
+
+    def build(self: Any, deck: Any, mine: Any, seen: Any, depth: int, most: int | None = None) -> Any:
+        asked.append((len(deck), most))
+        if len(deck) > 1:
+            raise NetTooLarge(most)
+        return SimpleNamespace(transitions=range(1)), None
+
+    monkeypatch.setattr(AdversarialPlannerAgent, "_built", build)
+    planner = TurnTreeAgent(Quiet()).planner
+    deck, seen = [{"name": "a"}, {"name": "b"}], [{"name": "c"}]
+    with pytest.raises(NetTooLarge):
+        planner._built(deck, [], [], 1)
+    assert asked == [(2, FULL)]
+    with pytest.raises(NetTooLarge):  # (it would only be larger with one card more)
+        planner._built(deck, [], seen, 1)
+    assert len(asked) == 1
+    planner._built(deck[:1], [], seen, 1)  # the cards at hand
+    assert asked[-1] == (1, FULL)
 
 
 def test_a_net_stops_growing_at_its_most() -> None:
