@@ -317,7 +317,7 @@ class Relaxation:
     # -- the relaxed planning graph
 
     def _fires_allowed(self, c: _Compiled, hi: Mapping[str, float], lo: Mapping[str, float],
-                       fired: int) -> int:
+                       fired: float) -> float:
         return self._try(c, hi, lo, fired)[0]
 
     def _try(self, c: _Compiled, hi: Mapping[str, float], lo: Mapping[str, float],
