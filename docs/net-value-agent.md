@@ -352,7 +352,11 @@ planned and not.
 
 ## Which decision does what
 
-- **Attackers, blockers:** the plan's declaration, else the best line's.
+- **Attackers, blockers:** the plan's declaration, else the best line's. Playbook v5 never takes them from a plan: it
+  reads the declaration afresh with all of its time (`effect_graph/combat_search.py`). Sets of attackers or of blocks
+  grow one creature at a time, the best first, until the clock stops it or every set was read. A set is worth where
+  the combat leads against the defender's best block, then the other side's next attack; blocks that end the same are
+  told apart by what is lost. An attacker blocked by several creatures divides its damage the way that serves it best.
 - **Priority:** a planned move is played as above. With no plan, Playbook v2 names its action first; it stands while the best line that starts
   with it is within the margin (one point of P(win)) of the best line of all. The horizon is
   short, so a move that changes neither combat nor a line is worth the same as a pass here, and
@@ -418,7 +422,10 @@ decision's explanation:
 
 - One answer per scenario: never an instant in my turn and another move on theirs.
 - The opponent's draw for its turn is not counted in the chance that it holds a card.
-- My tricks after blocks, and the opponent's tricks after my blocks, are not lines.
+- My tricks after blocks, and the opponent's tricks after my blocks, are weighed by Playbook v5 only, when it declares.
+  They are cards really held, or that the opponent holds by their odds; attacking to make it fear one I do not hold
+  (a bluff) is not weighed. It would be: the defender picks its block before the `BLOCKED` window.
+- In a plan made in the main phase and in the playouts, the attack is still nobody or everybody.
 - No plays after my combat when the decision is made before it.
 - A card spent for nothing is worth the same as a pass unless `development` is on.
 - A line's odds count mana without its colours; a condition on another permanent ("as long as you

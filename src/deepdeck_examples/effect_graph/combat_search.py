@@ -174,7 +174,7 @@ class CombatSearch:
     # -- my blocks
 
     def _block(self, root: dict[str, float], holdings: Holdings | None, sets: list[_Set]) -> None:
-        e, net = self.e, self.e.net
+        e = self.e
         seat = e.seat(e.opponent)
         moves = seat._able_blocks(seat._blocks, root)
         tricks = self.s._answers(e.opponent, root, holdings, (BLOCKED,))
@@ -193,7 +193,11 @@ class CombatSearch:
             known = ends.get(key := (marking_key(end), len(tricks) and marking_key(declared)))
             if known is None:
                 line = Line((), root, e.label(steps) or "no block", value=value, taken=value)
+                # (what is known until it is followed, should the clock stop here)
+                line.scenarios = [Scenario(1, None, 1.0, value, Reading(
+                    value, [Event(e.player, "block", line.label, steps)], True, value), probability=1.0)]
                 ends[key] = one = _Set(steps, declared, value, line, (end, start))
+                sets.append(one)
                 heapq.heappush(waiting, (-value, next(count), one))
             return value
 
@@ -209,7 +213,6 @@ class CombatSearch:
                 continue
             one = heapq.heappop(waiting)[2]
             self._follow(one, root, tricks)
-            sets.append(one)
             followed += time.perf_counter() - began
 
     def _follow(self, one: _Set, root: dict[str, float], tricks: list[_Group]) -> None:
