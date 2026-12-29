@@ -36,6 +36,7 @@ import { PIXI_LABELS } from './pixiLabels';
 import { useIdleControls } from './idleControls';
 import { gameLogEntries } from './gameLog';
 import OpponentPlayPanel from './OpponentPlayPanel';
+import { controlledDecision, decidingPlayerId } from './playerControl';
 import SideboardScreen, { matchScoreLabel, noSideboardNote, sideboardDecision } from './SideboardScreen';
 import {
   cardOrderLegend,
@@ -866,7 +867,9 @@ export default function LocalPixiRenderer({ flags, deckSelections, cardCatalog: 
     if (isReplay) return null;
     const choice = combatDamageChoice(projection);
     const owner = (projection.actions ?? []).find((action: any) => action?.kind === "assignCombatDamage")?.playerId;
-    return choice && (!seatPlayerId || !owner || owner === seatPlayerId) ? choice : null;
+    // The seat also assigns the damage of the player it controls.
+    const decides = [owner, decidingPlayerId(projection.decision)].includes(seatPlayerId);
+    return choice && (!seatPlayerId || !owner || decides) ? choice : null;
   }, [isReplay, projection, seatPlayerId]);
   const [damagePlan, setDamagePlan] = useState<DamagePlan | null>(null);
   useEffect(() => {
@@ -977,7 +980,7 @@ export default function LocalPixiRenderer({ flags, deckSelections, cardCatalog: 
   const passTurnRun = useRef<QuickPlayRun | null>(null);
   const [quickPlay, setQuickPlay] = useState({ passTurn: false, tick: 0 });
   const localDecision = !isReplay && (projection.players ?? []).some(
-    (player: any) => player.key === projection.decision?.playerId && player.role === "human",
+    (player: any) => player.key === decidingPlayerId(projection.decision) && player.role === "human",
   );
   const quickPlayControls = useMemo(() => isReplay ? {} : {
     canPassTurn: quickPlay.passTurn || Boolean(
@@ -1479,9 +1482,11 @@ export default function LocalPixiRenderer({ flags, deckSelections, cardCatalog: 
     : undefined;
 
   const waitingFor = !isReplay && !projection.state?.outcome && view.decision?.playerId
-    && view.decision.playerId !== (controlledPlayerId ?? localPlayerKey)
-    ? (projection.players ?? []).find((player: any) => player.key === view.decision?.playerId)?.name ?? "the other player"
+    && decidingPlayerId(view.decision) !== (controlledPlayerId ?? localPlayerKey)
+    ? (projection.players ?? []).find((player: any) => player.key === decidingPlayerId(view.decision))?.name ?? "the other player"
     : "";
+  // One player answering for another: said to the seat that answers, to the one that waits and to a replay.
+  const control = projection.state?.outcome ? null : controlledDecision(view);
   // One place for every decision the player makes, in the order they arise.
   const damageLeft = damagePlan ? damagePlan.total - assignedDamage(damagePlan) : 0;
   const damageLeftover = damagePlan ? leftoverRecipient(damagePlan) : null;
@@ -1644,7 +1649,8 @@ export default function LocalPixiRenderer({ flags, deckSelections, cardCatalog: 
       </label>)}
       <div><button type="submit" disabled={!breakpointActionId}>Confirmer</button></div>
     </form>}
-    {waitingFor && <p className="pixi-decision-waiting" role="status">Waiting for {waitingFor}…</p>}
+    {waitingFor && <p className="pixi-decision-waiting" role="status">Waiting for {waitingFor}{control ? `, who decides for ${control.other}` : ""}…</p>}
+    {!waitingFor && control && <p className="pixi-decision-waiting" role="status">You decide for {control.other}.</p>}
   </>;
   const dock = dockContent && hasDockContent(dockContent) ? dockContent : null;
 
@@ -1652,6 +1658,7 @@ export default function LocalPixiRenderer({ flags, deckSelections, cardCatalog: 
   return <div className={`local-pixi-layer${isReplay ? " watch-dock-below" : ""}${idleControls.idle ? " controls-idle" : ""}`} style={toolbarStyle} {...idleControls.handlers}>
     {controlsHost && createPortal(<>
       {playbackControls}
+      {isReplay && control && <span className="replay-player-control" role="status">{control.decider} decides for {control.other}</span>}
       {isReplay && onSpectatorPerspectiveChange && <SpectatorPerspective view={view} value={spectatorPerspective ?? 'global'} onChange={onSpectatorPerspectiveChange} compact />}
       {isReplay && <BroadcastViewControls value={broadcastView} onChange={chooseBroadcastView} presets={pixi.BROADCAST_PRESETS ?? {}} settingKeys={pixi.BROADCAST_SETTING_KEYS ?? []} />}
       <MatchSoundControls state={soundState} />
