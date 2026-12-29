@@ -49,13 +49,14 @@ def test_the_germ_dies_when_the_equipment_moves_on() -> None:
     assert after["tough:me:Bear"] == 4 and after["creaturesDied:me"] == 1 and after["creatures:me"] == 1
 
 
-def test_another_way_to_put_it_there() -> None:
-    net, marking = position("Batterskull", "Stoneforge Mystic", hand="Batterskull")
-    marking |= {"bf:me:Stoneforge Mystic": 1, "creatures:me": 1, "perms:me": 1}
-    puts = [t for t in net.enabled_transitions(marking) if t.card == "Stoneforge Mystic" and t.provenance.get("picks") == "Batterskull"]
+def test_an_effect_that_puts_it_there_from_the_hand() -> None:
+    net, marking = position("Batterskull", "Nahiri, the Lithomancer", hand="Batterskull")
+    marking |= {"bf:me:Nahiri, the Lithomancer": 1, "loyalty:me:Nahiri, the Lithomancer": 3,
+                "once:me:Nahiri, the Lithomancer": 1, "perms:me": 1}
+    puts = [t for t in net.enabled_transitions(marking) if t.card == "Nahiri, the Lithomancer" and t.provenance.get("picks") == "Batterskull"]
     assert puts
     after = net.settle(net.fire(marking, puts[0]))
-    assert after[f"tough:me:{GERM}"] == 4 and after["creatures:me"] == 2
+    assert after[f"tough:me:{GERM}"] == 4 and after["creatures:me"] == 1 and after[f"carry:me:Batterskull:{GERM}"] == 1
 
 
 def test_the_card_it_returns_wears_it() -> None:
