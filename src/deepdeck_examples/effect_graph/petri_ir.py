@@ -59,13 +59,25 @@ def _definition(card: Mapping[str, Any]) -> Mapping[str, Any]:
     return definition if isinstance(definition, Mapping) else card
 
 
+def _entry_copies(deck: Sequence[Mapping[str, Any]]) -> Callable[[Mapping[str, Any]], int]:
+    """How many copies an entry of a list stands for. A decklist has one entry per card, with its `quantity`; the
+    Engine deals one entry per copy, each with the whole quantity: there, a card with several copies is repeated."""
+    def key(card: Mapping[str, Any]) -> tuple[str, str]:
+        return str(_definition(card).get("name")), str(card.get("section", card.get("isSideboard")))
+
+    entries = Counter(key(card) for card in deck)
+    several = [card for card in deck if int(card.get("quantity") or 1) > 1]
+    dealt = bool(several) and all(entries[key(card)] >= int(card.get("quantity") or 1) for card in several)
+    return lambda card: 1 if dealt else max(1, int(card.get("quantity") or 1))
+
+
 def _main_deck(deck: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
-    out = []
+    out, copies = [], _entry_copies(deck)
     for card in deck:
         if card.get("isSideboard") or str(card.get("section", "main")) in {"sideboard", "considering"}:
             continue
         definition = paid_as_it_resolves(separate_modes(with_own_subtypes(_definition(card))))
-        out += [definition] * max(1, int(card.get("quantity") or 1)) if "quantity" in card else [definition]
+        out += [definition] * copies(card)
     return out
 
 
@@ -74,8 +86,9 @@ def _wished(deck: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
     the game", Burning Wish), one entry per copy; those of a sideboard card one of them takes, too."""
     from .cast_profile import _walk, matches
 
+    copies = _entry_copies(deck)
     side = [with_own_subtypes(_definition(c)) for c in deck if (c.get("isSideboard") or str(c.get("section", "main")) == "sideboard")
-            and _definition(c).get("name") for _ in range(max(1, int(c.get("quantity") or 1)))]
+            and _definition(c).get("name") for _ in range(copies(c))]
     if not side:
         return []
     taken: list[Mapping[str, Any]] = []

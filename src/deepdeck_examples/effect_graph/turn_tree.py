@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 from math import comb
+from random import Random
 from typing import Any
 from zlib import crc32
 
@@ -74,11 +75,12 @@ class Partie:
     """Une partie jouee tour par tour. Un tour coupe par le temps (`OutOfTime`) se rejoue depuis son debut (les tables gardent ce
     qui est lu); les tours finis restent. `ouvre()`: la position ou mon coup est joue, et l'ordre des bibliotheques."""
     def __init__(s,arbre: Any,root: Any,ouvre: Any,tours: int,tient: bool=False) -> None:
-        s.arbre=arbre; s.root=root; s.ouvre=ouvre; s.tours=tours; s.tient=tient; s.m=None; s.ordre={}; s.base=None; s.qui=(); s.bouts=[]; s.finie=False; s.etapes=[]; s.ordres=[]; s.jouees=[]; s.depart=None
+        s.arbre=arbre; s.root=root; s.ouvre=ouvre; s.tours=tours; s.tient=tient; s.m=None; s.ordre={}; s.base=None; s.qui=(); s.bouts=[]; s.finie=False; s.etapes=[]; s.ordres=[]; s.jouees=[]; s.depart=None; s.fonce=None
     def avance(s) -> bool:
         """Joue un tour de plus. Rend si la partie continue."""
         if s.finie: return False
-        a=s.arbre; a.root=s.root; a.tient=s.tient and not s.bouts
+        a=s.arbre; a.root=s.root; a.tient=s.tient and not s.bouts; a.fonce=s.fonce==len(s.bouts)   # `fonce`: le tour ou je joue tout, pour gagner la
+        if a.fonce: a.gout={}; a.passees=set()
         a.jouees=set()
         if s.m is None:
             a.base=None; m,ordre=s.ouvre(); base=a.base or a.anonymes(m)
@@ -86,6 +88,7 @@ class Partie:
         a.base=s.base; q=s.qui[len(s.bouts)]
         if a.e.where(s.m)[0]!=q: s.finie=True; s.bouts=s.bouts or [s.m]; return False
         ordre={k:list(v) for k,v in s.ordre.items()}; m=a.nomme(a.tour(q,s.m,s.root,ordre))
+        if a.fonce: a.fonce=False; a.apprend(a.e.result(m,"me")==1)
         a.note(s.root,m,"me"); s.ordres.append(s.ordre); s.jouees.append(a.jouees); s.m,s.ordre=m,ordre; s.bouts.append(m); k=len(s.bouts)
         s.finie=k>=s.tours or k>=len(s.qui) or a.e.result(m,"me") is not None or a.e.where(m)[0]!=s.qui[k]
         return not s.finie
@@ -115,6 +118,7 @@ class Suivie(Partie):
 
 class _Base:
     def __init__(s,e,compte): s.e=e; s.vus={}; s.compte_de=None; s.tient=False; s.net=e.net; s.c=compte; s.notes={}; s.coups={}; s.trace=None; s.coince=None; s.base=None; s.dus=[t for t in s.net.transitions.values() if (t.kind in('delve','discard','putBack') or t.provenance.get('owes')) and not t.urgent]; s.tirs=[t for t in s.net.transitions.values() if t.kind=='draw' and not {'digs','gives','exiles'}&set(t.provenance)]; s.legendes=[t for t in s.dus if t.provenance.get("legend")]; s.exils=s.carte_exils(); s.fouilles=s.carte_fouilles(); s.dons,s.offertes=s.carte_dons()
+    fonce=False   # mon tour joue jusqu'au bout (`TurnTree.fougue`)
     jouees: set[Any]=set()   # les cartes jouees (sorts, capacites activees) dans le tour en cours (`Partie.jouees`)
     root: Any={}   # la position d'ou les parts se comptent (posee par `suite` et `Partie`)
     noms: dict[tuple[str,str],str]={}   # (joueur, carte) -> la place du nom que cette carte choisit si elle entre plus tard
@@ -270,7 +274,7 @@ class _Base:
                 if not s.net.enabled(m,t): continue
                 c=s.net.settle(s.net.fire(m,t))
                 if s.net.waiting(c): c=s.net.resolve_held(c)
-                L.append((s.note(s.root,c,q),t.kind=="cast",t.id,c))
+                L.append(((t.kind=="cast",s.elan(m,c,q)+s.envie(t.id)) if s.fonce else s.note(s.root,c,q),t.kind=="cast",t.id,c))
             s.c["cartes donnees"]+=1
             return max(L,key=lambda x:x[:3])[3] if L else None
         r=next((p for p,v in m.items() if v>=1 and p in s.dons),None)
@@ -279,7 +283,7 @@ class _Base:
         if une.provenance["source"]=="random":
             L=[c for c in sorted(T) for _ in range(int(m.get(f"gy:{q}:{c}",0)))]
             if not L: return s.net.settle({**m,r:0})
-            return s.net.settle(s.net.fire(m,T[L[crc32("|".join(ordre[q]).encode())%len(L)]]))
+            return s.net.settle(s.net.fire(m,T[L[crc32("|".join([*ordre[q],str(m[r]),*L]).encode())%len(L)]]))
         L=ordre[q]; reste={}; vues=[]; n=dict(m); fond=une.provenance["rest"]=="bottom"
         dessus=[p.split(":",3)[3] for k in range(1,9) for p,v in m.items() if v>=1 and p.startswith(f"top:{q}:{k}:")]
         trouve=None
@@ -479,7 +483,7 @@ class TurnTree(_Base):
     def __init__(s,e: Any,compte: Any,M: Any,O: Any) -> None:
         super().__init__(e,compte); s.cartes={"me":{c["name"]:c for c in M},"opponent":{c["name"]:c for c in O}}
         s.contres={q:{n:x for n,c in D.items() if (x:=contresort(c))} for q,D in s.cartes.items()}; s.coupes={}; s.journal=None
-        s.rapides={}; s.taxes={}
+        s.rapides={}; s.taxes={}; s.sources={}; s.valeurs={}; s.fonce=False; s.gout={}; s.appris={}; s.essais=[0,0]; s.presse=False; s.pas=.2; s.passees=set(); s.ecart=.5; s.sort=Random(0)
         for q in("me","opponent"):
             s.rapides[q]=[t for t in s.e.replies(q).choices if t.kind in("cast","activate") and t.id not in s.net.aimless and not any(p==f"window:sorcery:{q}" for p,_ in (*t.inputs,*t.reads))]
         s.lance={}
@@ -621,7 +625,7 @@ class TurnTree(_Base):
     def parole(s,r,m,obj,root,prof):
         """r peut repondre a l'objet du dessus, qui est a l'autre."""
         t=obj[1]; q=t.side; laisse=s.resout(m,obj) 
-        if prof>=6 or not s.actif: return laisse
+        if prof>=6 or not s.actif or s.presse and not any(m.get(f"hand:{r}:{c}",0)>=1 for c in s.contres[r]): return laisse
         v0=s.loin(root,laisse,r); O=[]; tour=s.e.where(m)[0]
         for c in s.contres[r]:
             if m.get(f"hand:{r}:{c}",0)<1 or not s.vise(r,c,t): continue
@@ -631,7 +635,7 @@ class TurnTree(_Base):
             v=s.loin(root,s.contre(n,obj),r) if fin is None else -9
             ct=s.lance[r,c]; p=s.risque(r,n,ct) if ct is not None and v>v0 else 0   # il peut contrer mon contresort
             O.append(((1-p)*v+p*s.loin(root,s.resout(n,obj),r) if p else v,c,n,"contre"))
-        for mv,ch in s.coups_rapides(r,m):
+        for mv,ch in s.coups_rapides(r,m) if not s.presse else ():   # `presse`: seuls les contresorts sont lus
             x,ob=s.paye(m,mv)
             if x is None: continue
             y=s.resout(s.resout(x,ob) if ob[0]=="effet" else x,obj); O.append((s.loin(root,y,r),mv[-1].transition,(x,ob),"rapide"))
@@ -749,6 +753,75 @@ class TurnTree(_Base):
                 if y is not None and y>v0+.01: P.append((y,x))
             r=s.coups[k]=[max(P,key=lambda p:p[0]) if P else None]; s.c["deux temps"]+=bool(P)
         return r[0]
+    def couleurs(s,q: str) -> Any:
+        """Ce que vaut un mana de chaque couleur dans le deck de q: la part de ce que ses cartes coutent qu'il peut payer."""
+        r=s.valeurs.get(q)
+        if r is None:
+            C=[(n,parse_cost(c.get("manaCost"))) for n,c in s.cartes[q].items()]; tout=sum(x["total"] for _,x in C); libre=sum(x["generic"] for _,x in C)
+            r=s.valeurs[q]={k:(libre+sum(x["pips"].get(k,0) for _,x in C))/tout if tout else 1.0 for k in "WUBRGC"}
+        return r
+    def reserve(s,m: Any,q: str) -> float:
+        """Le mana que q peut encore depenser, celui de sa reserve et celui de ses sources degagees, chacun selon ce que
+        sa couleur peut payer dans son deck."""
+        C=s.couleurs(q); pre=f"mana:{q}:"
+        if q not in s.sources:
+            D=s.sources[q]={}
+            for t in s.net.transitions.values():
+                if t.kind!="mana" or t.side!=q or t.urgent: continue
+                pret=next((p for p,_ in t.inputs if p.startswith(f"bf:{q}:")),None)
+                if pret is None or any(p.startswith(f"mana:{q}") for p,_ in t.inputs): continue
+                D.setdefault(pret,[]).append((t.guards,[(w,C.get(p[len(pre):],C["C"])) for p,w in t.outputs if p.startswith(pre)]))
+        v=sum(m.get(pre+k,0)*w for k,w in C.items())
+        for pret,L in s.sources[q].items():
+            n=m.get(pret,0)
+            if n>=1: v+=n*max((sum(w.value(m)*x for w,x in W) for G,W in L if all(g.holds(m) for g in G)),default=0)
+        return v
+    def rendement(s,q: str) -> Any:
+        """Le mana que chaque carte de q rend de plus qu'elle ne coute, lu a la racine (0 quand elle en coute)."""
+        k=("R",q); r=s.coups.get(k)
+        if r is None:
+            r=s.coups[k]={}; C=s.couleurs(q); pre=f"mana:{q}:"; m=s.root
+            for t in s.net.transitions.values():
+                if t.kind!="cast" or t.side!=q or "@" in t.id: continue
+                v=sum(w.value(m)*C.get(p[len(pre):],0) for p,w in t.outputs if p.startswith(pre))
+                if v: r[t.card]=max(r.get(t.card,0),v-sum(w.value(m)*C.get(p[len(pre):],0) for p,w in t.inputs if p.startswith(pre))-(max(0,t.generic[1].value(m))*C["C"] if t.generic is not None else 0))
+        return r
+    def apport(s,m: Any,c: Any,q: str) -> float:
+        """Le mana que rendront les cartes que ce coup donne a q: celles qu'il nomme, et la moyenne de sa bibliotheque par carte pigee."""
+        R=s.rendement(q); v=0.0
+        for x,g in R.items():
+            for z in("hand","playable"): d=c.get(f"{z}:{q}:{x}",0)-m.get(f"{z}:{q}:{x}",0); v+=g*d if d>0 else 0
+        n=sum(max(0,c.get(p,0)-m.get(p,0)) for p in(f"drawReq:{q}",*(p for p in s.exils if p.split(":")[1]==q)))
+        if n: v+=n*sum(g*c.get(f"lib:{q}:{x}",0) for x,g in R.items())/max(1,c.get(f"lib:{q}",0))
+        return v
+    def elan(s,m: Any,c: Any,q: str,v0: Any=None) -> float:
+        """Le mana qu'un coup rapporte a q: ce qui lui en reste de plus, et ce que rendront les cartes qu'il donne."""
+        return s.reserve(c,q)-(s.reserve(m,q) if v0 is None else v0)+s.apport(m,c,q)
+    def envie(s,x: Any) -> float:
+        """La preference de cette partie pour un coup: ce que les parties d'avant en ont appris, a un hasard pres."""
+        if x not in s.gout: s.gout[x]=s.sort.gauss(0.0,s.ecart)
+        return s.gout[x]+s.appris.get(x,0.0)
+    def elans(s,seat: Any,m: Any,q: str) -> Any:
+        """Les coups de q a cette position, sans les noter: [transition, etapes, position apres, mana gagne ou perdu, gagne]."""
+        k=("F",marking_key(m)); L=s.coups.get(k)
+        if L is None:
+            P=s.possibles(seat,m,k[1]); L=[]; v0=s.reserve(m,q); i=0; signe=1 if q=="me" else -1
+            if P.reste is not None: P.ouvre()
+            while i<P.utiles:
+                for mv,c in P.lire(i): c=s.sien(q,m,c); L.append((mv[-1].transition,mv,c,s.elan(m,c,q,v0),(s.e.result(c,"me") or 0)*signe>0))
+                i+=1
+            s.coups[k]=L; s.c["elans"]+=len(L)
+        return L
+    def fougue(s,seat: Any,m: Any,q: str) -> Any:
+        """Le coup suivant d'un tour joue jusqu'au bout: celui qui gagne, sinon celui qui laisse le plus de mana pour la
+        suite, a un hasard pres (`gout`, un par coup et par partie). Aucun ne ramene a une position deja vue ce tour-ci."""
+        L=[x for x in s.elans(seat,m,q) if marking_key(x[2]) not in s.passees]
+        if not L: return None
+        b=max(L,key=lambda x:(x[4],x[3]+s.envie(x[0]),x[0])); s.passees.add(marking_key(b[2])); return b
+    def apprend(s,gagne: bool) -> None:
+        """Le hasard d'un tour joue jusqu'au bout (`gout`) qui a mieux reussi que la moyenne devient la preference des suivants."""
+        s.essais[0]+=1; s.essais[1]+=gagne; ecart=gagne-(s.essais[1]+1)/(s.essais[0]+2)
+        for x,g in s.gout.items(): s.appris[x]=s.appris.get(x,0.0)+s.pas*ecart*g
     def tour(s,q,m,root,ordre):
         e=s.e; joues=9 if s.tient and q=="me" else 0; seat=e.seat(q); r=s.autre(q)
         for _ in range(80):
@@ -758,6 +831,12 @@ class TurnTree(_Base):
             if o!=q: return m
             m=s.pioche(m,ordre)
             if e.result(m,"me") is not None: return m
+            if s.fonce and q=="me" and STEPS[i] in("main1","main2"):
+                x=s.fougue(seat,m,q)
+                if x is None and s.presse: return m
+                if x is not None:
+                    t=s.net.transitions[x[0]]; s.trace is not None and s.trace.append((q,x[0],round(x[3],1)))
+                    m=s.pioche(x[2] if t.kind=="land" else s.sien(q,m,s.annonce(q,m,x[1],root),x[2].get(f"paid:{q}",0)-m.get(f"paid:{q}",0)),ordre); continue
             if STEPS[i] in("main1","main2") and joues<5:
                 L=s.liste(seat,m,q,root); v0=s.acquis(root,m,q); B=sorted((x for x in L if x[0]>v0+(0 if s.net.transitions[x[1]].kind=="land" else .001)),key=lambda x:(-x[0],x[1])); b=None
                 for x in B[:4]:                                     # le risque d'etre contre, vu sans la main de l'autre
