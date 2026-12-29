@@ -476,6 +476,8 @@ class BuilderCore:
         self.flash_requests: dict[str, tuple[str, Any, bool, str]] = {}
         """What lets cards of the graveyard be cast (`flashReq:side:card:path`): whose, the cards it may name, all of them,
         the mark they get (`flashback_targets`)."""
+        self.suspended: dict[tuple[str, str], int] = {}
+        """The cards with suspend (side, card), and the time counters they are exiled with (`suspend`)."""
         self.offered: dict[str, tuple[str, str, Any, int]] = {}
         """The permanents a cast sacrifices one by one (`offered:side:card`): whose, the spell, which, how many."""
         """What must be empty before anyone does anything else: the cards given to cast (`given_first`)."""

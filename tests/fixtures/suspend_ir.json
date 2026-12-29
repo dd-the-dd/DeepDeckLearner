@@ -1,0 +1,454 @@
+{
+ "cards": {
+  "Rift Bolt": {
+   "name": "Rift Bolt",
+   "typeLine": "Sorcery",
+   "manaCost": "{2}{R}",
+   "rules": [
+    {
+     "declaration": {
+      "decisions": [
+       {
+        "candidates": {
+         "kind": "anyTarget"
+        },
+        "id": "targetDamageable",
+        "kind": "chooseTargets",
+        "maximum": 1,
+        "minimum": 1
+       }
+      ],
+      "kind": "castingDeclaration"
+     },
+     "effects": [
+      {
+       "amount": {
+        "kind": "integer",
+        "value": 3
+       },
+       "kind": "dealDamage",
+       "recipient": {
+        "id": "targetDamageable",
+        "kind": "chosenTarget"
+       },
+       "source": {
+        "kind": "self"
+       }
+      }
+     ],
+     "kind": "spellAbility",
+     "source": {
+      "kind": "self"
+     }
+    },
+    {
+     "ability": {
+      "cost": {
+       "kind": "payMana",
+       "manaCost": "{R}"
+      },
+      "kind": "suspend",
+      "timeCounters": 1
+     },
+     "kind": "keywordAbility",
+     "source": {
+      "kind": "self"
+     }
+    }
+   ]
+  },
+  "Lotus Bloom": {
+   "name": "Lotus Bloom",
+   "typeLine": "Artifact",
+   "rules": [
+    {
+     "ability": {
+      "cost": {
+       "kind": "payMana",
+       "manaCost": "{0}"
+      },
+      "kind": "suspend",
+      "timeCounters": 3
+     },
+     "kind": "keywordAbility",
+     "source": {
+      "kind": "self"
+     }
+    },
+    {
+     "costs": [
+      {
+       "kind": "tap",
+       "object": {
+        "kind": "self"
+       }
+      },
+      {
+       "kind": "sacrificePermanent",
+       "permanent": {
+        "kind": "self"
+       }
+      }
+     ],
+     "effects": [
+      {
+       "kind": "addMana",
+       "mana": {
+        "amount": 3,
+        "kind": "chooseColor"
+       },
+       "player": {
+        "kind": "controllerOf",
+        "object": {
+         "kind": "self"
+        }
+       }
+      }
+     ],
+     "kind": "manaAbility",
+     "source": {
+      "kind": "self"
+     }
+    }
+   ]
+  },
+  "Profane Tutor": {
+   "name": "Profane Tutor",
+   "typeLine": "Sorcery",
+   "rules": [
+    {
+     "ability": {
+      "cost": {
+       "kind": "payMana",
+       "manaCost": "{1}{B}"
+      },
+      "kind": "suspend",
+      "timeCounters": 2
+     },
+     "kind": "keywordAbility",
+     "source": {
+      "kind": "self"
+     }
+    },
+    {
+     "effects": [
+      {
+       "candidates": {
+        "kind": "cards",
+        "where": null,
+        "zone": {
+         "kind": "library",
+         "player": {
+          "kind": "controllerOf",
+          "object": {
+           "kind": "self"
+          }
+         }
+        }
+       },
+       "id": "searchedCards",
+       "kind": "chooseCards",
+       "maximum": 1,
+       "minimum": 1,
+       "player": {
+        "kind": "controllerOf",
+        "object": {
+         "kind": "self"
+        }
+       }
+      },
+      {
+       "cards": {
+        "decisionId": "searchedCards",
+        "kind": "decisionResult"
+       },
+       "kind": "moveCards",
+       "to": {
+        "kind": "hand",
+        "player": {
+         "kind": "controllerOf",
+         "object": {
+          "kind": "self"
+         }
+        }
+       }
+      },
+      {
+       "kind": "shuffleZone",
+       "zone": {
+        "kind": "library",
+        "player": {
+         "kind": "controllerOf",
+         "object": {
+          "kind": "self"
+         }
+        }
+       }
+      },
+      {
+       "cards": {
+        "decisionId": "searchedCards",
+        "kind": "decisionResult"
+       },
+       "kind": "recordLibrarySearch",
+       "player": {
+        "kind": "controllerOf",
+        "object": {
+         "kind": "self"
+        }
+       }
+      }
+     ],
+     "kind": "spellAbility",
+     "source": {
+      "kind": "self"
+     }
+    }
+   ]
+  },
+  "Durkwood Baloth": {
+   "name": "Durkwood Baloth",
+   "typeLine": "Creature — Beast",
+   "manaCost": "{4}{G}{G}",
+   "power": "5",
+   "toughness": "5",
+   "rules": [
+    {
+     "ability": {
+      "cost": {
+       "kind": "payMana",
+       "manaCost": "{G}"
+      },
+      "kind": "suspend",
+      "timeCounters": 5
+     },
+     "kind": "keywordAbility",
+     "source": {
+      "kind": "self"
+     }
+    }
+   ]
+  },
+  "Keldon Halberdier": {
+   "name": "Keldon Halberdier",
+   "typeLine": "Creature — Human Warrior",
+   "manaCost": "{4}{R}",
+   "power": "4",
+   "toughness": "1",
+   "rules": [
+    {
+     "ability": {
+      "kind": "firstStrike"
+     },
+     "kind": "keywordAbility",
+     "source": {
+      "kind": "self"
+     }
+    },
+    {
+     "ability": {
+      "cost": {
+       "kind": "payMana",
+       "manaCost": "{R}"
+      },
+      "kind": "suspend",
+      "timeCounters": 4
+     },
+     "kind": "keywordAbility",
+     "source": {
+      "kind": "self"
+     }
+    }
+   ]
+  },
+  "Rule of Law": {
+   "name": "Rule of Law",
+   "typeLine": "Enchantment",
+   "manaCost": "{2}{W}",
+   "rules": [
+    {
+     "activeWhile": {
+      "kind": "inZone",
+      "object": {
+       "kind": "self"
+      },
+      "zone": {
+       "kind": "battlefield"
+      }
+     },
+     "kind": "staticAbility",
+     "modifiers": [
+      {
+       "kind": "castLimitPerTurn",
+       "maximum": {
+        "kind": "integer",
+        "value": 1
+       },
+       "players": {
+        "kind": "eachPlayer"
+       },
+       "where": null
+      }
+     ],
+     "source": {
+      "kind": "self"
+     }
+    }
+   ]
+  },
+  "Drannith Magistrate": {
+   "name": "Drannith Magistrate",
+   "typeLine": "Creature — Human Wizard",
+   "manaCost": "{1}{W}",
+   "power": "1",
+   "toughness": "3",
+   "rules": [
+    {
+     "activeWhile": {
+      "kind": "inZone",
+      "object": {
+       "kind": "self"
+      },
+      "zone": {
+       "kind": "battlefield"
+      }
+     },
+     "kind": "staticAbility",
+     "modifiers": [
+      {
+       "kind": "prohibitCastFromZones",
+       "players": {
+        "kind": "opponentsOf",
+        "player": {
+         "kind": "controllerOf",
+         "object": {
+          "kind": "self"
+         }
+        }
+       },
+       "where": null,
+       "zones": {
+        "holder": "caster",
+        "kind": "allZonesExcept",
+        "zones": [
+         "hand"
+        ]
+       }
+      }
+     ],
+     "source": {
+      "kind": "self"
+     }
+    }
+   ]
+  },
+  "Crashing Footfalls": {
+   "name": "Crashing Footfalls",
+   "typeLine": "Sorcery",
+   "rules": [
+    {
+     "ability": {
+      "cost": {
+       "kind": "payMana",
+       "manaCost": "{G}"
+      },
+      "kind": "suspend",
+      "timeCounters": 4
+     },
+     "kind": "keywordAbility",
+     "source": {
+      "kind": "self"
+     }
+    },
+    {
+     "effects": [
+      {
+       "controller": {
+        "kind": "controllerOf",
+        "object": {
+         "kind": "self"
+        }
+       },
+       "kind": "createTokens",
+       "quantity": {
+        "kind": "integer",
+        "value": 2
+       },
+       "token": {
+        "abilities": [
+         {
+          "kind": "trample"
+         }
+        ],
+        "colors": [
+         "Green"
+        ],
+        "power": {
+         "kind": "integer",
+         "value": 4
+        },
+        "subtypes": [
+         "Rhino"
+        ],
+        "toughness": {
+         "kind": "integer",
+         "value": 4
+        },
+        "types": [
+         "Creature"
+        ]
+       }
+      }
+     ],
+     "kind": "spellAbility",
+     "source": {
+      "kind": "self"
+     }
+    }
+   ]
+  },
+  "Lightning Bolt": {
+   "name": "Lightning Bolt",
+   "typeLine": "Instant",
+   "manaCost": "{R}",
+   "rules": [
+    {
+     "declaration": {
+      "decisions": [
+       {
+        "candidates": {
+         "kind": "anyTarget"
+        },
+        "id": "targetDamageable",
+        "kind": "chooseTargets",
+        "maximum": 1,
+        "minimum": 1
+       }
+      ],
+      "kind": "castingDeclaration"
+     },
+     "effects": [
+      {
+       "amount": {
+        "kind": "integer",
+        "value": 3
+       },
+       "kind": "dealDamage",
+       "recipient": {
+        "id": "targetDamageable",
+        "kind": "chosenTarget"
+       },
+       "source": {
+        "kind": "self"
+       }
+      }
+     ],
+     "kind": "spellAbility",
+     "source": {
+      "kind": "self"
+     }
+    }
+   ]
+  }
+ }
+}

@@ -560,8 +560,8 @@ class Give(NamedTuple):
             "givenKept" if self.declined == "hand" else "given"
 
 
-GIVEN = ("given:", "givenAway:", "givenKept:", "copied:")
-"""The places of the cards given to cast (`Give.zone`)."""
+GIVEN = ("given:", "givenAway:", "givenKept:", "givenReady:", "copied:")
+"""The places of the cards given to cast (`Give.zone`; `givenReady:`, a suspended creature: it comes with haste)."""
 
 
 def _cascade(mana_value: float) -> Give:
