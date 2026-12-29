@@ -1,0 +1,731 @@
+{
+ "cards": {
+  "Skateboard": {
+   "name": "Skateboard",
+   "typeLine": "Artifact — Equipment",
+   "manaCost": "{1}",
+   "rules": [
+    {
+     "declaration": {
+      "decisions": [
+       {
+        "candidates": {
+         "kind": "permanents",
+         "where": null
+        },
+        "id": "targetPermanent",
+        "kind": "chooseTargets",
+        "maximum": 1,
+        "minimum": 1
+       }
+      ],
+      "kind": "castingDeclaration"
+     },
+     "effects": [
+      {
+       "kind": "tapPermanent",
+       "permanent": {
+        "id": "targetPermanent",
+        "kind": "chosenTarget"
+       }
+      }
+     ],
+     "event": {
+      "kind": "enterBattlefield",
+      "object": {
+       "kind": "self"
+      }
+     },
+     "kind": "triggeredAbility",
+     "source": {
+      "kind": "self"
+     }
+    },
+    {
+     "activeWhile": {
+      "kind": "inZone",
+      "object": {
+       "kind": "self"
+      },
+      "zone": {
+       "kind": "battlefield"
+      }
+     },
+     "kind": "staticAbility",
+     "modifiers": [
+      {
+       "kind": "modifyPowerToughness",
+       "objects": {
+        "attachment": {
+         "kind": "self"
+        },
+        "kind": "attachedPermanent"
+       },
+       "power": {
+        "kind": "integer",
+        "value": 1
+       },
+       "toughness": {
+        "kind": "integer",
+        "value": 0
+       }
+      },
+      {
+       "keyword": "haste",
+       "kind": "grantKeyword",
+       "objects": {
+        "attachment": {
+         "kind": "self"
+        },
+        "kind": "attachedPermanent"
+       }
+      }
+     ],
+     "source": {
+      "kind": "self"
+     }
+    },
+    {
+     "ability": {
+      "costs": [
+       {
+        "kind": "payMana",
+        "manaCost": "{1}"
+       }
+      ],
+      "kind": "equip"
+     },
+     "kind": "keywordAbility",
+     "source": {
+      "kind": "self"
+     }
+    }
+   ]
+  },
+  "Portable Hole": {
+   "name": "Portable Hole",
+   "typeLine": "Artifact",
+   "manaCost": "{W}",
+   "rules": [
+    {
+     "declaration": {
+      "decisions": [
+       {
+        "candidates": {
+         "controller": {
+          "kind": "opponentsOf",
+          "player": {
+           "kind": "controllerOf",
+           "object": {
+            "kind": "self"
+           }
+          }
+         },
+         "kind": "permanents",
+         "where": {
+          "kind": "and",
+          "operands": [
+           {
+            "kind": "not",
+            "operand": {
+             "kind": "cardTypeContains",
+             "value": "Land"
+            }
+           },
+           {
+            "kind": "compare",
+            "left": {
+             "kind": "manaValueOf",
+             "object": {
+              "kind": "candidate"
+             }
+            },
+            "operator": "<=",
+            "right": {
+             "kind": "integer",
+             "value": 2
+            }
+           }
+          ]
+         }
+        },
+        "id": "targetPermanent",
+        "kind": "chooseTargets",
+        "maximum": 1,
+        "minimum": 1
+       }
+      ],
+      "kind": "castingDeclaration"
+     },
+     "effects": [
+      {
+       "kind": "exilePermanent",
+       "permanent": {
+        "id": "targetPermanent",
+        "kind": "chosenTarget"
+       },
+       "until": {
+        "kind": "sourceLeavesBattlefield"
+       }
+      }
+     ],
+     "event": {
+      "kind": "enterBattlefield",
+      "object": {
+       "kind": "self"
+      }
+     },
+     "kind": "triggeredAbility",
+     "source": {
+      "kind": "self"
+     }
+    }
+   ]
+  },
+  "Flickerwisp": {
+   "name": "Flickerwisp",
+   "typeLine": "Creature — Elemental",
+   "manaCost": "{1}{W}{W}",
+   "power": "3",
+   "toughness": "1",
+   "rules": [
+    {
+     "ability": {
+      "kind": "flying"
+     },
+     "kind": "keywordAbility",
+     "source": {
+      "kind": "self"
+     }
+    },
+    {
+     "declaration": {
+      "decisions": [
+       {
+        "candidates": {
+         "excludeSource": true,
+         "kind": "permanents",
+         "where": null
+        },
+        "id": "targetPermanent",
+        "kind": "chooseTargets",
+        "maximum": 1,
+        "minimum": 1
+       }
+      ],
+      "kind": "castingDeclaration"
+     },
+     "effects": [
+      {
+       "bind": "exiledObject",
+       "kind": "exilePermanent",
+       "permanent": {
+        "id": "targetPermanent",
+        "kind": "chosenTarget"
+       }
+      },
+      {
+       "captureBindings": [
+        "exiledObject"
+       ],
+       "controller": {
+        "kind": "controllerOf",
+        "object": {
+         "kind": "self"
+        }
+       },
+       "effects": [
+        {
+         "bind": "movedOntoBattlefield",
+         "cards": {
+          "binding": "exiledObject",
+          "kind": "boundObjects"
+         },
+         "kind": "moveCards",
+         "to": {
+          "kind": "battlefield",
+          "player": {
+           "kind": "ownerOf",
+           "object": {
+            "kind": "candidate"
+           }
+          },
+          "tapped": false
+         }
+        }
+       ],
+       "kind": "installDelayedStepTrigger",
+       "step": "endStep"
+      }
+     ],
+     "event": {
+      "kind": "enterBattlefield",
+      "object": {
+       "kind": "self"
+      }
+     },
+     "kind": "triggeredAbility",
+     "source": {
+      "kind": "self"
+     }
+    }
+   ]
+  },
+  "Nowhere to Run": {
+   "name": "Nowhere to Run",
+   "typeLine": "Enchantment",
+   "manaCost": "{1}{B}",
+   "rules": [
+    {
+     "ability": {
+      "kind": "flash"
+     },
+     "kind": "keywordAbility",
+     "source": {
+      "kind": "self"
+     }
+    },
+    {
+     "declaration": {
+      "decisions": [
+       {
+        "candidates": {
+         "controller": {
+          "kind": "opponentsOf",
+          "player": {
+           "kind": "controllerOf",
+           "object": {
+            "kind": "self"
+           }
+          }
+         },
+         "kind": "permanents",
+         "where": {
+          "kind": "cardTypeContains",
+          "value": "Creature"
+         }
+        },
+        "id": "targetPermanent",
+        "kind": "chooseTargets",
+        "maximum": 1,
+        "minimum": 1
+       }
+      ],
+      "kind": "castingDeclaration"
+     },
+     "effects": [
+      {
+       "duration": {
+        "kind": "untilEndOfCurrentTurn"
+       },
+       "kind": "modifyPowerToughness",
+       "object": {
+        "id": "targetPermanent",
+        "kind": "chosenTarget"
+       },
+       "power": {
+        "kind": "integer",
+        "value": -3
+       },
+       "toughness": {
+        "kind": "integer",
+        "value": -3
+       }
+      }
+     ],
+     "event": {
+      "kind": "enterBattlefield",
+      "object": {
+       "kind": "self"
+      }
+     },
+     "kind": "triggeredAbility",
+     "source": {
+      "kind": "self"
+     }
+    }
+   ]
+  },
+  "Extinguisher Battleship": {
+   "name": "Extinguisher Battleship",
+   "typeLine": "Artifact — Spacecraft",
+   "manaCost": "{8}",
+   "power": "10",
+   "toughness": "10",
+   "rules": [
+    {
+     "declaration": {
+      "decisions": [
+       {
+        "candidates": {
+         "kind": "permanents",
+         "where": {
+          "kind": "not",
+          "operand": {
+           "kind": "cardTypeContains",
+           "value": "Creature"
+          }
+         }
+        },
+        "id": "targetPermanent",
+        "kind": "chooseTargets",
+        "maximum": 1,
+        "minimum": 1
+       }
+      ],
+      "kind": "castingDeclaration"
+     },
+     "effects": [
+      {
+       "kind": "destroyPermanent",
+       "permanent": {
+        "id": "targetPermanent",
+        "kind": "chosenTarget"
+       }
+      },
+      {
+       "amount": {
+        "kind": "integer",
+        "value": 4
+       },
+       "kind": "dealDamage",
+       "recipient": {
+        "kind": "eachPermanent",
+        "where": {
+         "kind": "cardTypeContains",
+         "value": "Creature"
+        }
+       },
+       "source": {
+        "kind": "self"
+       }
+      }
+     ],
+     "event": {
+      "kind": "enterBattlefield",
+      "object": {
+       "kind": "self"
+      }
+     },
+     "kind": "triggeredAbility",
+     "source": {
+      "kind": "self"
+     }
+    },
+    {
+     "activationCondition": {
+      "kind": "sorceryTiming"
+     },
+     "costs": [
+      {
+       "bindPowerAs": "tappedPermanentPower",
+       "kind": "tap",
+       "object": {
+        "id": "activationCostTap0",
+        "kind": "chosenTarget"
+       }
+      }
+     ],
+     "declaration": {
+      "decisions": [
+       {
+        "candidates": {
+         "controller": {
+          "kind": "controllerOf",
+          "object": {
+           "kind": "self"
+          }
+         },
+         "excludeSource": true,
+         "kind": "permanents",
+         "where": {
+          "kind": "cardTypeContains",
+          "value": "Creature"
+         }
+        },
+        "id": "activationCostTap0",
+        "kind": "chooseObjects",
+        "quantity": {
+         "kind": "exactly",
+         "value": {
+          "kind": "integer",
+          "value": 1
+         }
+        }
+       }
+      ],
+      "kind": "castingDeclaration"
+     },
+     "effects": [
+      {
+       "count": {
+        "decisionId": "tappedPermanentPower",
+        "kind": "decisionResult"
+       },
+       "counter": "charge",
+       "kind": "putCounters",
+       "permanent": {
+        "kind": "self"
+       }
+      }
+     ],
+     "keywordProvenance": {
+      "keyword": "station",
+      "parameters": {
+       "threshold": 5
+      },
+      "part": 0,
+      "rulesSection": "702.184a",
+      "templateVersion": 1
+     },
+     "kind": "activatedAbility",
+     "source": {
+      "kind": "self"
+     }
+    },
+    {
+     "activeWhile": {
+      "kind": "inZone",
+      "object": {
+       "kind": "self"
+      },
+      "zone": {
+       "kind": "battlefield"
+      }
+     },
+     "bandGate": {
+      "counter": "charge",
+      "kind": "counterRange",
+      "minimum": 5
+     },
+     "keywordProvenance": {
+      "keyword": "station",
+      "parameters": {
+       "threshold": 5
+      },
+      "part": 1,
+      "rulesSection": "702.184a",
+      "templateVersion": 1
+     },
+     "kind": "staticAbility",
+     "modifiers": [
+      {
+       "cardType": "Creature",
+       "kind": "addCardType",
+       "objects": {
+        "kind": "self"
+       }
+      }
+     ],
+     "source": {
+      "kind": "self"
+     }
+    },
+    {
+     "abilities": [
+      {
+       "kind": "flying"
+      },
+      {
+       "kind": "trample"
+      }
+     ],
+     "bandGate": {
+      "counter": "charge",
+      "kind": "counterRange",
+      "minimum": 5
+     },
+     "kind": "keywordAbilityGroup",
+     "source": {
+      "kind": "self"
+     }
+    }
+   ]
+  },
+  "Floodpits Drowner": {
+   "name": "Floodpits Drowner",
+   "typeLine": "Creature — Merfolk",
+   "manaCost": "{1}{U}",
+   "power": "2",
+   "toughness": "1",
+   "rules": [
+    {
+     "ability": {
+      "kind": "flash"
+     },
+     "kind": "keywordAbility",
+     "source": {
+      "kind": "self"
+     }
+    },
+    {
+     "ability": {
+      "kind": "vigilance"
+     },
+     "kind": "keywordAbility",
+     "source": {
+      "kind": "self"
+     }
+    },
+    {
+     "declaration": {
+      "decisions": [
+       {
+        "candidates": {
+         "controller": {
+          "kind": "opponentsOf",
+          "player": {
+           "kind": "controllerOf",
+           "object": {
+            "kind": "self"
+           }
+          }
+         },
+         "kind": "permanents",
+         "where": {
+          "kind": "cardTypeContains",
+          "value": "Creature"
+         }
+        },
+        "id": "targetPermanent",
+        "kind": "chooseTargets",
+        "maximum": 1,
+        "minimum": 1
+       }
+      ],
+      "kind": "castingDeclaration"
+     },
+     "effects": [
+      {
+       "kind": "tapPermanent",
+       "permanent": {
+        "id": "targetPermanent",
+        "kind": "chosenTarget"
+       }
+      },
+      {
+       "count": {
+        "kind": "integer",
+        "value": 1
+       },
+       "counter": "stun",
+       "kind": "putCounters",
+       "permanent": {
+        "id": "targetPermanent",
+        "kind": "chosenTarget"
+       }
+      }
+     ],
+     "event": {
+      "kind": "enterBattlefield",
+      "object": {
+       "kind": "self"
+      }
+     },
+     "kind": "triggeredAbility",
+     "source": {
+      "kind": "self"
+     }
+    }
+   ]
+  },
+  "Lotus Petal": {
+   "name": "Lotus Petal",
+   "typeLine": "Artifact",
+   "manaCost": "{0}",
+   "rules": [
+    {
+     "costs": [
+      {
+       "kind": "tap",
+       "object": {
+        "kind": "self"
+       }
+      },
+      {
+       "kind": "sacrificePermanent",
+       "permanent": {
+        "kind": "self"
+       }
+      }
+     ],
+     "effects": [
+      {
+       "kind": "addMana",
+       "mana": {
+        "amount": 1,
+        "kind": "chooseColor"
+       },
+       "player": {
+        "kind": "controllerOf",
+        "object": {
+         "kind": "self"
+        }
+       }
+      }
+     ],
+     "kind": "manaAbility",
+     "source": {
+      "kind": "self"
+     }
+    }
+   ]
+  },
+  "Grizzly Bears": {
+   "name": "Grizzly Bears",
+   "typeLine": "Creature — Bear",
+   "manaCost": "{1}{G}",
+   "power": "2",
+   "toughness": "2",
+   "rules": []
+  },
+  "Goblin Settler": {
+   "name": "Goblin Settler",
+   "typeLine": "Creature — Goblin",
+   "manaCost": "{3}{R}",
+   "power": "1",
+   "toughness": "1",
+   "rules": [
+    {
+     "declaration": {
+      "decisions": [
+       {
+        "candidates": {
+         "kind": "permanents",
+         "where": {
+          "kind": "cardTypeContains",
+          "value": "Land"
+         }
+        },
+        "id": "targetPermanent",
+        "kind": "chooseTargets",
+        "maximum": 1,
+        "minimum": 1
+       }
+      ],
+      "kind": "castingDeclaration"
+     },
+     "effects": [
+      {
+       "kind": "destroyPermanent",
+       "permanent": {
+        "id": "targetPermanent",
+        "kind": "chosenTarget"
+       }
+      }
+     ],
+     "event": {
+      "kind": "enterBattlefield",
+      "object": {
+       "kind": "self"
+      }
+     },
+     "kind": "triggeredAbility",
+     "source": {
+      "kind": "self"
+     }
+    }
+   ]
+  }
+ }
+}
