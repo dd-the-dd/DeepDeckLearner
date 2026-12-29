@@ -755,6 +755,17 @@ class BuilderCore:
         if copies := self.wished[side].get(name):
             self.net.wished[self.net.place(f"side:{side}:{name}", "card", side, "outside the game")] = float(copies)
 
+    def graveyard_cards_by_type(self, side: str) -> dict[str, list[str]]:
+        """Per card type, the places of the cards of `side`'s deck that have it, in the graveyard."""
+        from .petri_build_statics import _card_types
+
+        found: dict[str, list[str]] = defaultdict(list)
+        for name, definition in sorted(self.definitions[side].items()):
+            if name not in self.pieces[side] and name not in self.faces[side] and not definition.get("isToken"):
+                for card_type in sorted(_card_types(definition)):
+                    found[card_type].append(self.net.place(f"gy:{side}:{name}", "card", side))
+        return found
+
     def graveyard_types_of(self, quantity: Any, side: str) -> str | None:
         """The place that counts the card types a quantity names, in one player's graveyard or in all; None for another quantity."""
         from .graph import other
