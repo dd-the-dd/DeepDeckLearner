@@ -414,6 +414,10 @@ class TurnTreeAgent(NetValueAgent):
         self._at: tuple[Decision, _Seat, Mapping[str, float]] | None = None
         self._refused: str | None = None
         """Why the line asked for last was not offered (`_offered`)."""
+        self._after: dict[str, tuple[PetriNet, tuple[Step, ...]]] = {}
+        """By the Engine action that makes a line's mana first (`_offered`): the steps left once it is done."""
+        self._owed: tuple[tuple[Any, ...], PetriNet, tuple[Step, ...]] | None = None
+        """What the mana just made is for, and where the game was (`_paid_for`)."""
         self._makes: tuple[str, dict[str, list[dict[str, Any]]]] = "", {}
         """The mana abilities the Engine offers for each card opened at this decision (`_covered`)."""
         self._trees: dict[int, tuple[Any, TurnTree]] = {}
@@ -945,6 +949,7 @@ class TurnTreeAgent(NetValueAgent):
 
     async def make_decision(self, decision: Decision) -> DecisionResponse:
         self.tree = self._at = None
+        self._after = {}
         began = time.perf_counter()
         self._meter.observe(decision)
         try:
@@ -957,6 +962,8 @@ class TurnTreeAgent(NetValueAgent):
             decision.kind == "priority" and (mine and main or decision.game.raw.get("stack")) \
             else min(self.full_ms, ELSEWHERE_MS)
         response = await super().make_decision(decision)
+        rest = self._after.get(str(response.action_id))
+        self._owed = None if rest is None else (_spot(decision), *rest)
         if self.tree is not None:
             base = self._explanation or {}
             plan = base.get("netPlan")
@@ -1047,6 +1054,9 @@ class TurnTreeAgent(NetValueAgent):
                         break
             if found := self.planner._matching(decision, net, Step(made.transition)):
                 self._floated = made.transition
+                at = next(i for i, s in enumerate(steps) if s.transition == made.transition)
+                again = (replace(steps[at], times=steps[at].times - 1),) if steps[at].times > 1 else ()
+                self._after[str(found[0].id)] = net, (*steps[:at], *again, *steps[at + 1:])
                 self.value_counters["mana.first"] += 1
                 return found[:1]
         return None
@@ -1690,6 +1700,8 @@ class TurnTreeAgent(NetValueAgent):
             self._explanation = {"kind": decision.kind, "choice": offer.label,
                                  "reason": f"{offer.label}: {cycles} more cycles win.", "netPlan": {"model": V5}}
             return decision.choose(offer)
+        if (paid := await self._paid_for(decision)) is not None:
+            return paid
         if stack and str(stack[-1].get("controller")) != decision.player_id:
             answer = await self._answered(decision, stack)
             if answer is not None:
@@ -1708,6 +1720,28 @@ class TurnTreeAgent(NetValueAgent):
                                  "netPlan": {"model": V5, "resolving": True}}
             return decision.choose(passing)
         return await super()._priority(decision)
+
+    async def _paid_for(self, decision: Decision) -> DecisionResponse | None:
+        """The move the mana I just made is for. A card was given up for it and nobody could act since (CR 605.3), so there
+        is nothing to weigh again: not when its plan could not be kept in time, nor when a larger net has come since.
+        None when there is none, when something else happened, or when the Engine does not offer it."""
+        owed, self._owed = self._owed, None
+        if owed is None or owed[0] != _spot(decision):
+            return None
+        _, net, steps = owed
+        actions = await self._offered(decision, net, steps)
+        if not actions:
+            self.value_counters["mana.stranded"] += 1
+            return None
+        self.value_counters["mana.used"] += 1
+        if self._plan is not None:
+            self._plan.played(self._floated)
+        played = decision.choose(actions[0]) if len(actions) == 1 else \
+            await self.planner._ask_fallback(self._narrowed(decision, actions))
+        label = next((a.label for a in actions if a.id == played.action_id), None) or str(played.action_id)
+        self._explanation = {"kind": decision.kind, "choice": label, "netPlan": {"model": V5, "premoved": True},
+                             "reason": f"{label}: what the mana just made is for."}
+        return played
 
     async def _plan_passes(self, decision: Decision, others: Sequence[Action], plan: Plan) -> DecisionResponse | None:
         return None  # (what else there was to do was weighed with the plan)
@@ -1983,6 +2017,13 @@ class TurnTreeAgent(NetValueAgent):
             except (KeyError, ValueError):
                 continue
         return max(found, key=lambda x: x[:2])[2] if found else None
+
+
+def _spot(decision: Decision) -> tuple[Any, ...]:
+    """Where the game is: a mana ability changes none of it."""
+    raw = decision.game.raw
+    return (raw.get("turnNumber"), raw.get("step"), str(raw.get("activePlayer")),
+            tuple(str(o.get("id") or o.get("instanceId")) for o in raw.get("stack") or []))
 
 
 ManaMade = tuple[Sequence[str], Mapping[str, int], int]
