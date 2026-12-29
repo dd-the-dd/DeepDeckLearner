@@ -728,6 +728,8 @@ class BuilderCore:
         """Event (`spellCast:me`, `landEnters:opponent`, ...) to (trigger place, side, card)."""
         self.statics: list[tuple[str, str, Mapping[str, Any]]] = []
         self._scope: tuple[str, str] | None = None
+        self._put_before: dict[str, float] = {}
+        """The counters the ability has put on its own permanent before the effect being read (`_counters_put_before`)."""
         self._locked: bool | None = None
         self._highest: int | None = None
         """The highest mana value, power or toughness of the cards of the two decks (`written`)."""
@@ -892,8 +894,12 @@ class BuilderCore:
                 owner, name = self._scope
                 if self._entering == self._scope:
                     return const(0)
+                counter = str(quantity.get("counter") or "")
+                own = f"pctr:{owner}:{name}:"
+                if counter and counter not in OWN_COUNTERS_ELSEWHERE:  # those of that kind, the ones just put included
+                    return Lin(self._put_before.get(counter, 0.0), ((1.0, self.net.place(own + counter, "counter", owner), False),))
                 return Lin(0.0, tuple((1.0, p, False) for p in sorted(self.net.places)
-                                      if p == f"ctr:{owner}:{name}" or p.startswith(f"pctr:{owner}:{name}:")))
+                                      if p == f"ctr:{owner}:{name}" or not counter and p.startswith(own)))
             if kind in {"add", "subtract", "multiply"} and isinstance(quantity.get("left"), Mapping):
                 worked = _worked_out(str(kind), self.quantity(quantity["left"], side), self.quantity(quantity.get("right"), side))
                 if worked is not None:
