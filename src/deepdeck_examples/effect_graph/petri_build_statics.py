@@ -954,6 +954,8 @@ class StaticsBuilder(NamesBuilder):
                     self.net.families["landType:given"] += 1  # `given_land_types`
                 elif kind == "replaceLifeGain" and self._life_gain_plus(side, name, modifier):
                     self.net.families["replace:lifeGain"] += 1
+                elif kind == "prohibitManaPayment" and (modifier.get("object") or {}).get("kind") == "self":
+                    self.net.families["cost:noMana"] += 1  # (`manaless_casts`)
                 elif kind == "grantWard":
                     self.net.families["ward:granted"] += 1  # (`targeting_paid`)
                 else:
