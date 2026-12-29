@@ -17,6 +17,7 @@ from .numbers import OPEN, WRITTEN, compared
 from .petri_build_attachments import AttachmentsBuilder
 from .petri_build_statics import _conjuncts
 from .petri_ir import (
+    GIVEN,
     GRAVEYARD_CASTS,
     WAS_CAST,
     X_DECISION,
@@ -377,18 +378,24 @@ class CastsBuilder(AttachmentsBuilder):
         waits (`given:side:card`, `copied:` for a copy) until it is cast or left, before anyone does anything else."""
         waits: list[str] = []
         for side in self.net.players:
-            for zone, after in sorted({("copied", "nowhere") if g.copy else ("given" if g.after == "graveyard" else "givenAway", g.after)
-                                       for q, _, g in self.gives.values() if q == side}):
+            for zone, after in sorted({(g.zone, "nowhere" if g.copy else g.after) for q, _, g in self.gives.values() if q == side}):
                 self.net.place(f"{zone}:{side}", "rule", side)
                 waits.append(f"{zone}:{side}")
-                names = {c for request, (q, _, _) in self.gives.items() if q == side for c in self._given_by(request)}
+                names = {c for request, (q, _, g) in self.gives.items() if q == side and g.zone == zone for c in self._given_by(request)}
                 for card in sorted(names):
                     self.net.place(f"{zone}:{side}:{card}", "rule", side)
                     self.cast(side, card, self.definitions[side][card], f"@{zone}", [],
                               [] if zone == "copied" else [(f"exile:{side}", const(1))], "{0}", zone=zone, after=after)
+                    kicker = _kicker(self.definitions[side][card])
+                    if kicker is not None:  # its additional costs may still be paid (CR 601.2f-h)
+                        self.cast(side, card, self.definitions[side][card], f"@{zone}@kicked", [],
+                                  [] if zone == "copied" else [(f"exile:{side}", const(1))], kicker[0] or "{0}",
+                                  zone=zone, after=after, kicker=kicker)
         for request, (side, name, give) in sorted(self.gives.items()):
+            if give.source == "search":
+                continue  # the move that searches takes the card (`_expand_picked`)
             waits.append(request)
-            zone = "copied" if give.copy else "given" if give.after == "graveyard" else "givenAway"
+            zone = give.zone
             prov = {"card": name, "gives": request, "rest": give.rest, "source": give.source}
             wait = [Guard(f"{zone}:{side}", "<=", const(0), ORDER)]
             origins = []
@@ -414,9 +421,9 @@ class CastsBuilder(AttachmentsBuilder):
             self.net.add(Transition(
                 f"give:{request[8:]}:none", "clear", side, name, f"{name} finds no card", urgent=True, inputs=[(request, tokens(request))],
                 guards=[Guard(request, ">=", const(1)), *(Guard(p, "<=", const(0)) for p in origins)], provenance=dict(prov)))
-        for place in [p for p in self.net.places if p.startswith(("given:", "givenAway:", "copied:")) and p.count(":") >= 2]:
+        for place in [p for p in self.net.places if p.startswith(GIVEN) and p.count(":") >= 2]:
             zone, side, card = place.split(":", 2)
-            kept = zone != "copied" and {g.declined for q, _, g in self.gives.values() if q == side and not g.copy} == {"hand"}
+            kept = zone == "givenKept"
             self.net.add(Transition(
                 f"leave:{place}", "trigger", side, card, f"{card} is not cast",
                 inputs=[(place, const(1)), (f"{zone}:{side}", const(1)), *([(f"exile:{side}", const(1))] if kept else [])],
@@ -489,17 +496,11 @@ class CastsBuilder(AttachmentsBuilder):
         imprinted = {p[len(mark):] for p in self.net.places if p.startswith(mark)} if give.copy else set()
         return [c for c in self._givable(side, give.where) if not imprinted or c in imprinted]
 
-    def _givable(self, side: str, where: Any) -> list[str]:
-        """The cards of a side that may be given to cast: a nonland card without {X} (it would be 0), that a filter accepts."""
-        return [c for c, d in sorted(self.definitions[side].items())
-                if c not in self.pieces[side] and c not in self.faces[side] and c not in self.borrowed[side] and not _split_faces(d)
-                and not _is_type(d, "Land") and "{X}" not in str(d.get("manaCost") or "") and (not where or self._matches(d, where))]
-
     def given_first(self) -> None:
         """Nobody does anything else while a card given to cast waits for its answer. Run once every move is built."""
         for t in self.net.transitions.values() if self.given_waits else ():
             if t.kind == "pass" or t.kind in PRIORITY_MOVES and t.side is not None and \
-                    not any(p.split(":", 1)[0] in {"given", "givenAway", "copied"} for p, _ in t.inputs):
+                    not any(p.startswith(GIVEN) for p, _ in t.inputs):
                 t.guards.extend(self.given_waits)
 
     def recast_casts(self) -> None:

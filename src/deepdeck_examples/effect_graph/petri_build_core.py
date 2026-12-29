@@ -1358,6 +1358,12 @@ class BuilderCore:
             return str(definition.get("name", "")) == where.get("name")
         return matches(definition, where if isinstance(where, Mapping) else None)
 
+    def _givable(self, side: str, where: Any) -> list[str]:
+        """The cards of a side that may be given to cast: a nonland card without {X} (it would be 0), that a filter accepts."""
+        return [c for c, d in sorted(self.definitions[side].items())
+                if c not in self.pieces[side] and c not in self.faces[side] and c not in self.borrowed[side] and not _split_faces(d)
+                and not _is_type(d, "Land") and "{X}" not in str(d.get("manaCost") or "") and (not where or self._matches(d, where))]
+
     def definition_of(self, side: str, kind: str, info: Mapping[str, Any]) -> Any:
         """The card a creature of `kind` on `side` is, a stolen one's read in its owner's list."""
         card = str(info.get("card") or kind)
@@ -1367,7 +1373,8 @@ class BuilderCore:
         """A filter on a creature kind of the lattice: its card's tests read on the card, its
         keyword tests on the kind's own keywords (a derived kind has those it gained). Every kind
         that satisfies the filter is accepted, the base kind and each kind derived from it."""
-        return definition is not None and _kind_matches(definition, info["keywords"], where, self._matches)
+        return definition is not None and _kind_matches({**definition, "isToken": bool(info.get("token"))}, info["keywords"], where,
+                                                        self._matches)
 
     def kind_colors(self) -> None:
         """Each creature kind's colours (`colors`, mana letters), read from its card's mana cost

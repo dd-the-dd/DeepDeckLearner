@@ -339,6 +339,8 @@ def matches(card: Mapping[str, Any], where: Mapping[str, Any] | None) -> bool:
     if kind == "isPermanentCard":
         type_line = str(card.get("typeLine", ""))
         return "Instant" not in type_line and "Sorcery" not in type_line
+    if kind == "isToken":
+        return bool(card.get("isToken")) or "Token" in str(card.get("typeLine") or "").split()
     if kind == "colorContains":
         return COLOR_NAMES.get(str(where.get("value")), "") in card_colors(card)
     if kind == "manaCostEquals":

@@ -40,6 +40,7 @@ from .petri_ir import (
     _modal_effects,
     _node_at,
     _number,
+    _optional_cost,
     _own_counter,
     _permanent_types,
     _read_in_flicker,
@@ -501,6 +502,9 @@ class EffectsBuilder(StaticsBuilder):
                 # protection from everything until my next turn: no damage reaches me, nothing targets me
                 outputs += [(place, const(BIG_GUARD)) for place in self.protections(side)]
                 continue
+            option = _optional_cost(ability_card)
+            if option is not None and str(edge.get("provenance", {}).get("path", "")).startswith(option.path):
+                continue  # a cost its caster may decline: the cast that pays it does (`kicker_sacrifices`)
             branch = _kicker_branch(ability_card, str(edge.get("provenance", {}).get("path", "")))
             if branch is not None and (branch == "then") != self._kicked:
                 # "if this spell was kicked": the cast with its kicker paid (`@kicked`, `casts`)
@@ -910,7 +914,17 @@ class EffectsBuilder(StaticsBuilder):
                         (self.net.place(f"earthSize:{side}", "rule", side), self.quantity(earth, side))]
         if dig is not None:
             outputs += self._dig_asked(dig, side, name, index)
-        if give is not None:
+        if give is not None and give.source == "search":
+            path = next(at for at, node in _effect_paths(own_rules, "rules") if id(node) == give.cast)
+            branch = _kicker_branch(ability_card, path)
+            free = branch is None or (branch == "then") == self._kicked
+            if branch == "then" and _kicker(ability_card) is None:
+                self.net.unclassified["kicked:castAnyNumber"] += 1  # an additional cost no cast pays
+            if free:
+                self.gives[f"search:{side}:{name}:{index}"] = (side, name, give)
+            picks.append(({"from": f"resource:{side}:library", "to": f"resource:{side}:{give.declined}", "filter": give.found,
+                           "give": give if free else None, "provenance": {"path": path}}, "library", give.declined))
+        elif give is not None:
             path = next(at for at, node in _effect_paths(own_rules, "rules") if id(node) == give.cast)
             gate = self._branch_taken(ability_card, path, side)
             request = self.net.place(f"giveReq:{side}:{name}:{index}", "rule", side)

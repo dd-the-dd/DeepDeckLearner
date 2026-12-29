@@ -146,7 +146,8 @@ class CountersBuilder(ManaBuilder):
         where = kicker[2]
         out = self.own_sacrifices(t, side, name, where, False, counted=False) \
             if _creatures_may_match(where) else []
-        out += self.own_card_sacrifices(t, side, name, where, False)
+        paid = replace(t, inputs=[*t.inputs, (f"perms:{side}", const(1))])
+        out += self.own_card_sacrifices(paid, side, name, where, False)
         for variant in out:
             variant.provenance = {**variant.provenance, "kicked": True}
         return out
