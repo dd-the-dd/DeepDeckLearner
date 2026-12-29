@@ -86,13 +86,15 @@ class Mover:
         self.net = net
         self.player = player
         self.choices = [t for t in net.transitions.values()
-                        if not t.urgent and t.side == player and (
+                        if not t.urgent and t.side == player and t.id not in net.needs_stack and (
                             (t.kind in CHOICES and t.kind != "mana"
                              and (relevant is None or t.id in relevant or t.kind == "block")
                              and not (likely_only and t.provenance.get("unlikely")))
                             or _held_resolution(t))]
         """`likely_only` leaves out the moves the net keeps only to follow the Engine (an Aura's
-        bonus on the other side's creature): a search for a line does without them."""
+        bonus on the other side's creature): a search for a line does without them. A spell that must target a
+        spell or an ability is no choice while the net has none on the stack (CR 601.2c), not even to be counted or
+        to fill a graveyard."""
         self.forced = [t for t in net.transitions.values()
                        if not t.urgent and t.kind not in CHOICES and t.kind != "resolve"
                        and not t.provenance.get("edict") and not t.provenance.get("owes")] \
