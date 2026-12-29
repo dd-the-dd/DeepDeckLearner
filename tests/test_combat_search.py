@@ -229,6 +229,39 @@ def test_the_block_that_survives_is_found_among_many_that_do_not() -> None:
     assert max(x.bound for x in sets) > -1.0
 
 
+def raid(raiders: list[Any], mine: list[Any], life: int, *, seconds: float = 0.0) -> tuple[Any, list[Any]]:
+    """My block with no time, against `raiders` all attacking me at `life`; and the combats read, in order."""
+    net = build_petri_net(mine, raiders)
+    marking = board(net, "opponent", mine, raiders, startLife__me=life)
+    for card in raiders:
+        marking = net.fire(marking, f"attack:opponent:{card['name']}")
+    evaluator = WinShare(AndOrSearch(net, "me"))
+    declared = evaluator.seat("opponent").their_moves.settle(net.fire(marking, "pass:opponent:declareAttackers"))
+    choice = CombatSearch(ScenarioSearch(evaluator)).choose(declared, blocks=True, max_seconds=seconds)
+    return choice, choice.lines
+
+
+def test_with_no_time_at_all_the_block_that_survives_is_already_read() -> None:
+    # not blocking loses, and so does every creature on the same attacker: one each is needed
+    choice, lines = raid([creature(f"R{i}", 3, 3) for i in range(4)], [creature(f"M{i}", 1, 1) for i in range(4)], 3)
+    assert choice.best is not None and choice.best.value > -1.0
+    assert len(lines) <= 4  # nobody, the two usual ones, and that one
+
+
+def test_the_creature_that_alone_can_stop_an_attacker_is_kept_for_it() -> None:
+    raiders = [creature("Ground", 5, 5), creature("Bird", 3, 3, "flying")]
+    choice, _ = raid(raiders, [creature("Reacher", 1, 1, "reach"), creature("Walker", 1, 1)], 3)
+    assert choice.best is not None and choice.best.value > -1.0
+
+
+def test_with_fewer_blockers_than_attackers_what_each_one_brings_decides() -> None:
+    # at 4 life: the 3/3 let through leaves me at 1, the 2/2 strikes twice
+    raiders = [creature("Plain", 3, 3), creature("Twice", 2, 2, "doubleStrike")]
+    choice, _ = raid(raiders, [creature("Chump", 0, 1)], 4)
+    assert choice.best is not None and choice.best.value > -1.0
+    assert "Twice" in choice.best.label
+
+
 def test_shadow_blocks_shadow_only() -> None:
     shade = creature("Shade", 3, 2, "shadow")
     net = build_petri_net([shade, BEAR], [shade, BEAR])

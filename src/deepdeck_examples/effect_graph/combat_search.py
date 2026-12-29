@@ -1,9 +1,10 @@
 """Which creatures attack, and which ones block, read at the declaration itself.
 
 A declaration is a set of moves of the net (`attack:`, `block:`): two creatures of a kind are one place, so a set
-says how many of each. The sets are grown one creature at a time from nobody, the most promising first, until the
-time given is spent or every set was read; no number of them is written here. The first ones read are nobody,
-everybody and the usual blocks, so whatever the clock leaves is at least a choice between those.
+says how many of each. The sets are read a move away from the best one known (a creature less, more, or for
+another), until the time given is spent or every set was read; no number of them is written here. The first ones
+read, whatever the clock says, are nobody, everybody and the usual blocks, and when those all lose, blocks that aim
+at staying alive (`_covers`): what is left to choose from is never less than those.
 
 - **What a set is worth** is where it leads: the combat played out on the net (the damage at once, lifelink, what
   triggers when creatures attack, deal damage or die, a land that comes back), then the other player's swing back
@@ -24,10 +25,12 @@ from __future__ import annotations
 import heapq
 import itertools
 import time
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections import Counter
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
+from .block_answers import block_parts
 from .holdings import Holdings
 from .petri import Transition
 from .scenarios import OWN, THEIRS, Choice, Line, Scenario, ScenarioSearch, _Group
@@ -55,8 +58,7 @@ class _Open:
 
     rank: float
     order: int
-    steps: tuple[Step, ...] = field(compare=False)
-    raw: dict[str, float] = field(compare=False)
+    near: Iterator[tuple[tuple[Step, ...], dict[str, float]]] = field(compare=False)
 
 
 class CombatSearch:
@@ -100,15 +102,43 @@ class CombatSearch:
 
     # -- growing the sets
 
-    def _grown(self, start: dict[str, float], moves: Sequence[Transition], seeds: Sequence[tuple[Step, ...]],
+    def _grown(self, start: dict[str, float], moves: Sequence[Transition], seeds: Iterable[tuple[Step, ...]],
                close: Callable[[dict[str, float]], dict[str, float] | None],
                worth: Callable[[tuple[Step, ...], dict[str, float]], float | None]) -> Iterator[None]:
         """Every set of `moves` the net allows from `start`, each once, a turn of the generator each: `seeds` first,
-        then the ones that add a move to the best set known. `close` ends the declaration (None: not a legal one),
-        `worth` reads it (None: it tells nothing, but a larger set may)."""
+        then the ones a move away from the best set known (one less, one more, one for another), a better one as soon
+        as it is met. A seed is asked for once the ones before it are read. `close` ends the declaration (None: not a
+        legal one), `worth` reads it (None: it tells nothing, but a set near it may)."""
         net, count = self.e.net, itertools.count()
         seen: set[Any] = set()
+        tried: set[tuple[str, ...]] = set()
         ahead: list[_Open] = []
+
+        def made(steps: Sequence[Step]) -> dict[str, float] | None:
+            """The position after `steps`, or None: read before, or the net does not allow it."""
+            key = tuple(sorted(step.transition for step in steps))
+            if key in tried:
+                return None
+            tried.add(key)
+            raw = start
+            for step in steps:
+                if not net.enabled(raw, t := net.transitions[step.transition]):
+                    return None
+                raw = net.fire(raw, t)
+            return raw
+
+        def near(steps: tuple[Step, ...], raw: dict[str, float]) -> Iterator[tuple[tuple[Step, ...], dict[str, float]]]:
+            fewer = [(*steps[:i], *steps[i + 1:]) for i in range(len(steps))]
+            for some in fewer:
+                if (left := made(some)) is not None:
+                    yield some, left
+            for t in moves:
+                if net.enabled(raw, t):
+                    yield (*steps, Step(t.id)), net.fire(raw, t)
+            for some in fewer:
+                for t in moves:
+                    if (other := made(swapped := (*some, Step(t.id)))) is not None:
+                        yield swapped, other
 
         def offer(steps: tuple[Step, ...], raw: dict[str, float], above: float) -> bool:
             key = marking_key(raw)
@@ -118,23 +148,23 @@ class CombatSearch:
             self.e.check()
             declared = close(raw)
             value = None if declared is None else worth(steps, declared)
-            heapq.heappush(ahead, _Open(-(above if value is None else value), next(count), steps, raw))
+            heapq.heappush(ahead, _Open(-(above if value is None else value), next(count), near(steps, raw)))
             return True
 
         if offer((), start, 0.0):
             yield
-        for steps in seeds:
-            raw = start
-            for step in steps:
-                for _ in range(step.times):
-                    raw = net.fire(raw, step.transition)
-            if offer(steps, raw, 0.0):
+        for seed in seeds:
+            steps = tuple(Step(step.transition) for step in seed for _ in range(step.times))
+            raw = made(steps)
+            if raw is not None and offer(steps, raw, 0.0):
                 yield
         while ahead:
-            best = heapq.heappop(ahead)
-            for t in moves:
-                if net.enabled(best.raw, t) and offer((*best.steps, Step(t.id)), net.fire(best.raw, t), -best.rank):
-                    yield
+            best = ahead[0]
+            following = next(best.near, None)
+            if following is None:
+                heapq.heappop(ahead)  # (still the first: nothing was offered since)
+            elif offer(*following, -best.rank):
+                yield
 
     # -- my attack
 
@@ -218,22 +248,59 @@ class CombatSearch:
                 for scenario in known.line.scenarios:
                     scenario.reading.events[0] = made
             # (blocks that all lose are not worth the same to grow: the nearest to staying alive goes first)
-            return value if value > -1.0 else -max([1.0, *(
+            worths[tuple(step.transition for step in steps)] = found = value if value > -1.0 else -max([1.0, *(
                 end.get(place, 0.0) / max(1.0, bound.value(end)) for place, bound in e.routes[e.player])])
+            return found
 
-        seeds = [steps for steps, _ in seat._natural_block_sets(root, NO_LANDMARKS, seat._blocks)]
-        grown = self._grown(root, moves, seeds, close, worth)
-        began, looked, more = time.perf_counter(), 0, True
+        worths: dict[tuple[str, ...], float] = {}
+        ready = True  # (reading the sets to start from, which the clock does not cut)
+
+        def seeds() -> Iterator[tuple[Step, ...]]:
+            nonlocal ready
+            yield from (steps for steps, _ in seat._natural_block_sets(root, NO_LANDMARKS, seat._blocks))
+            if max(worths.values(), default=0.0) <= -1.0:
+                yield from self._covers(root, moves, seat, worths)
+            ready, e.deadline = False, self.end
+
+        grown = self._grown(root, moves, seeds(), close, worth)
+        began, more = time.perf_counter(), True
         turn = float("inf") if self.end is None else began + (self.end - began) * (1 - FOLLOWED)
         while more or waiting:
-            if more and (not waiting or looked <= len(seeds) or time.perf_counter() < turn):
+            if more and (not waiting or ready or time.perf_counter() < turn):
                 more = next(grown, self) is None
-                looked += 1
-                if looked > len(seeds):
-                    e.deadline = self.end
                 continue
-            e.deadline = self.end
             self._follow(heapq.heappop(waiting)[2], root, tricks)
+
+    def _covers(self, root: dict[str, float], moves: Sequence[Transition], seat: Any,
+                worth: Mapping[tuple[str, ...], float]) -> Iterator[tuple[Step, ...]]:
+        """Blocks that aim at staying alive, when what was read so far loses: a blocker for each attacker, as many as
+        can be, the strongest attacker first. If that loses too with some let through, what each kind of attacker
+        weighs is read from the combat without it (the damage, and all that comes with it: a life total halved, a
+        life link), and the attackers are covered again in that order."""
+        net = self.e.net
+        parts = {t.id: block_parts(t) for t in moves}
+        first = [t for t in moves if "#help" not in t.id]
+
+        def cover(weight: Callable[[dict[str, float], Transition], float]) -> tuple[Step, ...]:
+            raw, steps = root, []
+            while able := [t for t in first if net.enabled(raw, t)]:
+                # (the creature that could stop the fewest of the others blocks: the rest stay free for them)
+                stops = Counter(b for _, b in {(parts[t.id][1], b) for t in able for b in parts[t.id][3]})
+                t = max(able, key=lambda t: (weight(raw, t), -len(parts[t.id][3]), -sum(stops[b] for b in parts[t.id][3]),
+                                             seat._block_trade(t), t.id))
+                raw = net.fire(raw, t)
+                steps.append(Step(t.id))
+            return tuple(steps)
+
+        yield cover(seat._attacker_power)
+        if max(worth.values()) > -1.0:
+            return
+        alone: dict[str, float] = {}
+        for t in first:
+            if (kind := parts[t.id][1]) not in alone and net.enabled(root, t):
+                yield (Step(t.id),)
+                alone[kind] = worth.get((t.id,), float("-inf"))
+        yield cover(lambda raw, t: alone.get(parts[t.id][1], float("-inf")))
 
     def _follow(self, one: _Set, root: dict[str, float], tricks: list[_Group]) -> None:
         """What the block is worth once my next attack is read too, over what the attacker may hold."""

@@ -368,7 +368,9 @@ planned and not.
 
 - **Attackers, blockers:** the plan's declaration, else the best line's. Playbook v5 never takes them from a plan: it
   reads the declaration afresh with all of its time (`effect_graph/combat_search.py`). Sets of attackers or of blocks
-  grow one creature at a time, the best first, until the clock stops it or every set was read. A set is worth where
+  are read a move away from the best one known, until the clock stops it or every set was read. Nobody, everybody and
+  the usual blocks are read whatever the clock says; when those blocks all lose, so are blocks that aim at staying
+  alive (one creature for each attacker, those that would bring me the lowest first). A set is worth where
   the combat leads against the defender's best block, then the other side's next attack; blocks that end the same are
   told apart by what is lost. An attacker blocked by several creatures divides its damage the way that serves it best.
 - **Priority:** a planned move is played as above. With no plan, Playbook v2 names its action first; it stands while the best line that starts
