@@ -127,6 +127,8 @@ class _Where:
         self.bindings: dict[str, tuple[str, Mapping[str, Any]]] = {}
         self.moved: dict[str, Mapping[str, Any]] = {}
         for node in _walk(rule):
+            if node.get("kind") == "forEachPlayer" and node.get("bind"):
+                self.walker.players.setdefault(str(node["bind"]), node.get("players"))
             if node.get("bind") and node.get("kind"):
                 self.bindings.setdefault(str(node["bind"]), ("done", node))
             if node.get("kind") == "moveCards" and isinstance(node.get("cards"), Mapping) and (named := self.name(node["cards"])):
@@ -386,7 +388,7 @@ def _effect(links: Any, find: _Where, i: int, path: str, kind: str, node: Mappin
             about = (*source, about[2] if about else None, bool(about and about[3]))
         player = (node.get("to") or {}).get("player") or {}
         stays = player.get("kind") == "ownerOf" and (player.get("object") or {}).get("kind") != "self"
-        return move(about, target[1], None if stays else target[0])
+        return move(about, target[1], None if stays or node.get("performer") else target[0])  # (each player's own cards)
     if kind in {"exilePermanent", "exileObject", "exileTargetCards"}:
         return move(about, "exile")
     if kind == "destroyPermanent":
