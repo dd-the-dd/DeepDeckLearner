@@ -79,6 +79,25 @@ MEMORY_EXIT_CODES = {0xC0000017, 0xC000012D}
 OUT_OF_MEMORY = "This match ran out of memory and was stopped: nobody won or lost it."
 
 
+# How Python frames the lines of an exception group: `  | MemoryError`, `    +------------------------------------`.
+TRACEBACK_FRAME = re.compile(r"^[\s|]*(?:\+-[-+\s\d.]*)?")
+RAISED = re.compile(r"^(?!(?:Base)?ExceptionGroup)[A-Za-z_][\w.]*(?:Error|Exception|Exit|Interrupt|Timeout)(?::|$)")
+FAILURE_TAIL = 200
+
+
+def failure_reason(logs: list[Any]) -> tuple[str, bool]:
+    """Why a worker stopped, in one line of its log, and whether it had no memory left. The last line says it, except
+    when it ends the frame of an exception group: then the last error raised in it does."""
+    lines = [TRACEBACK_FRAME.sub("", str(line)).strip() for line in logs[-FAILURE_TAIL:]]
+    starved = next((line for line in reversed(lines) if MEMORY_FAILURE.search(line)), None)
+    if starved is not None:
+        return starved, True
+    if lines[-1]:
+        return str(logs[-1]), False
+    raised = next((line for line in reversed(lines) if RAISED.search(line)), None)
+    return raised or next((line for line in reversed(lines) if line), "The local match stopped without a reason."), False
+
+
 def out_of_memory(match: dict[str, Any]) -> bool:
     """Whether this match failed because its worker had no memory left. Playing it again would most
     likely fail the same way, so only the organizer decides to (`CompetitionService.retry_match`)."""
@@ -1850,20 +1869,18 @@ class CompetitionService:
                     logs = (job or {}).get("logs") or [
                         "The local match stopped without a completed result."
                     ]
-                    starved = (
-                        MEMORY_FAILURE.search(str(logs[-1])) is not None
-                        or (job or {}).get("exit_code") in MEMORY_EXIT_CODES
-                    )
+                    reason, starved = failure_reason(logs)
+                    starved = starved or (job or {}).get("exit_code") in MEMORY_EXIT_CODES
                     current["attempts"].append(
                         {
                             "jobId": (job or {}).get("id"),
-                            "error": f"{OUT_OF_MEMORY} ({logs[-1]})" if starved else logs[-1],
+                            "error": f"{OUT_OF_MEMORY} ({reason})" if starved else reason,
                             "replayId": progress.get("replayId"),
                         }
                     )
                     current["status"] = "error"
                     if not starved:  # The other matches go on: only this one needs a decision.
-                        failure = failure or logs[-1]
+                        failure = failure or reason
                     continue
                 record_result(c, current["id"], progress)
             set_active_jobs(c, playing)
