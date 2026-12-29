@@ -70,7 +70,6 @@ from .petri_build_casts import _mode_choice as _mode_choice
 from .petri_build_casts import _mode_player as _mode_player
 from .petri_build_casts import _sacrificed_creature as _sacrificed_creature
 from .petri_build_casts import _toughness_printed as _toughness_printed
-from .petri_build_casts import _with_copies as _with_copies
 from .petri_build_combat import _deathtouch_mark as _deathtouch_mark
 from .petri_build_combat import _fight as _fight
 from .petri_build_core import BOUND_COUNTS as BOUND_COUNTS

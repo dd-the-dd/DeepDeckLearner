@@ -481,6 +481,7 @@ class TurnTreeAgent(NetValueAgent):
     async def _answer(self, decision: Decision) -> DecisionResponse:
         if decision.deferred and not self.planner._deck:
             await decision.list_all()  # (Playbook v2 decides)
+        planned = self.planner.counters["planned.spellColours"]
         response = await super()._answer(decision)
         if (decision.choice or {}).get("kind") == "cardSelection":
             try:
@@ -496,6 +497,12 @@ class TurnTreeAgent(NetValueAgent):
                 named = None
             if named is not None:
                 return named
+            if decision.kind == "resolutionChoice" and planned == self.planner.counters["planned.spellColours"]:
+                try:
+                    return self._mana_chosen(decision) or response
+                except Exception as error:  # noqa: BLE001 - Playbook v2's choice stands
+                    self._note(error)
+                    return response
         if decision.kind == "replacementChoice":
             return self._entered(decision) or response
         if decision.kind not in ("mulligan", "mulliganBottom") or self.hands is None:
@@ -550,6 +557,39 @@ class TurnTreeAgent(NetValueAgent):
                                          "mulligan": None if other is None else round(other.mean, 3), "bottom": self._bottom}}
         action = keep if kept or again is None else again
         return decision.choose(action)
+
+    def _mana_chosen(self, decision: Decision) -> DecisionResponse | None:
+        """The mana a spell of mine adds, in the colours its controller chooses as it resolves, when no plan cast it for
+        some (a copy, a spell cast for free): each choice played out from the position with that mana."""
+        offered = {"".join(map(str, made)): a for a in decision.actions
+                   if isinstance(made := (a.raw.get("decisions") or {}).get("manaChoice"), list)}
+        if len(offered) < 2 or len(offered) != len(decision.actions):
+            return None
+        self._started, self._budget = time.perf_counter(), self._allowed()
+        bare = Decision(decision.request_id, decision.player_id, decision.raw,
+                        type(decision.game)({**decision.game.raw, "stack": []}, decision.player_id))
+        seat = self._seat(bare)
+        tree, root = self._tree(seat, decision), dict(seat.marking)
+
+        def holding(made: str, m: Mapping[str, float]) -> dict[str, float]:
+            out = {**m, "mana:me": m.get("mana:me", 0.0) + len(made)}
+            for colour in made:
+                out[f"mana:me:{colour}"] = out.get(f"mana:me:{colour}", 0.0) + 1
+            return out
+
+        def play(made: str, deal: Any) -> Partie:
+            def opened() -> tuple[Any, Any]:
+                m, order = tree.melange(root, deal)
+                return tree.net.settle(holding(made, m)), order
+            return Partie(tree, root, opened, self.turns)
+
+        prior = {made: float(tree.note(root, holding(made, root), "me")) for made in offered}
+        self.value_counters["mana.weighed"] += 1
+        found = self._explore(tree, prior, play, bare, root, {k: f"Add {k}" for k in offered}) or prior
+        best = max(found, key=lambda k: found[k])
+        self._explanation = {"kind": decision.kind, "choice": offered[best].label or best, "reason": f"Add {best}: " + ", ".join(
+            f"{found[k]:+.3f} ({k})" for k in sorted(found, key=lambda k: -found[k])[:4]) + ".", "netPlan": {"model": V5}}
+        return decision.choose(offered[best])
 
     def _legend_kept(self, decision: Decision) -> DecisionResponse | None:
         """The copy of a legendary permanent to keep (CR 704.5j): each one played out over the next turns, the others

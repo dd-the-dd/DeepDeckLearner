@@ -735,6 +735,7 @@ class BuilderCore:
         counters from: the counters a proliferate adds to (`proliferates`)."""
         """The number each `chooseNumber` binding takes in the variant being built (`chosen_variants`)."""
         self._player_arcs: dict[str, dict[str, dict[str, list[tuple[str, Expr]]]]] = defaultdict(dict)
+        self._copy_arcs: list[tuple[str, Expr]] = []  # what a storm spell's copies make (`_stormed`)
         """Per ability, per effect path: the life arc to each player an effect on a target player
         gives (one of them is chosen: `player_variants`)."""
         """The card whose ability `effect_arcs` reads: its bound values (`_bindings`)."""
