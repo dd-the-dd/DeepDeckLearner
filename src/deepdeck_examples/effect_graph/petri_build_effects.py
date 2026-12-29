@@ -909,7 +909,8 @@ class EffectsBuilder(StaticsBuilder):
                         outputs.append((f"exile:{owner}", amount))
                         if zone == "lib":
                             outputs.append((f"libOut:{owner}", amount))
-                else:
+                elif target != "stack" or not any(at == (edge.get("provenance") or {}).get("path")
+                                                  for at, *_ in _flashback_grants(ability_card, index)):
                     self.net.unclassified[f"edge:moves:{source}->{target}"] += 1
         if self._only_path is not None:
             return inputs, outputs, picks
@@ -944,11 +945,11 @@ class EffectsBuilder(StaticsBuilder):
             request = self.net.place(f"giveReq:{side}:{name}:{index}", "rule", side)
             self.gives[request] = (side, name, give)
             outputs.append((request, const(1) if gate is None else Least(const(1), gate)))
-        for path, where, every in _flashback_grants(ability_card, index) or []:
+        for path, where, every, mark in _flashback_grants(ability_card, index) or []:
             if not self._other_mode(ability_card, path):
                 gate = self._branch_taken(ability_card, path, side)
                 request = self.net.place(f"flashReq:{side}:{name}:{path}", "rule", side)
-                self.flash_requests[request] = (side, where, every)
+                self.flash_requests[request] = (side, where, every, mark)
                 outputs.append((request, const(1) if gate is None else Least(const(1), gate)))
         if exiled is not None:
             granted = next(at for at, node in _effect_paths(own_rules, "rules") if id(node) == exiled.grant)
