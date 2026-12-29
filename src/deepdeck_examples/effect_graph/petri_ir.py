@@ -308,6 +308,28 @@ GRAVEYARD_CASTS = {"flashback": "exile", "escape": "exile", "jumpStart": "exile"
 """Keywords that cast a card from its owner's graveyard, and where the spell goes after."""
 
 
+def _flashback_grants(definition: Mapping[str, Any], index: int) -> list[tuple[str, Any, bool]]:
+    """The effects of a rule that give flashback, at the card's mana cost, to cards of its controller's graveyard: (the
+    path, the filter, whether to every such card there instead of a chosen one)."""
+    found: list[tuple[str, Any, bool]] = []
+    rules = definition.get("rules") or []
+    rule = rules[index] if 0 <= index < len(rules) else None
+    for path, effect in _effect_paths(rule.get("effects") if isinstance(rule, Mapping) else None, f"rules[{index}].effects"):
+        ability = effect.get("ability") or {}
+        if effect.get("kind") != "grantAbility" or ability.get("kind") != "flashback" or \
+                (ability.get("cost") or {}).get("kind") != "manaCostOf":
+            continue
+        cards = effect.get("object") or {}
+        each = cards.get("kind") == "cardsInZone"
+        if not each:
+            cards = (_target_decision(definition, path, "object") or {}).get("candidates") or {}
+        zone = cards.get("zone") or {}
+        player = zone.get("player") if isinstance(zone, Mapping) else None
+        if isinstance(zone, Mapping) and zone.get("kind") == "graveyard" and (_controller_of_self(player) or (player or {}).get("kind") == "you"):
+            found.append((path, cards.get("where"), each))
+    return found
+
+
 def _copies_for_each_target(rule: Mapping[str, Any]) -> list[Mapping[str, Any]] | None:
     """The `forEachOtherTarget` alternatives of a trigger's one `copyStackItem` (one copy per other
     object the spell could target), or None."""

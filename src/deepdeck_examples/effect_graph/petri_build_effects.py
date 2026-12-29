@@ -29,6 +29,7 @@ from .petri_ir import (
     _earthbent,
     _effect_paths,
     _exiled_to_play,
+    _flashback_grants,
     _found_by,
     _gives,
     _graveyard_keyword,
@@ -927,6 +928,12 @@ class EffectsBuilder(StaticsBuilder):
             request = self.net.place(f"giveReq:{side}:{name}:{index}", "rule", side)
             self.gives[request] = (side, name, give)
             outputs.append((request, const(1) if gate is None else Least(const(1), gate)))
+        for path, where, every in _flashback_grants(ability_card, index) or []:
+            if not self._other_mode(ability_card, path):
+                gate = self._branch_taken(ability_card, path, side)
+                request = self.net.place(f"flashReq:{side}:{name}:{path}", "rule", side)
+                self.flash_requests[request] = (side, where, every)
+                outputs.append((request, const(1) if gate is None else Least(const(1), gate)))
         if exiled is not None:
             granted = next(at for at, node in _effect_paths(own_rules, "rules") if id(node) == exiled.grant)
             if not self._other_mode(ability_card, granted):
