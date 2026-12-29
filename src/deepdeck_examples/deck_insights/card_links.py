@@ -226,6 +226,7 @@ class _Links:
         self.rows: list[Row] = []
         self.seen: set[str] = set()
         self.paths: set[str] = set()
+        self.settled: set[str] = set()
         self.thing = card_object(card)
         self.token = _token_object
         self.unmapped: list[Mapping[str, Any]] = []
@@ -262,10 +263,23 @@ class _Links:
         kind, mine = node.get("kind"), [row for row in self.rows if row["rule"] == rule]
         if any(isinstance(node.get(key), Mapping) and node[key].get("kind") == "self" for key in ("permanent", "card")) and \
                 kind in {"sacrificePermanent", "discardCard"}:
-            return any(row["how"] in {"sacrificeSelf", "discardSelf"} for row in mine)
-        if kind == "exileCard" and any(row["how"] == "pitch" for row in mine):
+            found = any(row["how"] in {"sacrificeSelf", "discardSelf"} for row in mine)
+        elif kind == "exileCard" and any(row["how"] == "pitch" for row in mine):
+            found = True
+        else:
+            found = self.rules[rule].get("kind") == "spellAbility" and _moves_itself(node) is not None  # `resolved`
+        if found:
+            self.settled.add(path)
+        return found
+
+    def told(self, path: str) -> bool:
+        """Whether a row says it, the row of what holds it, or the same cost beside it; or nothing passes."""
+        if path in self.settled or any(p.startswith(path) for p in self.paths):
             return True
-        return self.rules[rule].get("kind") == "spellAbility" and _moves_itself(node) is not None  # `resolved`
+        if any(path.startswith((p + ".", p + "[")) for p in self.paths | self.settled if "." in p):
+            return True
+        kind, beside = _at(self.card, path)[0].get("kind"), path.rpartition("[")[0]
+        return beside.endswith("osts") and any(p.startswith(beside + "[") and _at(self.card, p)[0].get("kind") == kind for p in self.paths)
 
     def given(self, path: str) -> bool:
         """Whether a path is inside an ability the card gives to something else, or that its token has."""
@@ -603,7 +617,7 @@ def _halves(card: Mapping[str, Any]) -> Iterator[tuple[str, str, Mapping[str, An
             continue
         for f, face in enumerate(rule.get("splitFaces") or []):
             yield f"face{f}", f"rules[{i}].splitFaces[{f}]", face
-        if rule.get("kind") == "adventureSpell" and isinstance(rule.get("spell"), Mapping):
+        if rule.get("kind") in {"adventureSpell", "prepareSpell"} and isinstance(rule.get("spell"), Mapping):
             yield "adventure", f"rules[{i}].spell", rule["spell"]
 
 

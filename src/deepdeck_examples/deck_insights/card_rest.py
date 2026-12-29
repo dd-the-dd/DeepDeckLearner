@@ -38,6 +38,16 @@ NEUTRAL = frozenset({
     "grantFlashCasting", "castAsThoughFlash", "castOnlyAtSorceryTiming", "unpreventableDamage", "noMaximumHandSize",
     "legendRuleDoesNotApply", "exert"})
 """Nothing passes between hubs: no row, and nothing left unread."""
+MOVES = frozenset({
+    "moveCards", "exilePermanent", "exileObject", "exileTargetCards", "exileCard", "exileGraveyardCards", "destroyPermanent",
+    "sacrificePermanent", "sacrificePermanents", "returnToOwnersHand", "returnPermanentToOwnersHand", "putPermanentOnOwnerLibrary",
+    "gainControlPermanent", "play", "cast", "castOneCard", "drawCards", "mill", "discardCards", "discardCard", "discardHand",
+    "createTokens", "addMana", "payMana", "payLife", "gainLife", "loseLife", "dealDamage", "putCounters", "putEnteringCounters",
+    "putCountersOnSource", "removeCounters", "removeAllCounters", "tap", "tapPermanent", "untap", "untapPermanent", "untapPermanents",
+    "copyStackItem", "copyResolvingStackObject", "counterSpell", "counterStackObject", "grantExtraTurn", "winGame", "loseGame",
+    "reduceOwnGenericCastingCost", "reduceCastingCost", "modifyPowerToughness", "setBasePowerToughness", "proliferate",
+    "replaceDamage", "replaceEventQuantity", "payChosenObjects"})
+"""What passes between hubs, or changes how much does: `audit` looks for it anywhere in a rule."""
 WITH_HUB = frozenset({"persist", "undying", "infect", "wither", "myriad", "prowess", "exalted", "riot", "changeling", "umbraArmor"})
 """Keywords that do move cards, counters or tokens, and are in no row yet when a card gives them."""
 BOARD = frozenset({"permanents", "eachPermanent", "attachedPermanent", "triggeringPermanent", "observedEventObject",
@@ -64,15 +74,20 @@ def effect_nodes(node: Any, path: str, listed: bool = False, event: Any = None) 
     if listed and node.get("kind"):
         yield path, node, event
     event = node.get("event") or event
-    payer = node.get("player") or {}
     for key, value in node.items():
-        if key == "cost" and payer.get("kind") and (payer["kind"] != "controllerOf" or (payer.get("object") or {}).get("kind") != "self"):
-            continue  # another player's payment ("unless its controller pays")
+        if key == "cost" and _paid_by_another(node):
+            continue
         if isinstance(value, list):
             for i, item in enumerate(value):
                 yield from effect_nodes(item, f"{path}.{key}[{i}]", key in LISTS, event)
         elif isinstance(value, Mapping):
             yield from effect_nodes(value, f"{path}.{key}", key in LISTS, event)
+
+
+def _paid_by_another(node: Mapping[str, Any]) -> bool:
+    """"Unless its controller pays": the cost is not this card's controller's."""
+    payer = node.get("player") or node.get("payer") or {}
+    return bool(payer.get("kind")) and (payer["kind"] != "controllerOf" or (payer.get("object") or {}).get("kind") != "self")
 
 
 def _walk(node: Any) -> Iterator[Mapping[str, Any]]:
@@ -220,12 +235,8 @@ def rest(links: Any) -> list[str]:
     """Adds the rows the first reading left out; returns the kinds of what is still in no row."""
     unread: list[str] = []
     for i, rule in enumerate(links.rules):
-        for path in _lifelink(rule, f"rules[{i}]"):
-            links.add("me:life", "produces", "lifelink", i, path)
-        for path, counter, count in _arriving_counters(rule, f"rules[{i}]"):
-            links.add(f"me:counters:{counter}", "produces", "putEnteringCounters", i, path, amount=_count(count))
         keyword = rule.get("kind") == "keywordAbility" and (rule.get("ability") or {}).get("kind") == "alternativeCost"
-        if rule.get("kind") in {"keywordAbility", "keywordAbilityGroup", "rulesMarker", "adventureSpell"} and not keyword:
+        if rule.get("kind") in {"keywordAbility", "keywordAbilityGroup", "rulesMarker", "adventureSpell", "prepareSpell"} and not keyword:
             continue
         nodes = list(effect_nodes(rule, f"rules[{i}]"))
         if not nodes:
@@ -244,9 +255,45 @@ def rest(links: Any) -> list[str]:
                 unread.append(f"keyword:{node['keyword']}")
             if kind in CONTAINERS or kind in NEUTRAL or links.has(path, i, node):
                 continue
-            if not _effect(links, where, i, path, kind, node):
+            if not _effect(links, where, i, path, kind, node) or not links.told(path):
                 unread.append(kind)
+    unread += _audit(links, unread)
+    for i, rule in enumerate(links.rules):  # last: their paths are inside the moves that bring them
+        for path in _lifelink(rule, f"rules[{i}]"):
+            links.add("me:life", "produces", "lifelink", i, path)
+        for path, counter, count in _arriving_counters(rule, f"rules[{i}]"):
+            links.add(f"me:counters:{counter}", "produces", "putEnteringCounters", i, path, amount=_count(count))
     return unread
+
+
+def _audit(links: Any, unread: Iterable[str]) -> list[str]:
+    """Every move of every rule, wherever it is written: the kinds of those in no row, not settled and not said unread."""
+    said, silent = set(unread), []
+    for i, rule in enumerate(links.rules):
+        keyword = rule.get("kind") in {"keywordAbility", "keywordAbilityGroup"}
+        if f"rules[{i}]" in said or keyword and not any(row["rule"] == i and row["how"] != "lifelink" for row in links.rows):
+            continue  # said whole, or by its keyword
+        for path, node in _moves(rule, f"rules[{i}]"):
+            kind = str(node["kind"])
+            if kind in said or links.told(path):
+                continue
+            if keyword and kind == "payMana":  # the price of a cycling, a flashback
+                links.add("me:mana", "consumes", kind, i, path, amount=parse_cost(node.get("manaCost"))["total"])
+                continue
+            silent.append(kind)
+    return silent
+
+
+def _moves(node: Any, path: str) -> Iterator[tuple[str, Mapping[str, Any]]]:
+    if isinstance(node, Mapping):
+        if node.get("kind") in MOVES:
+            yield path, node
+        for key, value in node.items():
+            if key not in {"splitFaces", "spell", "keywordProvenance"} and not (key == "cost" and _paid_by_another(node)):
+                yield from _moves(value, f"{path}.{key}")
+    elif isinstance(node, list):
+        for i, value in enumerate(node):
+            yield from _moves(value, f"{path}[{i}]")
 
 
 def _named(node: Mapping[str, Any]) -> str:
@@ -317,7 +364,8 @@ def _effect(links: Any, find: _Where, i: int, path: str, kind: str, node: Mappin
             return False
         froms, zone, _, _ = about
         if zone == target:
-            return True  # its order or its owner: nothing passes
+            links.settled.add(path)  # its order or its owner: nothing passes
+            return True
         many = amount if amount is not None else 1 if about[3] else None
         for side in froms:
             if (zone == "battlefield" or how == "exileTargetCards") and side == "opponent" and not (sides and "me" in sides):
@@ -418,18 +466,24 @@ def _effect(links: Any, find: _Where, i: int, path: str, kind: str, node: Mappin
         sizes = [(node.get(key) or {}).get("value") for key in ("power", "toughness")]
         shrinks = any(isinstance(v, (int, float)) and v < 0 for v in sizes)
         if about is not None and about[3]:
-            return True  # its own size: how it fights
+            if all(isinstance(v, (int, float)) for v in sizes) or any(row["rule"] == i and row["direction"] == "reads" for row in links.rows):
+                links.settled.add(path)  # its own size: how it fights, and what it counts has the row
+            return True
         if about is None:
             return False
         if shrinks and any(row["hub"] == "me:battlefield" and row["arc"] == "put" and row["rule"] >= 0 for row in links.rows):
-            return True  # the creature it brought itself (Animate Dead's -1/-0), not an opponent's
+            links.settled.add(path)  # the creature it brought itself (Animate Dead's -1/-0), not an opponent's
+            return True
         links.add("opponent:battlefield" if shrinks else "me:battlefield", "answers" if shrinks else "reads",
                   "shrink" if shrinks else "pump", i, path, filter=about[2])
         return True
     if kind in {"copyStackItem", "copyResolvingStackObject"}:
         links.add("me:stack", "produces", "copyStackItem", i, path, amount=amount, filter=about[2] if about else None)
         return True
-    return kind == "reduceOwnGenericCastingCost"  # `counted`: what it counts has the row
+    if kind == "reduceOwnGenericCastingCost" and any(row["rule"] == i and row["direction"] == "reads" for row in links.rows):
+        links.settled.add(path)  # `counted`: what it counts has the row
+        return True
+    return False
 
 
 def paragraphs(card: Mapping[str, Any]) -> tuple[int, int]:

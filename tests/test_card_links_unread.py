@@ -117,7 +117,8 @@ def test_lifelink_gains_life_and_an_answer_says_where_the_card_goes() -> None:
 
 def test_counters_it_arrives_with_and_life_paid_beside_a_card() -> None:
     arrives = {**PLAY, "enterWithCounters": [{"counter": "+1/+1", "count": {"kind": "integer", "value": 1}}]}
-    back = _card(_spell({"kind": "moveCards", "cards": {"kind": "cardsInZone", "where": CREATURE, "zone": GRAVEYARD}, "to": arrives}))
+    top = {"kind": "bind", "id": "top", "value": {"kind": "graveyardEndCards", "where": CREATURE, "zone": GRAVEYARD}}
+    back = _card(_spell(top, {"kind": "moveCards", "cards": {"kind": "boundObjects", "binding": "top"}, "to": arrives}))
     assert [(r["how"], r["amount"]) for r in card_links(back) if r["hub"] == "me:counters:+1/+1"] == [("putEnteringCounters", 1)]
     assert ("me:graveyard", "me:battlefield") in _moves(back)
     costs = [{"kind": "payLife", "amount": {"kind": "integer", "value": 1}, "player": ME},
@@ -152,3 +153,12 @@ def test_reading_a_card_loads_no_pilot_nor_client() -> None:
             "print([m for m in sys.modules if m.startswith(('deepdeck_agent', 'deepdeck_examples.strategic', 'deepdeck_examples.alexios'))])")
     done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True, env={**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)})
     assert done.stdout.strip() == "[]"
+
+
+def test_a_move_written_where_no_one_looks_is_said_unread() -> None:
+    draw = {"kind": "drawCards", "count": {"kind": "integer", "value": 1}, "player": ME}
+    assert unread_parts(_card(_spell({"kind": "conditional", "somewhereNew": [draw]}))) == ["drawCards"]
+    theirs = {"kind": "tryPayCost", "cost": {"kind": "payMana", "manaCost": "{3}"}, "player": {"kind": "opponentsOf", "player": ME}}
+    assert unread_parts(_card(_spell(theirs))) == []
+    given_away = {"kind": "gainControlPermanent", "permanent": {"kind": "self"}, "player": {"kind": "opponentsOf", "player": ME}}
+    assert unread_parts(_card(_spell(given_away))) == ["gainControlPermanent"]
