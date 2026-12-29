@@ -13,6 +13,7 @@ from typing import Any
 from . import numbers
 from .graph import other
 from .petri_build_core import _counters_entered_with
+from .petri_build_legends import LegendsBuilder
 from .petri_build_lines import LinesBuilder
 from .petri_ir import (
     _animation,
@@ -43,7 +44,7 @@ from .petri_turn import add_control_net
 from .petri_zones import COMBAT_ZONES
 
 
-class NetBuilder(LinesBuilder):
+class NetBuilder(LinesBuilder, LegendsBuilder):
     """Compiles two decklists (with their Engine `rules`) into a `PetriNet`, through the v1 graph."""
 
     def graveyards_exiled(self) -> None:
@@ -237,6 +238,7 @@ class NetBuilder(LinesBuilder):
         self.damage_leaves()
         self.damage_regenerations()
         self.dooms()
+        self.legend_rule()
         self.aura_links()
         self.aura_abilities()
         self.attached_activation_prohibitions()
@@ -336,6 +338,7 @@ class NetBuilder(LinesBuilder):
         self.mana_kept()
         self.searches_forgotten()
         self.counter_locks()
+        self.legend_arrivals()
         self.stack_waits()
         self.draws_atomic()
         for side in self.net.players:
