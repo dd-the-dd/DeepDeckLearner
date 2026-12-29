@@ -522,9 +522,12 @@ def _army(count: int) -> list[dict[str, Any]]:
 def test_amass_makes_one_army_that_grows() -> None:
     net = build_petri_net([_spell("Muster", "{B}", *_army(1)), _spell("Horde", "{B}", *_army(2)), ISLAND], [ISLAND])
     first = _do(net, _with(net, {"hand": ["Muster", "Horde"]}, **_mana(B=2)), "cast:me:Muster")
-    assert (first["new:me:Army"], first["creatures:me"], first["boost:me:Army"], first["tough:me:Army"]) == (1, 1, 1, 1)
+    assert (first["new:me:Army"], first["creatures:me"], first["boost:me:Army"]) == (1, 1, 1)
+    printed = net.kinds[("me", "Army")]["toughness"]  # a 0/0 with one counter: 1, then 3
+    assert printed + first.get("tough:me:Army", 0) == 1
     second = _do(net, first, "cast:me:Horde")
     assert (second["new:me:Army"], second["creatures:me"], second["ctr:me:Army"], second["boost:me:Army"]) == (1, 1, 3, 3)
+    assert printed + second["tough:me:Army"] == 3
 
 
 def _bender() -> dict[str, Any]:
