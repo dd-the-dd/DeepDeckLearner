@@ -39,6 +39,41 @@ INDESTRUCTIBLE = "indestructible"
 Kind = tuple[str, str]
 
 
+def _counted_entry(definition: Mapping[str, Any]) -> list[tuple[Mapping[str, Any], int]]:
+    """The +1/+1 (1) or -1/-1 (-1) counters a permanent always enters with, when their number is counted on the board."""
+    out = []
+    for rule in definition.get("rules") or []:
+        event = (rule.get("event") or {}) if isinstance(rule, Mapping) and rule.get("kind") == "replacementEffect" else {}
+        if event.get("kind") != "wouldEnterBattlefield" or (event.get("object") or {}).get("kind") != "self" or rule.get("condition"):
+            continue
+        for effect in rule.get("replacement") or []:
+            if isinstance(effect, Mapping) and effect.get("kind") == "putEnteringCounters" and \
+                    effect.get("counter") in {"+1/+1", "-1/-1"} and \
+                    any(k in repr(effect.get("count")) for k in ("'countCards'", "'countPermanents'")):
+                out.append((effect["count"], 1 if effect["counter"] == "+1/+1" else -1))
+    return out
+
+
+def _reads_places(count: Any) -> bool:
+    """Whether a number is only counts of what the net keeps, and numbers."""
+    if not isinstance(count, Mapping):
+        return False
+    if count.get("kind") in {"add", "multiply", "subtract"}:
+        left, right = count.get("left"), count.get("right")
+        return _reads_places(left) and _reads_places(right) and \
+            (count["kind"] != "multiply" or "integer" in {(left or {}).get("kind"), (right or {}).get("kind")})
+    return count.get("kind") == "integer" or count.get("kind") in {"countCards", "countPermanents"} and _of_types(count.get("where"))
+
+
+def _of_types(where: Any) -> bool:
+    """Whether a filter reads types and subtypes only."""
+    if not where:
+        return True
+    if where.get("kind") in {"and", "or"}:
+        return all(_of_types(o) for o in where.get("operands") or [])
+    return where.get("kind") in {"cardTypeContains", "subtypeContains"}
+
+
 def _effects_done(rule: Mapping[str, Any]) -> list[Mapping[str, Any]]:
     """The effects of a rule, those of its only "you may" read in its place."""
     effects = [e for e in rule.get("effects") or [] if isinstance(e, Mapping)]
@@ -268,6 +303,51 @@ class FlagsBuilder(StackBuilder):
                 if how == "life":
                     t.provenance = {**t.provenance, "tapped": name}
                 break
+
+    def counted_entries(self) -> None:
+        """"This enters with a +1/+1 counter on it for each creature card in your graveyard": each move that puts it onto
+        the battlefield puts as many as there are then, the cards the same move puts there (its costs) included, and
+        itself when it comes from there. Run once every move that puts a card onto the battlefield is made."""
+        for side in self.net.players:
+            for name, definition in sorted(self.definitions[side].items()):
+                for count, sign in _counted_entry(definition):
+                    if (side, name) not in self.net.kinds or not _reads_places(count):
+                        self.net.unclassified["entersWith:counters"] += 1
+                        continue
+                    amount = self._board_number(count, side)
+                    here = {f"{zone}:{side}:{name}" for zone in IDLE_ZONES}
+                    for t in self.net.transitions.values():
+                        if not any(p in here for p, _ in t.outputs) or \
+                                not any(p == f"perms:{side}" for p, _ in t.outputs) or any(p in here for p, _ in t.inputs):
+                            continue
+                        own = {f"gy:{side}", f"gy:{side}:{name}"}
+                        added = sum(c * (w.constant() or 0.0) for c, place, _ in amount.terms for p, w in t.outputs
+                                    if p == place and place.startswith("gy:"))
+                        gone = sum(c * (w.constant() or 0.0) for c, place, _ in amount.terms for p, w in t.inputs
+                                   if p == place and p not in own)
+                        n = Lin(amount.const + added - gone, amount.terms, floor=0.0)
+                        size = Lin(sign * n.const, tuple((sign * c, p, h) for c, p, h in n.terms), floor=0.0 if sign > 0 else -BIG_GUARD)
+                        t.outputs = [*t.outputs, (f"boost:{side}:{name}", size), (f"tough:{side}:{name}", size),
+                                     (self.net.place(f"{'ctr' if sign > 0 else 'mctr'}:{side}:{name}", "rule", side), n)]
+
+    def _board_number(self, count: Mapping[str, Any], side: str) -> Lin:
+        """A number `_reads_places` accepts, as the board stands before the permanent is there."""
+        kind = count.get("kind")
+        if kind == "integer":
+            return Lin(float(count.get("value") or 0))
+        if kind in {"add", "multiply", "subtract"}:
+            left, right = self._board_number(count["left"], side), self._board_number(count["right"], side)
+            if kind == "multiply":
+                by, n = (left.const, right) if not left.terms else (right.const, left)
+                return Lin(by * n.const, tuple((by * c, p, h) for c, p, h in n.terms))
+            by = -1.0 if kind == "subtract" else 1.0
+            return Lin(left.const + by * right.const, (*left.terms, *((by * c, p, h) for c, p, h in right.terms)))
+        read = {k: v for k, v in count.items() if k != "excludeSource"}
+        if kind == "countPermanents" or not count.get("allPlayers"):
+            found = [self.quantity(read, side)]
+        else:
+            found = [self.quantity({**read, "allPlayers": False}, q) for q in self.net.players]
+        return Lin(sum(n.const for n in found if isinstance(n, Lin)), tuple(t for n in found if isinstance(n, Lin) for t in n.terms))
 
     def enters_tapped(self) -> None:
         """"Creatures your opponents control enter tapped" (`permanentsEnterTapped`, CR 614.13):
