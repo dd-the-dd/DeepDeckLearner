@@ -796,7 +796,8 @@ class CastsBuilder(AttachmentsBuilder):
         # the mana it adds: one cast per choice of its colours
         made_mana = [(tag, self._stormed(f"ability:{side}:{name}", arcs) if storm else arcs, guards)
                      for tag, arcs, guards in self.spell_mana_arcs(side, card or name, spell_rules)]
-        bases = [replace(t, id=t.id + tag, outputs=[*t.outputs, *arcs], guards=[*t.guards, *guards])
+        bases = [replace(t, id=t.id + tag, outputs=[*t.outputs, *arcs], guards=[*t.guards, *guards], provenance={
+                     **t.provenance, **({"colours": tag.rsplit(":", 1)[1]} if ":" in tag else {})})  # those chosen as it resolves
                  for tag, arcs, guards in made_mana]
         aimless = aimless and not any(arcs for _, arcs, _ in made_mana)
         for chosen, numbers in [case for base in bases
