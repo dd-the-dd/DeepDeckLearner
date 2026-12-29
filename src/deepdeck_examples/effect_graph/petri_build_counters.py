@@ -504,6 +504,7 @@ class CountersBuilder(ManaBuilder):
     def _returned_as_cost(self, t: Transition, side: str, where: Any, left_out: str | None) -> list[Transition]:
         """`t` with one permanent of `side`'s the filter accepts returned to its owner's hand."""
         ways: list[tuple[str, str, list[tuple[str, Expr]], list[tuple[str, Expr]]]] = []
+        back: list[tuple[str, Expr]]
         for (q, kind), info in sorted(self.net.kinds.items()):
             definition = self.definition_of(q, kind, info)
             if q != side or kind in UNKNOWN_KINDS or left_out is not None and info.get("card") == left_out or \
