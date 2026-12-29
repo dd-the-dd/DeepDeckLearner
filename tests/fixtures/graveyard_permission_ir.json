@@ -1,0 +1,796 @@
+{
+ "cards": {
+  "Emry, Lurker of the Loch": {
+   "name": "Emry, Lurker of the Loch",
+   "typeLine": "Legendary Creature — Merfolk Wizard",
+   "manaCost": "{2}{U}",
+   "power": "1",
+   "toughness": "2",
+   "rules": [
+    {
+     "activeWhile": {
+      "kind": "inZone",
+      "object": {
+       "kind": "self"
+      },
+      "zone": {
+       "kind": "stackOrCast"
+      }
+     },
+     "kind": "staticAbility",
+     "modifiers": [
+      {
+       "amount": {
+        "kind": "countPermanents",
+        "player": {
+         "kind": "controllerOf",
+         "object": {
+          "kind": "self"
+         }
+        },
+        "where": {
+         "kind": "cardTypeContains",
+         "value": "Artifact"
+        }
+       },
+       "kind": "reduceOwnGenericCastingCost"
+      }
+     ],
+     "source": {
+      "kind": "self"
+     }
+    },
+    {
+     "effects": [
+      {
+       "count": {
+        "kind": "integer",
+        "value": 4
+       },
+       "kind": "mill",
+       "player": {
+        "kind": "controllerOf",
+        "object": {
+         "kind": "self"
+        }
+       }
+      }
+     ],
+     "event": {
+      "kind": "enterBattlefield",
+      "object": {
+       "kind": "self"
+      }
+     },
+     "kind": "triggeredAbility",
+     "source": {
+      "kind": "self"
+     }
+    },
+    {
+     "costs": [
+      {
+       "kind": "tap",
+       "object": {
+        "kind": "self"
+       }
+      }
+     ],
+     "declaration": {
+      "decisions": [
+       {
+        "candidates": {
+         "kind": "cards",
+         "where": {
+          "kind": "cardTypeContains",
+          "value": "Artifact"
+         },
+         "zone": {
+          "kind": "graveyard",
+          "player": {
+           "kind": "controllerOf",
+           "object": {
+            "kind": "self"
+           }
+          }
+         }
+        },
+        "id": "targetCardOperand",
+        "kind": "chooseTargets",
+        "maximum": 1,
+        "minimum": 1
+       }
+      ],
+      "kind": "castingDeclaration"
+     },
+     "effects": [
+      {
+       "id": "permittedCards",
+       "kind": "bind",
+       "value": {
+        "id": "targetCardOperand",
+        "kind": "chosenTargets"
+       }
+      },
+      {
+       "action": {
+        "card": {
+         "binding": "permittedCards",
+         "kind": "boundObjects"
+        },
+        "kind": "cast",
+        "normalCostsApply": true,
+        "normalTimingApplies": true
+       },
+       "duration": {
+        "kind": "untilEndOfCurrentTurn"
+       },
+       "kind": "grantPermission",
+       "player": {
+        "kind": "controllerOf",
+        "object": {
+         "kind": "self"
+        }
+       }
+      }
+     ],
+     "kind": "activatedAbility",
+     "source": {
+      "kind": "self"
+     }
+    }
+   ],
+   "faces": []
+  },
+  "Jace, Vryn's Prodigy // Jace, Telepath Unbound": {
+   "name": "Jace, Vryn's Prodigy // Jace, Telepath Unbound",
+   "typeLine": "Legendary Creature — Human Wizard // Legendary Planeswalker — Jace",
+   "manaCost": "{1}{U}",
+   "power": "0",
+   "toughness": "2",
+   "rules": [
+    {
+     "activeFaceIndex": 0,
+     "costs": [
+      {
+       "kind": "tap",
+       "object": {
+        "kind": "self"
+       }
+      }
+     ],
+     "declaration": {
+      "decisions": [],
+      "kind": "castingDeclaration"
+     },
+     "effects": [
+      {
+       "count": {
+        "kind": "integer",
+        "value": 1
+       },
+       "kind": "drawCards",
+       "player": {
+        "kind": "controllerOf",
+        "object": {
+         "kind": "self"
+        }
+       }
+      },
+      {
+       "count": {
+        "kind": "integer",
+        "value": 1
+       },
+       "kind": "discardCards",
+       "player": {
+        "kind": "controllerOf",
+        "object": {
+         "kind": "self"
+        }
+       }
+      },
+      {
+       "id": "exiledObject",
+       "kind": "bind",
+       "value": {
+        "kind": "setDifference",
+        "left": {
+         "kind": "cardsInZone",
+         "zone": {
+          "kind": "exile",
+          "player": {
+           "kind": "controllerOf",
+           "object": {
+            "kind": "self"
+           }
+          }
+         }
+        },
+        "right": {
+         "kind": "cardsInZone",
+         "zone": {
+          "kind": "exile",
+          "player": {
+           "kind": "controllerOf",
+           "object": {
+            "kind": "self"
+           }
+          }
+         }
+        }
+       }
+      },
+      {
+       "condition": {
+        "kind": "compare",
+        "left": {
+         "kind": "countCards",
+         "where": null,
+         "zone": {
+          "kind": "graveyard",
+          "player": {
+           "kind": "controllerOf",
+           "object": {
+            "kind": "self"
+           }
+          }
+         }
+        },
+        "operator": ">=",
+        "right": {
+         "kind": "integer",
+         "value": 5
+        }
+       },
+       "else": [],
+       "kind": "conditional",
+       "then": [
+        {
+         "bind": "exiledObject",
+         "cards": {
+          "kind": "self"
+         },
+         "kind": "moveCards",
+         "to": {
+          "faceDown": false,
+          "kind": "exile",
+          "player": {
+           "kind": "ownerOf",
+           "object": {
+            "kind": "self"
+           }
+          }
+         }
+        },
+        {
+         "bind": "movedOntoBattlefield",
+         "cards": {
+          "binding": "exiledObject",
+          "kind": "boundObjects"
+         },
+         "kind": "moveCards",
+         "to": {
+          "faceChange": {
+           "kind": "transformFace"
+          },
+          "kind": "battlefield",
+          "player": {
+           "kind": "ownerOf",
+           "object": {
+            "kind": "self"
+           }
+          },
+          "tapped": false
+         }
+        }
+       ]
+      }
+     ],
+     "kind": "activatedAbility",
+     "source": {
+      "kind": "self"
+     }
+    },
+    {
+     "activationCondition": {
+      "kind": "sorceryTiming"
+     },
+     "activationLimit": {
+      "id": "loyaltyAbility",
+      "kind": "oncePerTurn"
+     },
+     "activeFaceIndex": 1,
+     "costs": [
+      {
+       "amount": {
+        "kind": "integer",
+        "value": 1
+       },
+       "kind": "payLoyalty",
+       "object": {
+        "kind": "self"
+       }
+      }
+     ],
+     "declaration": {
+      "decisions": [
+       {
+        "candidates": {
+         "kind": "permanents",
+         "where": {
+          "kind": "cardTypeContains",
+          "value": "Creature"
+         }
+        },
+        "id": "targetPermanent",
+        "kind": "chooseTargets",
+        "maximum": 1,
+        "minimum": 0
+       }
+      ],
+      "kind": "castingDeclaration"
+     },
+     "effects": [
+      {
+       "duration": {
+        "kind": "untilNextTurn",
+        "player": {
+         "kind": "controllerOf",
+         "object": {
+          "kind": "self"
+         }
+        }
+       },
+       "kind": "modifyPowerToughness",
+       "object": {
+        "id": "targetPermanent",
+        "kind": "chosenTarget"
+       },
+       "power": {
+        "kind": "integer",
+        "value": -2
+       },
+       "toughness": {
+        "kind": "integer",
+        "value": 0
+       }
+      }
+     ],
+     "kind": "activatedAbility",
+     "source": {
+      "kind": "self"
+     }
+    },
+    {
+     "activationCondition": {
+      "kind": "sorceryTiming"
+     },
+     "activationLimit": {
+      "id": "loyaltyAbility",
+      "kind": "oncePerTurn"
+     },
+     "activeFaceIndex": 1,
+     "costs": [
+      {
+       "amount": {
+        "kind": "integer",
+        "value": -3
+       },
+       "kind": "payLoyalty",
+       "object": {
+        "kind": "self"
+       }
+      }
+     ],
+     "declaration": {
+      "decisions": [
+       {
+        "candidates": {
+         "kind": "cards",
+         "where": {
+          "kind": "or",
+          "operands": [
+           {
+            "kind": "cardTypeContains",
+            "value": "Instant"
+           },
+           {
+            "kind": "cardTypeContains",
+            "value": "Sorcery"
+           }
+          ]
+         },
+         "zone": {
+          "kind": "graveyard",
+          "player": {
+           "kind": "controllerOf",
+           "object": {
+            "kind": "self"
+           }
+          }
+         }
+        },
+        "id": "targetCardOperand",
+        "kind": "chooseTargets",
+        "maximum": 1,
+        "minimum": 1
+       }
+      ],
+      "kind": "castingDeclaration"
+     },
+     "effects": [
+      {
+       "id": "permittedCards",
+       "kind": "bind",
+       "value": {
+        "id": "targetCardOperand",
+        "kind": "chosenTargets"
+       }
+      },
+      {
+       "action": {
+        "card": {
+         "binding": "permittedCards",
+         "kind": "boundObjects"
+        },
+        "exileInsteadOfGraveyard": {
+         "graveyard": "controller"
+        },
+        "kind": "cast",
+        "normalCostsApply": true,
+        "normalTimingApplies": true
+       },
+       "duration": {
+        "kind": "untilEndOfCurrentTurn"
+       },
+       "kind": "grantPermission",
+       "player": {
+        "kind": "controllerOf",
+        "object": {
+         "kind": "self"
+        }
+       }
+      }
+     ],
+     "kind": "activatedAbility",
+     "source": {
+      "kind": "self"
+     }
+    },
+    {
+     "activationCondition": {
+      "kind": "sorceryTiming"
+     },
+     "activationLimit": {
+      "id": "loyaltyAbility",
+      "kind": "oncePerTurn"
+     },
+     "activeFaceIndex": 1,
+     "costs": [
+      {
+       "amount": {
+        "kind": "integer",
+        "value": -9
+       },
+       "kind": "payLoyalty",
+       "object": {
+        "kind": "self"
+       }
+      }
+     ],
+     "declaration": {
+      "decisions": [],
+      "kind": "castingDeclaration"
+     },
+     "effects": [
+      {
+       "abilities": [
+        {
+         "declaration": {
+          "decisions": [
+           {
+            "candidates": {
+             "kind": "players",
+             "where": {
+              "kind": "isOpponentOf",
+              "player": {
+               "kind": "controllerOf",
+               "object": {
+                "kind": "self"
+               }
+              }
+             }
+            },
+            "id": "targetPlayer",
+            "kind": "chooseTargets",
+            "maximum": 1,
+            "minimum": 1
+           }
+          ],
+          "kind": "castingDeclaration"
+         },
+         "effects": [
+          {
+           "count": {
+            "kind": "integer",
+            "value": 5
+           },
+           "kind": "mill",
+           "player": {
+            "id": "targetPlayer",
+            "kind": "chosenTarget"
+           }
+          }
+         ],
+         "event": {
+          "kind": "spellCast",
+          "player": {
+           "kind": "controllerOf",
+           "object": {
+            "kind": "self"
+           }
+          },
+          "where": null
+         },
+         "kind": "triggeredAbility",
+         "source": {
+          "kind": "self"
+         },
+         "triggerZone": "command"
+        }
+       ],
+       "kind": "createEmblem",
+       "object": "emblem",
+       "player": {
+        "kind": "controllerOf",
+        "object": {
+         "kind": "self"
+        }
+       }
+      }
+     ],
+     "kind": "activatedAbility",
+     "source": {
+      "kind": "self"
+     }
+    },
+    {
+     "kind": "rulesMarker",
+     "text": "Transformable card faces.",
+     "transformFaces": [
+      {
+       "id": "f0",
+       "loyalty": null,
+       "manaCost": "{1}{U}",
+       "name": "Jace, Vryn's Prodigy",
+       "oracleText": "{T}: Draw a card, then discard a card. If there are five or more cards in your graveyard, exile Jace, then return him to the battlefield transformed under his owner's control.",
+       "power": "0",
+       "toughness": "2",
+       "typeLine": "Legendary Creature — Human Wizard"
+      },
+      {
+       "id": "f1",
+       "loyalty": "5",
+       "manaCost": "",
+       "name": "Jace, Telepath Unbound",
+       "oracleText": "+1: Up to one target creature gets -2/-0 until your next turn.\n−3: You may cast target instant or sorcery card from your graveyard this turn. If that spell would be put into your graveyard, exile it instead.\n−9: You get an emblem with \"Whenever you cast a spell, target opponent mills five cards.\"",
+       "power": null,
+       "toughness": null,
+       "typeLine": "Legendary Planeswalker — Jace"
+      }
+     ]
+    }
+   ],
+   "faces": [
+    {
+     "name": "Jace, Vryn's Prodigy",
+     "typeLine": "Legendary Creature — Human Wizard",
+     "manaCost": "{1}{U}",
+     "oracleText": "{T}: Draw a card, then discard a card. If there are five or more cards in your graveyard, exile Jace, then return him to the battlefield transformed under his owner's control.",
+     "power": "0",
+     "toughness": "2",
+     "loyalty": null,
+     "id": "f0"
+    },
+    {
+     "name": "Jace, Telepath Unbound",
+     "typeLine": "Legendary Planeswalker — Jace",
+     "manaCost": "",
+     "oracleText": "+1: Up to one target creature gets -2/-0 until your next turn.\n−3: You may cast target instant or sorcery card from your graveyard this turn. If that spell would be put into your graveyard, exile it instead.\n−9: You get an emblem with \"Whenever you cast a spell, target opponent mills five cards.\"",
+     "power": null,
+     "toughness": null,
+     "loyalty": "5",
+     "id": "f1"
+    }
+   ]
+  },
+  "Mox Ruby": {
+   "name": "Mox Ruby",
+   "typeLine": "Artifact",
+   "manaCost": "{0}",
+   "rules": [
+    {
+     "costs": [
+      {
+       "kind": "tap",
+       "object": {
+        "kind": "self"
+       }
+      }
+     ],
+     "effects": [
+      {
+       "kind": "addMana",
+       "mana": "{R}",
+       "player": {
+        "kind": "controllerOf",
+        "object": {
+         "kind": "self"
+        }
+       }
+      }
+     ],
+     "kind": "manaAbility",
+     "source": {
+      "kind": "self"
+     }
+    }
+   ],
+   "faces": []
+  },
+  "Lightning Bolt": {
+   "name": "Lightning Bolt",
+   "typeLine": "Instant",
+   "manaCost": "{R}",
+   "rules": [
+    {
+     "declaration": {
+      "decisions": [
+       {
+        "candidates": {
+         "kind": "anyTarget"
+        },
+        "id": "targetDamageable",
+        "kind": "chooseTargets",
+        "maximum": 1,
+        "minimum": 1
+       }
+      ],
+      "kind": "castingDeclaration"
+     },
+     "effects": [
+      {
+       "amount": {
+        "kind": "integer",
+        "value": 3
+       },
+       "kind": "dealDamage",
+       "recipient": {
+        "id": "targetDamageable",
+        "kind": "chosenTarget"
+       },
+       "source": {
+        "kind": "self"
+       }
+      }
+     ],
+     "kind": "spellAbility",
+     "source": {
+      "kind": "self"
+     }
+    }
+   ],
+   "faces": []
+  },
+  "Lava Spike": {
+   "name": "Lava Spike",
+   "typeLine": "Sorcery — Arcane",
+   "manaCost": "{R}",
+   "rules": [
+    {
+     "declaration": {
+      "decisions": [
+       {
+        "candidates": {
+         "kind": "union",
+         "sets": [
+          {
+           "kind": "players"
+          },
+          {
+           "kind": "permanents",
+           "where": {
+            "kind": "cardTypeContains",
+            "value": "Planeswalker"
+           }
+          }
+         ]
+        },
+        "id": "targetDamageable",
+        "kind": "chooseTargets",
+        "maximum": 1,
+        "minimum": 1
+       }
+      ],
+      "kind": "castingDeclaration"
+     },
+     "effects": [
+      {
+       "amount": {
+        "kind": "integer",
+        "value": 3
+       },
+       "kind": "dealDamage",
+       "recipient": {
+        "id": "targetDamageable",
+        "kind": "chosenTarget"
+       },
+       "source": {
+        "kind": "self"
+       }
+      }
+     ],
+     "kind": "spellAbility",
+     "source": {
+      "kind": "self"
+     }
+    }
+   ],
+   "faces": []
+  },
+  "Ornithopter": {
+   "name": "Ornithopter",
+   "typeLine": "Artifact Creature — Thopter",
+   "manaCost": "{0}",
+   "power": "0",
+   "toughness": "2",
+   "rules": [
+    {
+     "ability": {
+      "kind": "flying"
+     },
+     "kind": "keywordAbility",
+     "source": {
+      "kind": "self"
+     }
+    }
+   ],
+   "faces": []
+  },
+  "Sol Ring": {
+   "name": "Sol Ring",
+   "typeLine": "Artifact",
+   "manaCost": "{1}",
+   "rules": [
+    {
+     "costs": [
+      {
+       "kind": "tap",
+       "object": {
+        "kind": "self"
+       }
+      }
+     ],
+     "effects": [
+      {
+       "kind": "addMana",
+       "mana": "{C}{C}",
+       "player": {
+        "kind": "controllerOf",
+        "object": {
+         "kind": "self"
+        }
+       }
+      }
+     ],
+     "kind": "manaAbility",
+     "source": {
+      "kind": "self"
+     }
+    }
+   ],
+   "faces": []
+  }
+ }
+}
