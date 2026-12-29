@@ -32,6 +32,8 @@ from oracle_ai.decision_choices import (
     loop_shortcut_policy_action,
 )
 
+from .pending_stack import until_resolved
+
 # The `loopKind` of a loop that starts and ends with an empty stack: its results are on the table.
 _EMPTY_STACK = "emptyStack"
 ENGINE_LOOP_PERIOD = 4
@@ -297,7 +299,8 @@ class CastPile:
         if wanted is not None and pile.made >= wanted:
             pile.full = True
         if pile.full:
-            return [a for a in decision.actions if a.kind == "passPriority"] or None
+            passing = until_resolved(decision)
+            return [passing] if passing is not None else None
         return casts or None if wanted is not None else None
 
 
