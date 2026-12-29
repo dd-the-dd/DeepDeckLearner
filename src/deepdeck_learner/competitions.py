@@ -1054,6 +1054,7 @@ class CompetitionService:
         self.path = root / ".deepdeck" / "learner.db"
         self.lock = threading.RLock()
         self.thread: threading.Thread | None = None
+        self._projections: dict[str, tuple[str, list[dict[str, Any]]]] = {}
         with self._connect() as db:
             db.execute(
                 "CREATE TABLE IF NOT EXISTS local_competitions (id TEXT PRIMARY KEY, payload TEXT NOT NULL)"
@@ -1087,17 +1088,20 @@ class CompetitionService:
                 "INSERT OR REPLACE INTO local_competitions VALUES (?, ?)", (c["id"], json.dumps(c))
             )
 
-    def get(self, key: str) -> dict[str, Any]:
+    def _read(self, key: str) -> dict[str, Any]:
         with self._connect() as db:
             row = db.execute("SELECT payload FROM local_competitions WHERE id=?", (key,)).fetchone()
         if row is None:
             raise KeyError("Competition not found.")
         c: dict[str, Any] = json.loads(row[0])
+        return c
+
+    def _recover_recordings(self, c: dict[str, Any], matches: builtins.list[dict[str, Any]]) -> None:
         # Hydrate old missing recording links without changing outcomes or
         # persisting a read. Current workers report recordings independently.
         from .competition_recordings import recover_attempt_recording
 
-        for match in c.get("matches", []):
+        for match in matches:
             for attempt in match.get("attempts", []):
                 if attempt.get("error") and not attempt.get("replayId") and attempt.get("jobId"):
                     recording = recover_attempt_recording(
@@ -1105,20 +1109,98 @@ class CompetitionService:
                     )
                     if recording:
                         attempt["replayId"] = recording
+
+    def get(self, key: str) -> dict[str, Any]:
+        c = self._read(key)
+        self._recover_recordings(c, c.get("matches", []))
         self._attach_live_scores(c)
         c["standings"] = standings(c)
-        c["qualifyingStandings"] = (
-            qualification(c)
-            if c["type"] in CUT_TYPES
-            else []
-        )
+        c["qualifyingStandings"] = qualification(c) if c["type"] in CUT_TYPES else []
         c["groupStandings"] = [
             {**g, "standings": standings(c, "groups", group=g["id"])} for g in c.get("groups", [])
         ]
-        from .competition_projection import projected_bracket
-
-        c["projection"] = projected_bracket(c)
+        c["projection"] = self._projection(c)
         return c
+
+    def _projection(self, c: dict[str, Any]) -> builtins.list[dict[str, Any]]:
+        """The projected bracket, computed again only when a result changed.
+
+        Simulating the rounds left of a 100-player Swiss event takes half a second; an open
+        page asks for it every two seconds."""
+        from .competition_projection import OPEN, projected_bracket
+        from .competition_views import version
+
+        state = version(
+            [
+                c["status"] == "completed",
+                sorted(withdrawn(c)),
+                c.get("playoffSeeds"),
+                c.get("finalMatch"),
+                [
+                    [
+                        m["id"],
+                        m["stage"],
+                        m["round"],
+                        "open" if m["status"] in OPEN else m["status"],
+                        m["players"],
+                        m["winner"],
+                        m.get("score"),
+                        m.get("cancelled"),
+                    ]
+                    for m in c["matches"]
+                ],
+            ]
+        )
+        cached = self._projections.get(c["id"])
+        if cached is None or cached[0] != state:
+            cached = (state, projected_bracket(c))
+            self._projections[c["id"]] = cached
+        return copy.deepcopy(cached[1])
+
+    def overview(self, key: str) -> dict[str, Any]:
+        """The small answer the open competition page follows (see `competition_views`)."""
+        from .competition_views import overview
+
+        view = overview(self._read(key))
+        self._recover_recordings(view, view["errorMatches"])
+        self._attach_live_scores({"entrants": view["people"], "matches": view["liveMatches"]})
+        return view
+
+    def entrants(self, key: str) -> dict[str, Any]:
+        return {"entrants": self._read(key)["entrants"]}
+
+    def standings(self, key: str) -> dict[str, Any]:
+        from .competition_views import standings_view
+
+        return standings_view(self._read(key))
+
+    def matches(
+        self, key: str, stage: str | None = None, number: int | None = None
+    ) -> dict[str, Any]:
+        """The matches of a stage or of one round, without live scores (the overview has them)."""
+        c = self._read(key)
+        chosen = [
+            m
+            for m in c["matches"]
+            if (stage is None or m["stage"] == stage) and (number is None or m["round"] == number)
+        ]
+        self._recover_recordings(c, chosen)
+        return {"matches": chosen}
+
+    def bracket(self, key: str) -> dict[str, Any]:
+        c = self._read(key)
+        chosen = [m for m in c["matches"] if m["stage"] in PLAYOFF_STAGES]
+        self._recover_recordings(c, chosen)
+        return {
+            "matches": chosen,
+            "projection": self._projection(c),
+            "playoffSeeds": c.get("playoffSeeds") or [],
+        }
+
+    def cards(self) -> list[dict[str, Any]]:
+        from .competition_views import card
+
+        return [card(c) for c in self.list()]
 
     def _attach_live_scores(self, c: dict[str, Any]) -> None:
         """Games won so far in each match being played (read only, never saved)."""

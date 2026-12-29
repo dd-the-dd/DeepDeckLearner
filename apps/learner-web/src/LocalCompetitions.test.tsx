@@ -1,11 +1,13 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
-import CompetitionHistory, { BracketStage, CompetitionBuilder, RoundRobinMatrix } from './LocalCompetitions';
+import CompetitionHistory, { CompetitionBuilder } from './LocalCompetitions';
+import { BracketStage, RoundRobinMatrix } from './CompetitionBracket';
+import { cardOf, partOf } from './competition-test-parts';
 import * as api from './api';
 import type { DeckSummary, LocalCompetition, ProgrammaticAgent } from './api';
 import { agentChoices } from './agent-choices';
 
-vi.mock('./api', async original => ({...await original<typeof import('./api')>(), createLocalCompetition: vi.fn(), loadLocalCompetitions: vi.fn(), loadLocalCompetition: vi.fn(), controlLocalCompetition: vi.fn(), retryCompetitionMatch: vi.fn(), endCompetitionMatch: vi.fn(), disqualifyCompetitionEntrant: vi.fn(), setCompetitionParallelMatches: vi.fn(), setCompetitionMatchLimit: vi.fn(), deleteLocalCompetition: vi.fn(), planLocalCompetition: vi.fn(), loadJob: vi.fn(), loadStatus: vi.fn(), loadDeckFolders: vi.fn(async () => ({similarity: 0.75, formats: []}))}));
+vi.mock('./api', async original => ({...await original<typeof import('./api')>(), createLocalCompetition: vi.fn(), loadCompetitionCards: vi.fn(), loadCompetitionPart: vi.fn(), loadLocalCompetition: vi.fn(), controlLocalCompetition: vi.fn(), retryCompetitionMatch: vi.fn(), endCompetitionMatch: vi.fn(), disqualifyCompetitionEntrant: vi.fn(), setCompetitionParallelMatches: vi.fn(), setCompetitionMatchLimit: vi.fn(), deleteLocalCompetition: vi.fn(), planLocalCompetition: vi.fn(), loadJob: vi.fn(), loadStatus: vi.fn(), loadDeckFolders: vi.fn(async () => ({similarity: 0.75, formats: []}))}));
 /** The entrant's compact DeckPicker: open its typeahead and click the deck. */
 function chooseDeck(label: string, name: string) { fireEvent.focus(screen.getByRole('combobox', {name: label})); fireEvent.click(screen.getByRole('option', {name: new RegExp(`^${name}`)})); }
 /** Enter just the two plain pilots (Add all agents also enters their Playbook variants). */
@@ -17,11 +19,22 @@ const competition = {id: 'c1', name: 'My tournament', type: 'double', status: 'r
 const plan: api.CompetitionPlan = {entrants: 13, format: 'legacy', matches: {min: 397, max: 397}, encounters: {min: 397, max: 397}, playoffMatchWins: 1, byes: 65,
   gamesPerMatch: {min: 2, max: 3}, games: {min: 794, max: 1191}, parallelMatches: 4,
   duration: {secondsPerMatch: 178, source: 'recent', sampleSize: 50, minSeconds: 17666, maxSeconds: 17666}};
+/** The server's competitions; the page reads their parts. */
+const whole = vi.fn<() => Promise<LocalCompetition>>();
+const wholeList = vi.fn<() => Promise<LocalCompetition[]>>();
+let lastWhole = competition;
+const overviewReads = () => whole.mock.calls.length;
+/** An action whose confirmed answer is also what the server says from then on. */
+const answers = (updated: LocalCompetition) => async () => { whole.mockResolvedValue(updated); return updated; };
+const open = (panel: 'Settings' | 'Details') => screen.findByRole('button', {name: panel}).then(button => fireEvent.click(button));
 beforeEach(() => {
   vi.clearAllMocks();
+  localStorage.clear();
+  vi.mocked(api.loadCompetitionCards).mockImplementation(async () => (await wholeList()).map(cardOf));
+  vi.mocked(api.loadCompetitionPart).mockImplementation(async (_id, part) => { if (part === 'overview') lastWhole = await whole(); return partOf(lastWhole, part) as never; });
   vi.mocked(api.createLocalCompetition).mockResolvedValue(competition);
-  vi.mocked(api.loadLocalCompetitions).mockResolvedValue([competition]);
-  vi.mocked(api.loadLocalCompetition).mockResolvedValue(competition);
+  wholeList.mockResolvedValue([competition]);
+  whole.mockResolvedValue(competition);
   vi.mocked(api.planLocalCompetition).mockResolvedValue(plan);
 });
 
@@ -112,19 +125,21 @@ test('human competition defaults are untimed while explicit limits survive parti
 });
 
 test('preparing a match explains the cold start without offering another launch',async()=>{
-  vi.mocked(api.loadLocalCompetition).mockResolvedValue({...competition,matches:[{...competition.matches[0],status:'dispatching'}],activeJobId:null});
+  whole.mockResolvedValue({...competition,matches:[{...competition.matches[0],status:'dispatching'}],activeJobId:null});
   render(<CompetitionHistory initialId="c1" onCreate={vi.fn()} onWatch={vi.fn()} onReplays={vi.fn()}/>);
-  expect(await screen.findByText('Preparing table…')).toBeInTheDocument();
+  expect(within(await screen.findByRole('region', {name: 'Now playing'})).getByText('Preparing table…')).toBeInTheDocument();
   expect(screen.getByText(/Preparing decks and Oracle rules/)).toHaveAttribute('role','status');
-  expect(screen.queryByRole('button',{name:'Play current match'})).toBeNull();
+  expect(screen.queryByRole('button',{name:/Play match/})).toBeNull();
 });
 
 test('interrupted attempts retain a direct replay link after the competition pauses',async()=>{
   const replay=vi.fn();
-  vi.mocked(api.loadLocalCompetition).mockResolvedValue({...competition,status:'paused',activeJobId:null,matches:[{...competition.matches[0],status:'error',attempts:[{replayId:'partial-game',error:'The table was closed.'}]}]});
+  whole.mockResolvedValue({...competition,status:'paused',activeJobId:null,matches:[{...competition.matches[0],status:'error',attempts:[{replayId:'partial-game',error:'The table was closed.'}]}]});
   render(<CompetitionHistory initialId="c1" onCreate={vi.fn()} onWatch={vi.fn()} onReplays={replay}/>);
-  fireEvent.click(await screen.findByText('Interrupted attempts & recordings'));
-  fireEvent.click(screen.getByRole('button',{name:'Replay interrupted attempt 1'}));
+  const attention = within(await screen.findByRole('region', {name: 'Needs attention'}));
+  expect(attention.getByText('The table was closed.')).toBeInTheDocument();
+  fireEvent.click(attention.getByText('Interrupted attempts & recordings'));
+  fireEvent.click(attention.getByRole('button',{name:'Replay interrupted attempt 1'}));
   expect(replay).toHaveBeenCalledWith('partial-game');
   expect(api.controlLocalCompetition).not.toHaveBeenCalled();
 });
@@ -257,21 +272,21 @@ test('round-robin qualification parameters and removal are sent to organizer', a
 test('history opens classic bracket and live viewer, pausing is a separate action', async () => {
   const watch = vi.fn(); const job = {id: 'j1', status: 'running'} as api.Job;
   vi.mocked(api.loadJob).mockResolvedValue(job);
-  vi.mocked(api.controlLocalCompetition).mockResolvedValue({...competition, status: 'pausing'});
+  vi.mocked(api.controlLocalCompetition).mockImplementation(answers({...competition, status: 'pausing'}));
   render(<CompetitionHistory onCreate={vi.fn()} onWatch={watch} onReplays={vi.fn()} />);
   fireEvent.click(await screen.findByRole('button', {name: /My tournament/}));
   expect(await screen.findByText('Winners bracket')).toBeInTheDocument();
-  fireEvent.click(screen.getByRole('button', {name: 'Watch current match'}));
+  fireEvent.click(screen.getByRole('button', {name: 'Watch live: Tempo pilot vs Combo pilot'}));
   await waitFor(() => expect(watch).toHaveBeenCalledWith(job));
   expect(api.controlLocalCompetition).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByRole('button', {name: 'Pause after this match'}));
+  fireEvent.click(screen.getByRole('button', {name: 'Pause'}));
   await waitFor(() => expect(api.controlLocalCompetition).toHaveBeenCalledWith('c1', 'pause'));
   expect(await screen.findByText('Finishing the current match before pausing…')).toBeInTheDocument();
 });
 
 test.each(['playing', 'done'] as const)('history counts individual series matches while a series is %s', async status => {
   const seriesGames = [1, 2, 3].map(index => ({winner: 'p1', score: null, replayId: `series-${index}`}));
-  vi.mocked(api.loadLocalCompetitions).mockResolvedValue([{
+  wholeList.mockResolvedValue([{
     ...competition,
     matches: [
       {...competition.matches[0], id: 'group', stage: 'groups', status: 'done'},
@@ -287,10 +302,10 @@ test.each(['playing', 'done'] as const)('history counts individual series matche
 });
 
 test('paused error is visible, completed results remain and resume is explicit', async () => {
-  vi.mocked(api.loadLocalCompetition).mockResolvedValue({...competition, status: 'paused', error: 'Engine action failed', activeJobId: null});
+  whole.mockResolvedValue({...competition, status: 'paused', error: 'Engine action failed', activeJobId: null});
   render(<CompetitionHistory initialId="c1" onCreate={vi.fn()} onWatch={vi.fn()} onReplays={vi.fn()} />);
   expect(await screen.findByRole('alert')).toHaveTextContent('Engine action failed');
-  expect(screen.getByRole('button', {name: 'Resume competition'})).toBeInTheDocument();
+  expect(screen.getByRole('button', {name: 'Resume'})).toBeInTheDocument();
   expect(api.controlLocalCompetition).not.toHaveBeenCalled();
 });
 
@@ -300,15 +315,15 @@ test('a poll started before pause cannot overwrite its confirmed response', asyn
   await act(async () => {});
   expect(screen.getByText('Winners bracket')).toBeInTheDocument();
   const oldRead = deferred<LocalCompetition>();
-  vi.mocked(api.loadLocalCompetition).mockReturnValueOnce(oldRead.promise);
+  whole.mockReturnValueOnce(oldRead.promise);
   await act(async () => {await vi.advanceTimersByTimeAsync(2000);});
-  expect(api.loadLocalCompetition).toHaveBeenCalledTimes(2);
-  vi.mocked(api.controlLocalCompetition).mockResolvedValue({...competition, status: 'pausing'});
-  await act(async () => {fireEvent.click(screen.getByRole('button', {name: 'Pause after this match'}));});
+  expect(overviewReads()).toBe(2);
+  vi.mocked(api.controlLocalCompetition).mockImplementation(answers({...competition, status: 'pausing'}));
+  await act(async () => {fireEvent.click(screen.getByRole('button', {name: 'Pause'}));});
   expect(screen.getByText('Finishing the current match before pausing…')).toBeInTheDocument();
   await act(async () => {oldRead.resolve(competition);});
   expect(screen.getByText('Finishing the current match before pausing…')).toBeInTheDocument();
-  expect(screen.queryByRole('button', {name: 'Pause after this match'})).not.toBeInTheDocument();
+  expect(screen.queryByRole('button', {name: 'Pause'})).not.toBeInTheDocument();
 });
 
 test('polling during a pending control does not replace the last confirmed status', async () => {
@@ -317,11 +332,12 @@ test('polling during a pending control does not replace the last confirmed statu
   await act(async () => {});
   const pause = deferred<LocalCompetition>();
   vi.mocked(api.controlLocalCompetition).mockReturnValueOnce(pause.promise);
-  vi.mocked(api.loadLocalCompetition).mockResolvedValue({...competition, status: 'paused', activeJobId: null});
-  fireEvent.click(screen.getByRole('button', {name: 'Pause after this match'}));
+  whole.mockResolvedValue({...competition, status: 'paused', activeJobId: null});
+  fireEvent.click(screen.getByRole('button', {name: 'Pause'}));
   await act(async () => {await vi.advanceTimersByTimeAsync(2000);});
-  expect(api.loadLocalCompetition).toHaveBeenCalledTimes(2);
-  expect(screen.queryByRole('button', {name: 'Resume competition'})).not.toBeInTheDocument();
+  expect(overviewReads()).toBe(2);
+  expect(screen.queryByRole('button', {name: 'Resume'})).not.toBeInTheDocument();
+  whole.mockResolvedValue({...competition, status: 'pausing'});
   await act(async () => {pause.resolve({...competition, status: 'pausing'});});
   expect(screen.getByText('Finishing the current match before pausing…')).toBeInTheDocument();
 });
@@ -331,14 +347,15 @@ test('successful background reads do not erase an unconfirmed control error', as
   render(<CompetitionHistory initialId="c1" onCreate={vi.fn()} onWatch={vi.fn()} onReplays={vi.fn()} />);
   await act(async () => {});
   vi.mocked(api.controlLocalCompetition).mockRejectedValueOnce(new Error('Connection lost'));
-  await act(async () => {fireEvent.click(screen.getByRole('button', {name: 'Pause after this match'}));});
+  await act(async () => {fireEvent.click(screen.getByRole('button', {name: 'Pause'}));});
   expect(screen.getByRole('alert')).toHaveTextContent('Connection lost');
   expect(screen.getByRole('alert')).toHaveTextContent('The change is not confirmed');
   await act(async () => {await vi.advanceTimersByTimeAsync(2000);});
-  expect(api.loadLocalCompetition).toHaveBeenCalledTimes(2);
+  // The first read, the one after the failed change, and a poll.
+  expect(overviewReads()).toBe(3);
   expect(screen.getByRole('alert')).toHaveTextContent('Connection lost');
   vi.mocked(api.controlLocalCompetition).mockResolvedValueOnce({...competition, status: 'pausing'});
-  await act(async () => {fireEvent.click(screen.getByRole('button', {name: 'Pause after this match'}));});
+  await act(async () => {fireEvent.click(screen.getByRole('button', {name: 'Pause'}));});
   expect(screen.queryByRole('alert')).not.toBeInTheDocument();
 });
 
@@ -347,20 +364,20 @@ test('leaving a pending control cannot reopen its old detail or leave controls b
   await screen.findByText('Winners bracket');
   const pause = deferred<LocalCompetition>();
   vi.mocked(api.controlLocalCompetition).mockReturnValueOnce(pause.promise);
-  fireEvent.click(screen.getByRole('button', {name: 'Pause after this match'}));
+  fireEvent.click(screen.getByRole('button', {name: 'Pause'}));
   fireEvent.click(screen.getByRole('button', {name: /All competitions/}));
-  await screen.findByRole('heading', {name: 'Competition history'});
+  await screen.findByRole('heading', {name: 'Your competitions'});
   await act(async () => {pause.resolve({...competition, status: 'pausing'});});
   expect(screen.queryByText('Winners bracket')).not.toBeInTheDocument();
   fireEvent.click(await screen.findByRole('button', {name: /My tournament/}));
-  expect(await screen.findByRole('button', {name: 'Pause after this match'})).toBeEnabled();
+  expect(await screen.findByRole('button', {name: 'Pause'})).toBeEnabled();
 });
 
 test('a failed history load is not presented as an empty library and can be retried', async () => {
-  vi.mocked(api.loadLocalCompetitions).mockRejectedValueOnce(new Error('History unavailable'));
+  wholeList.mockRejectedValueOnce(new Error('History unavailable'));
   render(<CompetitionHistory onCreate={vi.fn()} onWatch={vi.fn()} onReplays={vi.fn()} />);
   expect(await screen.findByRole('alert')).toHaveTextContent('Saved competitions could not be loaded');
-  expect(screen.queryByRole('button', {name: 'Create your first competition'})).not.toBeInTheDocument();
+  expect(screen.queryByText('Let your agents compete.')).not.toBeInTheDocument();
   fireEvent.click(screen.getByRole('button', {name: 'Retry loading'}));
   expect(await screen.findByRole('button', {name: /My tournament/})).toBeInTheDocument();
   expect(screen.queryByRole('alert')).not.toBeInTheDocument();
@@ -370,7 +387,7 @@ test('failed detail refresh retains standings and recovers on the next read', as
   vi.useFakeTimers();
   render(<CompetitionHistory initialId="c1" onCreate={vi.fn()} onWatch={vi.fn()} onReplays={vi.fn()} />);
   await act(async () => {});
-  vi.mocked(api.loadLocalCompetition).mockRejectedValueOnce(new Error('Refresh unavailable'));
+  whole.mockRejectedValueOnce(new Error('Refresh unavailable'));
   await act(async () => {await vi.advanceTimersByTimeAsync(2000);});
   expect(screen.getByRole('alert')).toHaveTextContent('Previously loaded results remain visible');
   expect(screen.getByText('Winners bracket')).toBeInTheDocument();
@@ -471,6 +488,7 @@ test('Delete asks for confirmation in the shared panel, then returns to the list
   const select = vi.fn();
   vi.mocked(api.deleteLocalCompetition).mockResolvedValue({id: 'c1', deleted: true, kept: ['replays', 'statistics']});
   render(<CompetitionHistory initialId="c1" onCreate={vi.fn()} onWatch={vi.fn()} onReplays={vi.fn()} onSelect={select} />);
+  await open('Settings');
   fireEvent.click(await screen.findByRole('button', {name: 'Delete'}));
   const dialog = screen.getByRole('alertdialog', {name: 'Delete “My tournament”?'});
   expect(dialog).toHaveTextContent('This cannot be undone.');
@@ -483,12 +501,13 @@ test('Delete asks for confirmation in the shared panel, then returns to the list
   fireEvent.click(screen.getByRole('button', {name: 'Delete permanently'}));
   await waitFor(() => expect(api.deleteLocalCompetition).toHaveBeenCalledWith('c1', false));
   await waitFor(() => expect(select).toHaveBeenCalledWith(''));
-  expect(await screen.findByText('Competition history')).toBeInTheDocument();
+  expect(await screen.findByText('Your competitions')).toBeInTheDocument();
 });
 
 test('a live human match needs an explicit stop before deleting', async () => {
   vi.mocked(api.deleteLocalCompetition).mockRejectedValueOnce(new api.ApiError('A player is at a table.', 409)).mockResolvedValue({id: 'c1', deleted: true, kept: []});
   render(<CompetitionHistory initialId="c1" onCreate={vi.fn()} onWatch={vi.fn()} onReplays={vi.fn()} />);
+  await open('Settings');
   fireEvent.click(await screen.findByRole('button', {name: 'Delete'}));
   fireEvent.click(screen.getByRole('button', {name: 'Delete permanently'}));
   expect(await screen.findByRole('alert')).toHaveTextContent('A player is playing a match');
@@ -690,9 +709,9 @@ test('a bracket line leaves each match at the rule between its players and ends 
     bracketMatch('m2', 1, {sources: ['p2', 'p3'], players: ['p2', 'p3'], status: 'playing'}),
     bracketMatch('m3', 2, {sources: [{match: 'm1', outcome: 'winner'}, {match: 'm2', outcome: 'winner'}], players: ['p1', null]}),
   ]} as unknown as LocalCompetition;
-  vi.mocked(api.loadLocalCompetition).mockResolvedValue(four);
+  whole.mockResolvedValue(four);
   const {container} = render(<CompetitionHistory initialId="c1" onCreate={vi.fn()} onWatch={vi.fn()} onReplays={vi.fn()} />);
-  await screen.findByText('Winners bracket');
+  await screen.findByRole('region', {name: 'Winners bracket'});
   const slot = (id: string) => container.querySelector(`.bracket-slot[data-match="${id}"]`) as HTMLElement;
   expect(slot('m1').style.gridRow).toBe('2 / 3');
   expect(slot('m2').style.gridRow).toBe('3 / 4');
@@ -714,9 +733,9 @@ test('a bracket draws no box for a bye: its side stays empty so the fed seat lin
     bracketMatch('m2', 1, {sources: ['p2', 'p3'], players: ['p2', 'p3'], status: 'done', winner: 'p2', loser: 'p3'}),
     bracketMatch('m3', 2, {sources: [{match: 'm1', outcome: 'winner'}, {match: 'm2', outcome: 'winner'}], players: ['p1', 'p2'], status: 'ready'}),
   ]} as unknown as LocalCompetition;
-  vi.mocked(api.loadLocalCompetition).mockResolvedValue(three);
+  whole.mockResolvedValue(three);
   const {container} = render(<CompetitionHistory initialId="c1" onCreate={vi.fn()} onWatch={vi.fn()} onReplays={vi.fn()} />);
-  await screen.findByText('Winners bracket');
+  await screen.findByRole('region', {name: 'Winners bracket'});
   const slot = (id: string) => container.querySelector(`.bracket-slot[data-match="${id}"]`) as HTMLElement | null;
   expect(slot('m1')).toBeNull();
   expect(screen.queryByText('Bye')).not.toBeInTheDocument();
@@ -764,9 +783,9 @@ test('a reseeded playoff pairs best against worst, leaves byes out and keeps eac
     bracketMatch('s2', 3, {sources: ['p2', 'p3'], players: ['p2', 'p3'], status: 'pending', projected: true, slotStates: ['projected', 'projected']}),
   ]} as unknown as LocalCompetition;
   const onReplays = vi.fn();
-  vi.mocked(api.loadLocalCompetition).mockResolvedValue(reseed);
+  whole.mockResolvedValue(reseed);
   const {container} = render(<CompetitionHistory initialId="c1" onCreate={vi.fn()} onWatch={vi.fn()} onReplays={onReplays} />);
-  await screen.findByText('Winners bracket');
+  await screen.findByRole('region', {name: 'Winners bracket'});
   expect(screen.getByText(/the best surviving seed plays the worst, the 2nd best plays the 2nd worst/)).toBeInTheDocument();
   const slot = (id: string) => container.querySelector(`.bracket-slot[data-match="${id}"]`) as HTMLElement | null;
   expect(slot('b1')).toBeNull();
@@ -787,7 +806,7 @@ test('a reseeded playoff pairs best against worst, leaves byes out and keeps eac
 });
 
 test('standings show the agent and deck drawn at random', async () => {
-  vi.mocked(api.loadLocalCompetition).mockResolvedValue({...competition, entrants: [{id: 'p1', name: 'Tempo pilot', seed: 1, agent_id: 'pilot-a', deck_id: 'deck-a', agentName: 'Tempo pilot', randomAgent: true, randomDeck: true, deckName: 'Delver'}, {id: 'p2', name: 'Combo pilot', seed: 2}], standings: [{id: 'p1', name: 'Tempo pilot', seed: 1, rank: 1, played: 0, wins: 0, losses: 0, draws: 0, byes: 0, points: 0, gameWins: 0, gameLosses: 0, omw: 0, gwp: 0, ogw: 0}]} as unknown as LocalCompetition);
+  whole.mockResolvedValue({...competition, entrants: [{id: 'p1', name: 'Tempo pilot', seed: 1, agent_id: 'pilot-a', deck_id: 'deck-a', agentName: 'Tempo pilot', randomAgent: true, randomDeck: true, deckName: 'Delver'}, {id: 'p2', name: 'Combo pilot', seed: 2}], standings: [{id: 'p1', name: 'Tempo pilot', seed: 1, rank: 1, played: 0, wins: 0, losses: 0, draws: 0, byes: 0, points: 0, gameWins: 0, gameLosses: 0, omw: 0, gwp: 0, ogw: 0}]} as unknown as LocalCompetition);
   render(<CompetitionHistory initialId="c1" onCreate={vi.fn()} onWatch={vi.fn()} onReplays={vi.fn()} />);
   expect(await screen.findByText('Random agent: Tempo pilot · random deck: Delver')).toBeInTheDocument();
 });
@@ -904,9 +923,9 @@ test('a projected playoff slot shows the entrant with how sure the slot is', asy
   ], projection: [
     bracketMatch('m3', 2, {sources: [{match: 'm1', outcome: 'winner'}, {match: 'm2', outcome: 'winner'}], players: ['p1', 'p2'], status: 'pending', projected: true, slotStates: ['locked', 'projected']}),
   ]} as unknown as LocalCompetition;
-  vi.mocked(api.loadLocalCompetition).mockResolvedValue(four);
+  whole.mockResolvedValue(four);
   const {container} = render(<CompetitionHistory initialId="c1" onCreate={vi.fn()} onWatch={vi.fn()} onReplays={vi.fn()} />);
-  await screen.findByText('Winners bracket');
+  await screen.findByRole('region', {name: 'Winners bracket'});
   const final = container.querySelector('.bracket-slot[data-match="m3"]') as HTMLElement;
   expect(within(final).getByText('Pilot 1')).toBeInTheDocument();
   expect(within(final).getByText('Pilot 2')).toBeInTheDocument();
@@ -916,9 +935,10 @@ test('a projected playoff slot shows the entrant with how sure the slot is', asy
 });
 
 test('the number of matches at once can be changed on a running competition', async () => {
-  vi.mocked(api.loadLocalCompetition).mockResolvedValue({...competition, parallelMatches: 4} as LocalCompetition);
-  vi.mocked(api.setCompetitionParallelMatches).mockResolvedValue({...competition, parallelMatches: 1} as LocalCompetition);
+  whole.mockResolvedValue({...competition, parallelMatches: 4} as LocalCompetition);
+  vi.mocked(api.setCompetitionParallelMatches).mockImplementation(answers({...competition, parallelMatches: 1}));
   render(<CompetitionHistory initialId="c1" onCreate={vi.fn()} onWatch={vi.fn()} onReplays={vi.fn()} />);
+  await open('Settings');
   const select = await screen.findByRole('combobox', {name: 'Matches at once'});
   expect(select).toHaveValue('4');
   fireEvent.change(select, {target: {value: '1'}});
@@ -928,9 +948,10 @@ test('the number of matches at once can be changed on a running competition', as
 
 test('the time per match can be changed on a paused competition', async () => {
   const lasting = (seconds: number) => ({...competition, status: 'paused', playSettings: {...competition.playSettings, matchTimeoutSeconds: seconds}}) as unknown as LocalCompetition;
-  vi.mocked(api.loadLocalCompetition).mockResolvedValue(lasting(600));
-  vi.mocked(api.setCompetitionMatchLimit).mockResolvedValue(lasting(1200));
+  whole.mockResolvedValue(lasting(600));
+  vi.mocked(api.setCompetitionMatchLimit).mockImplementation(answers(lasting(1200)));
   render(<CompetitionHistory initialId="c1" onCreate={vi.fn()} onWatch={vi.fn()} onReplays={vi.fn()} />);
+  await open('Settings');
   const select = await screen.findByRole('combobox', {name: 'Time per match'});
   expect(select).toHaveValue('600');
   fireEvent.change(select, {target: {value: '1200'}});
@@ -940,10 +961,12 @@ test('the time per match can be changed on a paused competition', async () => {
 
 test('a failed match can be retried from scratch', async () => {
   const failed = {...competition, status: 'paused', matches: [{...competition.matches[0], status: 'error', jobId: null, attempts: [{jobId: 'j1', error: 'timeout'}]}]} as unknown as LocalCompetition;
-  vi.mocked(api.loadLocalCompetition).mockResolvedValue(failed);
-  vi.mocked(api.retryCompetitionMatch).mockResolvedValue({...failed, matches: [{...failed.matches[0], status: 'ready', attempts: []}]} as unknown as LocalCompetition);
+  whole.mockResolvedValue(failed);
+  vi.mocked(api.retryCompetitionMatch).mockImplementation(answers({...failed, matches: [{...failed.matches[0], status: 'ready', attempts: []}]} as unknown as LocalCompetition));
   render(<CompetitionHistory initialId="c1" onCreate={vi.fn()} onWatch={vi.fn()} onReplays={vi.fn()} />);
-  fireEvent.click(await screen.findByRole('button', {name: 'Retry match'}));
+  // In "Needs attention", and in the bracket.
+  await waitFor(() => expect(screen.getAllByRole('button', {name: 'Retry match'})).toHaveLength(2));
+  fireEvent.click(within(screen.getByRole('region', {name: 'Needs attention'})).getByRole('button', {name: 'Retry match'}));
   expect(api.retryCompetitionMatch).toHaveBeenCalledWith('c1', 'm1');
   await waitFor(() => expect(screen.queryByRole('button', {name: 'Retry match'})).not.toBeInTheDocument());
 });
@@ -961,14 +984,17 @@ test('an AI entrant chooses its deck first: the agent follows the deck and lists
 });
 
 test('a match being played shows the games won so far', async () => {
-  vi.mocked(api.loadLocalCompetition).mockResolvedValue({...competition, matches: [{...competition.matches[0], liveScore: {wins: [1, 0], gameNumber: 2}}]});
+  whole.mockResolvedValue({...competition, matches: [{...competition.matches[0], liveScore: {wins: [1, 0], gameNumber: 2}}]});
   const {container} = render(<CompetitionHistory initialId="c1" onCreate={vi.fn()} onWatch={vi.fn()} onReplays={vi.fn()}/>);
-  expect(await screen.findByText('playing · game 2')).toBeInTheDocument();
+  const now = within(await screen.findByRole('region', {name: 'Now playing'}));
+  expect(now.getByText(/playing · game 2/)).toBeInTheDocument();
+  expect(now.getByRole('listitem')).toHaveTextContent(/Tempo pilot1.*Combo pilot0/);
+  await waitFor(() => expect(container.querySelector('[data-slot]')).not.toBeNull());
   expect([...container.querySelectorAll('[data-slot] strong')].map(node => node.textContent)).toEqual(['1', '0']);
 });
 
 test('ending a match asks who wins, and offers no empty result in a bracket', async () => {
-  vi.mocked(api.endCompetitionMatch).mockResolvedValue({...competition, matches: [{...competition.matches[0], status: 'done', winner: 'p2', forfeit: true}]});
+  vi.mocked(api.endCompetitionMatch).mockImplementation(answers({...competition, matches: [{...competition.matches[0], status: 'done', winner: 'p2', forfeit: true}]}));
   render(<CompetitionHistory initialId="c1" onCreate={vi.fn()} onWatch={vi.fn()} onReplays={vi.fn()}/>);
   fireEvent.click(await screen.findByRole('button', {name: 'End match…'}));
   expect(screen.queryByLabelText(/No result/)).toBeNull();
@@ -982,10 +1008,12 @@ test('ending a match asks who wins, and offers no empty result in a bracket', as
 });
 
 test('a Swiss match can end without a result', async () => {
-  vi.mocked(api.loadLocalCompetition).mockResolvedValue({...competition, type: 'swiss', matches: [{...competition.matches[0], stage: 'swiss'}]});
-  vi.mocked(api.endCompetitionMatch).mockResolvedValue({...competition, type: 'swiss', matches: [{...competition.matches[0], stage: 'swiss', status: 'done', cancelled: true}]});
+  whole.mockResolvedValue({...competition, type: 'swiss', matches: [{...competition.matches[0], stage: 'swiss'}]});
+  vi.mocked(api.endCompetitionMatch).mockImplementation(answers({...competition, type: 'swiss', matches: [{...competition.matches[0], stage: 'swiss', status: 'done', cancelled: true}]}));
   render(<CompetitionHistory initialId="c1" onCreate={vi.fn()} onWatch={vi.fn()} onReplays={vi.fn()}/>);
-  fireEvent.click(await screen.findByRole('button', {name: 'End match…'}));
+  const now = within(await screen.findByRole('region', {name: 'Now playing'}));
+  fireEvent.click(now.getByRole('button', {name: 'Options for Tempo pilot vs Combo pilot'}));
+  fireEvent.click(now.getByRole('button', {name: 'End match…'}));
   fireEvent.click(screen.getByLabelText(/No result/));
   fireEvent.click(screen.getByRole('button', {name: 'End match'}));
   expect(await screen.findByText('no result')).toBeInTheDocument();
@@ -995,8 +1023,8 @@ test('a Swiss match can end without a result', async () => {
 test('disqualifying an entrant is confirmed first, then shown in the standings', async () => {
   const row = {seed: 1, played: 0, wins: 0, losses: 0, draws: 0, byes: 0, points: 0, gameWins: 0, gameLosses: 0, omw: 0, gwp: 0, ogw: 0};
   const standings = [{...row, id: 'p1', name: 'Tempo pilot', rank: 1}, {...row, id: 'p2', name: 'Combo pilot', rank: 2}];
-  vi.mocked(api.loadLocalCompetition).mockResolvedValue({...competition, standings});
-  vi.mocked(api.disqualifyCompetitionEntrant).mockResolvedValue({...competition, standings, entrants: [competition.entrants[0], {...competition.entrants[1], disqualified: true}]});
+  whole.mockResolvedValue({...competition, standings});
+  vi.mocked(api.disqualifyCompetitionEntrant).mockImplementation(answers({...competition, standings, entrants: [competition.entrants[0], {...competition.entrants[1], disqualified: true}]}));
   render(<CompetitionHistory initialId="c1" onCreate={vi.fn()} onWatch={vi.fn()} onReplays={vi.fn()}/>);
   const options = await screen.findByRole('button', {name: 'Options for Combo pilot'});
   expect(screen.queryByRole('button', {name: /Disqualify/})).toBeNull();
@@ -1014,16 +1042,19 @@ test('disqualifying an entrant is confirmed first, then shown in the standings',
 test('AI names can be read in English everywhere on the page, and the choice is kept', async () => {
   const row = {seed: 1, played: 0, wins: 0, losses: 0, draws: 0, byes: 0, points: 0, gameWins: 0, gameLosses: 0, omw: 0, gwp: 0, ogw: 0, rank: 1};
   const native = '佐藤 健二 « 歌うドワーフ »'; const translated = 'Kenji Satō “Singing Dwarf”';
-  vi.mocked(api.loadLocalCompetition).mockResolvedValue({...competition, standings: [{...row, id: 'p1', name: native}], entrants: [{...competition.entrants[0], name: native, persona: {country: 'jp', portrait: 3, language: 'Japanese', englishName: translated}}, competition.entrants[1]]});
+  whole.mockResolvedValue({...competition, standings: [{...row, id: 'p1', name: native}], entrants: [{...competition.entrants[0], name: native, persona: {country: 'jp', portrait: 3, language: 'Japanese', englishName: translated}}, competition.entrants[1]]});
   const page = <CompetitionHistory initialId="c1" onCreate={vi.fn()} onWatch={vi.fn()} onReplays={vi.fn()}/>;
   const {unmount} = render(page);
-  expect(await screen.findAllByText(native)).toHaveLength(2);
+  // Now playing, the standings and the bracket.
+  await waitFor(() => expect(screen.getAllByText(native)).toHaveLength(3));
+  await open('Settings');
   fireEvent.click(screen.getByRole('button', {name: 'Show names in English'}));
-  expect(screen.getAllByText(translated)).toHaveLength(2);
+  expect(screen.getAllByText(translated)).toHaveLength(3);
   expect(screen.queryByText(native)).toBeNull();
-  expect(screen.getByText('Combo pilot')).toBeInTheDocument();
+  expect(screen.getAllByText('Combo pilot')).toHaveLength(2);
   unmount(); render(page);
-  expect(await screen.findAllByText(translated)).toHaveLength(2);
+  await waitFor(() => expect(screen.getAllByText(translated)).toHaveLength(3));
+  await open('Settings');
   fireEvent.click(screen.getByRole('button', {name: 'Show original names'}));
-  expect(screen.getAllByText(native)).toHaveLength(2);
+  expect(screen.getAllByText(native)).toHaveLength(3);
 });

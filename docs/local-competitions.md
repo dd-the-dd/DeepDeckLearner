@@ -160,6 +160,24 @@ at a time. It is rough: brackets cannot always fill every parallel slot.
 round robin). The default stays 1: 13 entrants with 5 legs already make 390
 round-robin matches (65 byes besides) before any playoff.
 
+## The page of a competition
+
+The page opens on what is happening: the round being played and its progress, the
+live matches, the matches in error, then the top 8 of the standings with the
+playoff cut. The full standings, the earlier rounds and the projected bracket are
+folded; what a person opens is remembered for each competition in the browser.
+**Settings** holds the parallel matches, the time per match, the names in English
+and the deletion; **Details** holds the seed and the pairing rules. The creation
+form opens by itself only when there is no competition, and keeps its answers
+while the app stays open.
+
+The page follows `GET /api/v1/local-competitions/{id}/overview`, a small answer
+with a version for every other part. It reads `entrants`, `standings`, `bracket`
+and `matches?stage=&round=` only when they are open and their version changed.
+The list reads `GET /api/v1/local-competitions?view=cards`. The full
+`GET /api/v1/local-competitions/{id}` still exists. The projected bracket is
+computed again only when a result changes.
+
 ## Deleting a competition
 
 **Supprimer** on a competition (`DELETE /api/v1/local-competitions/{id}`) first
