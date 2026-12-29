@@ -291,8 +291,8 @@ class _Links:
         found = re.match(r"rules\[(\d+)\]", path)
         if not named or not found:
             return []
-        return next((one["setConstraints"] for one in _walk(self.rules[int(found[1])])
-                     if one.get("setConstraints") and str(one.get("id")) in named), [])
+        return next((one.get("setConstraints") or [one["selectionConstraint"]] for one in _walk(self.rules[int(found[1])])
+                     if (one.get("setConstraints") or one.get("selectionConstraint")) and str(one.get("id")) in named), [])
 
     def has(self, path: str, rule: int, node: Mapping[str, Any]) -> bool:
         """Whether an effect of a rule is in a row already."""
@@ -336,7 +336,8 @@ class _Links:
         spell = "Instant" in front or "Sorcery" in front
         faces = [face.split("—")[0] for face in thing["typeLine"].split(" // ")]
         land = "Land" in faces[0]
-        if not land:
+        halves = any(rule.get("splitFaces") for rule in self.rules) or self.card.get("faces")
+        if not land and (thing["manaCost"] or halves or self.card.get("manaCost") is None):  # no mana cost: never from the hand (CR 118.6)
             self.add("me:stack", "produces", "cast", -1, "card", object=thing, amount=1, other="me:hand")
         if not land and any("Land" in face for face in faces[1:]) and "splitFaces" in str([list(r) for r in self.rules]):
             self.add("me:battlefield", "produces", "landDrop", -1, "card", object=thing, amount=1, other="me:hand")  # its other face

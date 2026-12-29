@@ -63,6 +63,21 @@ def test_a_total_mana_value_bounds_each_card_and_is_kept() -> None:
     assert all(r["total"] is None for r in card_links(card([spell(*put("graveyard"))])))
 
 
+def test_a_total_on_targets_is_read_too() -> None:
+    limit = {"kind": "totalAtMost", "property": "manaValue", "value": {"kind": "integer", "value": 3}}
+    aim = {"kind": "chooseTargets", "id": "aim", "minimum": 0, "maximum": 3, "selectionConstraint": limit,
+           "candidates": {"kind": "cards", "where": CREATURE, "zone": {"kind": "graveyard", "player": YOU}}}
+    back = {"kind": "moveCards", "cards": {"kind": "chosenTargets", "id": "aim"}, "to": {"kind": "battlefield", "player": YOU}}
+    rows = [r for r in card_links(card([spell(back, decisions=[aim])])) if r["how"] == "moveCards"]
+    assert rows and all(r["total"] == [limit] for r in rows)
+
+
+def test_a_card_with_no_mana_cost_is_not_cast_from_the_hand() -> None:
+    draw = spell({"kind": "drawCards", "player": YOU, "count": {"kind": "integer", "value": 2}})
+    for cost, casts in (("", 0), ("{0}", 1), ("{1}{B}", 1)):
+        assert sum(r["how"] == "cast" for r in card_links(card([draw], cost=cost))) == casts
+
+
 def test_a_land_type_gives_its_mana_whatever_else_the_land_says() -> None:
     tapped = {"kind": "replacementEffect", "source": SELF, "event": {"kind": "wouldEnterBattlefield", "object": SELF},
               "replacement": [{"kind": "setEnteringState", "object": SELF, "tapped": True}]}

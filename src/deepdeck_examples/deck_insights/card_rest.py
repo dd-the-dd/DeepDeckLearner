@@ -386,6 +386,8 @@ def _effect(links: Any, find: _Where, i: int, path: str, kind: str, node: Mappin
             return False
         if source is not None:
             about = (*source, about[2] if about else None, bool(about and about[3]))
+        if node.get("performer") and about is not None:
+            about = (find.sides(node["performer"]), *about[1:])  # its "you" is who does it
         player = (node.get("to") or {}).get("player") or {}
         stays = player.get("kind") == "ownerOf" and (player.get("object") or {}).get("kind") != "self"
         return move(about, target[1], None if stays or node.get("performer") else target[0])  # (each player's own cards)
@@ -494,7 +496,7 @@ def paragraphs(card: Mapping[str, Any]) -> tuple[int, int]:
     lines = 0
     for text in texts:
         bare = re.sub(r"\([^()]*\)", "", str(text or ""))
-        lines += sum(bool(line.strip()) and not line.lstrip().startswith("•") for line in bare.split("\n"))
+        lines += sum(bool(line.strip()) and not line.lstrip().startswith(("•", "+ ")) for line in bare.split("\n"))
 
     def rules(body: Any) -> int:
         found = 0
