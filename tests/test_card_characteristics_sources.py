@@ -321,3 +321,86 @@ def test_a_loyalty_is_asked_only_for_a_card_that_enters_as_a_planeswalker() -> N
     assert not card_models.requires_loyalty(
         {**karn, "typeLine": "Creature // Planeswalker — Tamiyo"}
     )
+
+
+def _face(
+    name: str, type_line: str, stats: str | None = None, loyalty: str | None = None
+) -> dict[str, object]:
+    return {
+        "name": name,
+        "typeLine": type_line,
+        "power": stats,
+        "toughness": stats,
+        "loyalty": loyalty,
+    }
+
+
+def _two_faced_card(front: dict[str, object], back: dict[str, object]) -> dict[str, object]:
+    return {
+        "cardId": front["name"],
+        "name": f"{front['name']} // {back['name']}",
+        "typeLine": f"{front['typeLine']} // {back['typeLine']}",
+        "layout": "transform",
+        "faces": [front, back],
+    }
+
+
+def test_a_saga_that_becomes_a_creature_needs_no_power_of_its_own(tmp_path: Path) -> None:
+    saga = _two_faced_card(
+        _face("The Rise", "Legendary Enchantment — Saga"),
+        _face("The Avatar", "Legendary Creature — Avatar", "4"),
+    )
+
+    [kept] = card_models.enrich_card_characteristics(tmp_path, [saga])
+
+    assert kept == saga, "the front face prints no power: the back one keeps its own"
+
+
+def test_a_two_faced_creature_takes_the_power_of_its_front_face(tmp_path: Path) -> None:
+    werewolf = _two_faced_card(
+        _face("Day", "Creature — Human", "1"), _face("Night", "Creature — Werewolf", "4")
+    )
+
+    [kept] = card_models.enrich_card_characteristics(tmp_path, [werewolf])
+
+    assert (kept["power"], kept["toughness"]) == ("1", "1")
+
+
+def test_a_back_face_without_its_power_is_looked_up_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, calls: list
+) -> None:
+    def post(url: str, **kwargs: object) -> httpx.Response:
+        calls.append((url, kwargs["json"]))
+        faces = [
+            {"name": "The Rise", "type_line": "Enchantment — Saga"},
+            {
+                "name": "The Avatar",
+                "type_line": "Creature — Avatar",
+                "power": "4",
+                "toughness": "5",
+            },
+        ]
+        body = {"data": [{"id": GIANT_ID, "layout": "transform", "card_faces": faces}]}
+        return httpx.Response(200, json=body, request=httpx.Request("POST", url))
+
+    monkeypatch.setattr(card_models.httpx, "post", post)
+    saga = _two_faced_card(
+        _face("The Rise", "Enchantment — Saga"), _face("The Avatar", "Creature — Avatar")
+    )
+    saga["scryfallId"] = GIANT_ID
+
+    for _ in range(2):
+        [kept] = card_models.enrich_card_characteristics(tmp_path, [saga])
+
+    assert (kept["faces"][1]["power"], kept["faces"][1]["toughness"]) == ("4", "5")
+    assert kept.get("power") is None
+    assert len(calls) == 1
+
+
+def test_a_planeswalker_that_transforms_in_place_prints_no_loyalty_on_its_back() -> None:
+    walker = "Legendary Planeswalker — Garruk"
+    garruk = _two_faced_card(_face("Relentless", walker, None, "3"), _face("Cursed", walker))
+    reborn = _two_faced_card(_face("Student", "Creature — Human", "1"), _face("Scholar", walker))
+
+    assert not card_models.requires_face_characteristics(garruk)
+    assert card_models.requires_face_characteristics(reborn), "it enters as its back face"

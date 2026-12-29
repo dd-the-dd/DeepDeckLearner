@@ -60,10 +60,9 @@ from .petri_net import (
     tokens,
 )
 from .petri_turn import life_payable
-from .petri_zones import IDLE_ZONES, PRIORITY_MOVES, instant_window, sorcery_window
+from .petri_zones import IDLE_ZONES, PRIORITY_MOVES, RETURNING, instant_window, sorcery_window
 
 EXILING = "~exiling:"
-RETURNING = "~returning:"
 SACRIFICING = "~sacrificing:"
 """In a cast's name: the card of my hand its alternative cost exiles."""
 

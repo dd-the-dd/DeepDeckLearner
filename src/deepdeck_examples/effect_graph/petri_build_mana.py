@@ -106,8 +106,6 @@ def _symbol_choices(mana_cost: Any) -> list[tuple[str, list[str]]]:
 
 OUT_OF_PLAY = frozenset({"hand", "gy", "lib", "libSeen", "exile", "known", "discarded"})
 """Places of a card that is not on the battlefield."""
-ELSEWHERE = OUT_OF_PLAY | {"once"}
-"""Places that name a card and say nothing of where it is on the battlefield: a use left this turn (`once`) too."""
 
 
 def _delve_counted(definition: Mapping[str, Any]) -> Any:
@@ -530,8 +528,8 @@ class ManaBuilder(EffectsBuilder):
         if ready is None:
             return [t]
         if (side, name) in self.net.kinds and (side, name, t.provenance.get("ability")) not in self.holdable and \
-                not any(p.split(":", 2)[1:] == [side, name] and p.split(":", 1)[0] not in ELSEWHERE
-                        for arcs in (t.inputs, t.outputs, t.reads) for p, _ in arcs if p != ready[0]):
+                not any(p.split(":", 2)[1:] == [side, name] and p.split(":", 1)[0] not in (*OUT_OF_PLAY, "once")
+                        for arcs in (t.inputs, t.outputs, t.reads) for p, _ in arcs if p != ready[0]):  # (`once`: a use of it)
             # the move does nothing to its source, which only has to be in play: one move that looks for it
             # anywhere (a variant per place made most of a net: places x targets x cards discarded)
             t.reads = [arc for arc in t.reads if arc is not ready]
