@@ -32,11 +32,11 @@ _warn_stale_extensions()
 
 _HOME = {"analyze_effect_graph": "analysis", "build_effect_graph": "graph", "evaluate_quantity": "quantities", "reveal_until": "quantities"}
 
+if not TYPE_CHECKING:  # a type checker still sees which modules and names exist
+    def __getattr__(name: str) -> Any:
+        """Its functions load when first asked for: the reading of one card needs only a few of the modules."""
+        if name not in _HOME:
+            raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+        from importlib import import_module
 
-def __getattr__(name: str) -> Any:
-    """Its functions load when first asked for: the reading of one card needs only a few of the modules."""
-    if name not in _HOME:
-        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-    from importlib import import_module
-
-    return getattr(import_module(f".{_HOME[name]}", __name__), name)
+        return getattr(import_module(f".{_HOME[name]}", __name__), name)

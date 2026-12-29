@@ -229,7 +229,7 @@ class _Links:
         self.settled: set[str] = set()
         self.thing = card_object(card)
         self.token = _token_object
-        self.unmapped: list[Mapping[str, Any]] = []
+        self.unmapped: list[dict[str, Any]] = []
         self.unread: list[str] = []
 
     def add(self, hub: str, direction: str, how: str, rule: int, path: str, **extra: Any) -> None:

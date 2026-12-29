@@ -129,8 +129,8 @@ class _Where:
         for node in _walk(rule):
             if node.get("bind") and node.get("kind"):
                 self.bindings.setdefault(str(node["bind"]), ("done", node))
-            if node.get("kind") == "moveCards" and isinstance(node.get("cards"), Mapping) and (name := self.name(node["cards"])):
-                self.moved.setdefault(name, node)
+            if node.get("kind") == "moveCards" and isinstance(node.get("cards"), Mapping) and (named := self.name(node["cards"])):
+                self.moved.setdefault(named, node)
             name = node.get("id")
             if isinstance(name, str) and any(node.get(key) for key in ("candidates", "from", "value", "cards", "objects")):
                 self.bindings.setdefault(name, ("choice", node))
@@ -407,7 +407,7 @@ def _effect(links: Any, find: _Where, i: int, path: str, kind: str, node: Mappin
         return place is not None and move((*place, node.get("where"), False), "exile")
     if kind == "gainControlPermanent":
         for side in about[0] if about else []:
-            if side == "opponent":
+            if about is not None and side == "opponent":
                 links.add("opponent:battlefield", "answers", kind, i, path, amount=1, other="me:battlefield", **own(about))
                 links.add("me:battlefield", "produces", kind, i, path, amount=1, other="opponent:battlefield", **own(about))
         return about is not None
@@ -418,11 +418,11 @@ def _effect(links: Any, find: _Where, i: int, path: str, kind: str, node: Mappin
         return about is not None and move((*about[:2], node.get("spellWhere") or about[2], about[3]), "stack")
     if kind in {"drawCards", "mill", "discardCards", "discardCard", "discardHand"}:
         whose = find.sides(node.get("player"))
-        zone, target = {"d": ("library", "hand"), "m": ("library", "graveyard")}["m" if kind == "mill" else "d"]
+        zone, to = ("library", "graveyard") if kind == "mill" else ("library", "hand")
         if kind.startswith("discard"):
-            zone, target = "hand", "graveyard"
+            zone, to = "hand", "graveyard"
         itself = (node.get("card") or {}).get("kind") == "self"
-        return move((whose, zone, node.get("where") if not itself else None, itself), target)
+        return move((whose, zone, node.get("where") if not itself else None, itself), to)
     if kind == "createTokens":
         for side in find.sides(node.get("controller")):
             links.add(f"{side}:battlefield", "produces", kind, i, path, amount=amount, object=links.token(node.get("token") or {}))
@@ -435,14 +435,14 @@ def _effect(links: Any, find: _Where, i: int, path: str, kind: str, node: Mappin
         links.add("me:mana" if kind == "payMana" else "me:life", "consumes", kind, i, path, amount=paid)
         return True
     if kind in {"gainLife", "loseLife", "dealDamage"}:
-        target = node.get("recipient") or node.get("player") or {}
-        hit = find.of(target) if kind == "dealDamage" else None
-        chosen = (find.bindings.get(str(target.get("id"))) or ("", {}))[1].get("candidates") or {}
+        reached = node.get("recipient") or node.get("player") or {}
+        hit = find.of(reached) if kind == "dealDamage" else None
+        chosen = (find.bindings.get(str(reached.get("id"))) or ("", {}))[1].get("candidates") or {}
         if hit is not None and chosen.get("kind") not in {"players", "anyTarget"}:
             if "opponent" in hit[0]:
                 links.add("opponent:battlefield", "answers", kind, i, path, amount=amount, filter=hit[2])
             return True
-        for side in ["opponent"] if kind == "dealDamage" and chosen.get("kind") == "anyTarget" else find.sides(target):
+        for side in ["opponent"] if kind == "dealDamage" and chosen.get("kind") == "anyTarget" else find.sides(reached):
             links.add(f"{side}:life", "produces" if kind == "gainLife" else "consumes", kind, i, path, amount=amount)
         return True
     if kind in {"putCounters", "putEnteringCounters", "putCountersOnSource", "removeAllCounters"}:

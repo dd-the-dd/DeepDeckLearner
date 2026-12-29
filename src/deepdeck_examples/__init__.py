@@ -22,10 +22,10 @@ __all__ = [
 _HOME = {"AlexiosAgent": "alexios", "alexios_config": "configuration", "random_config": "configuration", "build_random_agent": "random_baseline",
          "forge_reference_config": "configuration"}
 
+if not TYPE_CHECKING:  # a type checker still sees which modules and names exist
+    def __getattr__(name: str) -> Any:
+        if name not in __all__:
+            raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+        from importlib import import_module
 
-def __getattr__(name: str) -> Any:
-    if name not in __all__:
-        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-    from importlib import import_module
-
-    return getattr(import_module(f".{_HOME.get(name, 'forge_reference')}", __name__), name)
+        return getattr(import_module(f".{_HOME.get(name, 'forge_reference')}", __name__), name)
