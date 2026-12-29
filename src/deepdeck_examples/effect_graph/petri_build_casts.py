@@ -62,7 +62,14 @@ from .petri_net import (
     tokens,
 )
 from .petri_turn import life_payable
-from .petri_zones import IDLE_ZONES, PRIORITY_MOVES, RETURNING, instant_window, sorcery_window
+from .petri_zones import (
+    IDLE_ZONES,
+    PRIORITY_MOVES,
+    RETURNING,
+    instant_window,
+    phase_place,
+    sorcery_window,
+)
 
 EXILING = "~exiling:"
 SACRIFICING = "~sacrificing:"
@@ -275,8 +282,7 @@ class CastsBuilder(AttachmentsBuilder):
                 payable = bool(definition.get("manaCost")) or any(f.get("manaCost") for f in definition.get("faces") or [])
                 if payable:  # a card with no mana cost cannot be cast for it (CR 118.6): for free, or for another cost
                     variants.append(("", [(window, const(1))], [], definition.get("manaCost")))
-                if any(a.get("kind") == "suspend" for a in _keyword_abilities(definition)):
-                    self.net.unclassified["keyword:suspend"] += 1
+                self.suspend(side, name, definition, window)
                 if payable and profile["timing"] != "instant":
                     for source, place in self.flash.get(side, []):
                         if self._matches(definition, source):
@@ -414,11 +420,14 @@ class CastsBuilder(AttachmentsBuilder):
         waits (`given:side:card`, `copied:` for a copy) until it is cast or left, before anyone does anything else."""
         waits: list[str] = []
         for side in self.net.players:
-            for zone, after in sorted({(g.zone, "nowhere" if g.copy else g.after) for q, _, g in self.gives.values() if q == side}):
+            timed = {c: "givenReady" if _is_type(self.definitions[side][c], "Creature") else "given" for q, c in self.suspended if q == side}
+            for zone, after in sorted({(g.zone, "nowhere" if g.copy else g.after) for q, _, g in self.gives.values() if q == side} |
+                                      {(zone, "graveyard") for zone in timed.values()}):
                 self.net.place(f"{zone}:{side}", "rule", side)
                 waits.append(f"{zone}:{side}")
                 names = {c for request, (q, _, g) in self.gives.items() if q == side and g.zone == zone for c in self._given_by(request)}
-                for card in sorted(names):
+                built = set(self.net.transitions)
+                for card in sorted(names | {c for c, to in timed.items() if to == zone}):
                     self.net.place(f"{zone}:{side}:{card}", "rule", side)
                     self.cast(side, card, self.definitions[side][card], f"@{zone}", [],
                               [] if zone == "copied" else [(f"exile:{side}", const(1))], "{0}", zone=zone, after=after)
@@ -427,6 +436,17 @@ class CastsBuilder(AttachmentsBuilder):
                         self.cast(side, card, self.definitions[side][card], f"@{zone}@kicked", [],
                                   [] if zone == "copied" else [(f"exile:{side}", const(1))], kicker[0] or "{0}",
                                   zone=zone, after=after, kicker=kicker)
+                for t in self.net.transitions.values() if zone == "givenReady" else ():
+                    if t.id not in built:  # haste until its controller loses it: ready from now on, as if it had been there
+                        t.outputs = [(f"bf:{p[4:]}" if p.startswith(f"new:{side}:") else p, w) for p, w in t.outputs]
+            for card, zone in sorted(timed.items()):
+                due = self.net.place(f"suspendDue:{side}:{card}", "rule", side)
+                waits.append(due)
+                self.net.add(Transition(
+                    f"give:suspend:{side}:{card}", "clear", side, card, f"{card} has no time counter left", urgent=True,
+                    inputs=[(due, const(1))], outputs=[(f"{zone}:{side}", const(1)), (f"{zone}:{side}:{card}", const(1))],
+                    guards=[Guard(f"{z}:{side}", "<=", const(0), ORDER) for z in sorted(set(timed.values()))],
+                    provenance={"card": card, "suspended": True}))
         for request, (side, name, give) in sorted(self.gives.items()):
             if give.source == "search":
                 continue  # the move that searches takes the card (`_expand_picked`)
@@ -466,6 +486,38 @@ class CastsBuilder(AttachmentsBuilder):
                 outputs=[(f"hand:{side}", const(1)), (f"hand:{side}:{card}", const(1))] if kept else [],
                 provenance={"card": card, "declined": True}))
         self.given_waits = [Guard(p, "<=", const(0), ORDER) for p in waits]
+
+    def suspend(self, side: str, name: str, definition: Mapping[str, Any], window: str) -> None:
+        """Suspend (CR 702.62): whenever its owner could begin to cast the card from hand, they may pay its cost and exile
+        it with N time counters (`suspended:side:card:n`, the cards that have n left), a special action: nobody answers
+        it. One counter goes at each of their upkeeps (`time_counters`); with the last, the card is cast without paying
+        for it, or stays in exile (`given_casts`)."""
+        for index, rule in enumerate(definition.get("rules") or []):
+            ability = rule.get("ability") if isinstance(rule, Mapping) and rule.get("kind") == "keywordAbility" else None
+            if not isinstance(ability, Mapping) or ability.get("kind") != "suspend":
+                continue
+            cost, counters = ability.get("cost") or {}, ability.get("timeCounters")
+            if cost.get("kind") != "payMana" or "{X}" in str(cost.get("manaCost")) or not isinstance(counters, int) or counters < 1 \
+                    or (side, name) in self.suspended:
+                self.net.unclassified["keyword:suspend"] += 1
+                continue
+            self.suspended[side, name] = counters
+            left = [self.net.place(f"suspended:{side}:{name}:{n}", "rule", side) for n in range(1, counters + 1)]
+            mana, generic = self.mana_cost_arcs(side, cost.get("manaCost"))
+            self.net.add(Transition(
+                f"suspend:{side}:{name}", "activate", side, name, f"{side} suspends {name}",
+                inputs=[(f"hand:{side}", const(1)), (f"hand:{side}:{name}", const(1)), *mana], reads=[(window, const(1))],
+                outputs=[(self.net.place(f"exile:{side}", "zone", side), const(1)), (left[-1], const(1))], generic=generic,
+                guards=[Guard(p, "<=", const(0), "prohibition") for p in self.prohibited.get(f"cast:{side}", [])],
+                provenance={"card": name, "ability": index, "special": True}))
+
+    def time_counters(self) -> None:
+        """Each suspended card loses a time counter as its owner's upkeep begins. Run once the passes are built."""
+        for (side, card), counters in sorted(self.suspended.items()):
+            places = [f"suspendDue:{side}:{card}", *(f"suspended:{side}:{card}:{n}" for n in range(1, counters + 1))]
+            for t in self.net.transitions.values():
+                if t.kind == "pass" and any(p == phase_place(side, "upkeep") for p, _ in t.outputs):
+                    t.transfers += [(places[n], places[n - 1]) for n in range(1, counters + 1)]
 
     def play_exiled(self) -> None:
         """Cards exiled that their owner may play from there (`_exiled_to_play`: "exile the top two cards of your library, until
