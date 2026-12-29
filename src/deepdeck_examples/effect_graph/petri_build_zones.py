@@ -11,6 +11,7 @@ import re
 from collections import Counter, defaultdict
 from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import replace
+from functools import cache
 from typing import Any
 
 from .petri_build_core import (
@@ -1091,8 +1092,8 @@ class ZonesBuilder(TargetsBuilder):
                     only = Lin(big, ((big, f"{library}:{name}", False), (-big, library, False),
                                      (-big, f"known:{side}", False)))
                     moved = Least(taken[0], only)
-                    t.inputs.append((f"{library}:{name}", moved))
-                    t.outputs.append((self.net.place(f"{yard}:{name}", "card", side), moved))
+                    t.inputs.append(self.net.arc(f"{library}:{name}", moved))
+                    t.outputs.append(self.net.arc(self.net.place(f"{yard}:{name}", "card", side), moved))
 
     def _library_reordered(self, t: Transition) -> str | None:
         """"shuffle" when the move's rule shuffles its controller's library for sure, "order" when
@@ -1139,6 +1140,7 @@ class ZonesBuilder(TargetsBuilder):
                      for depth in range(1, depth_of + 1)]
             gone = self.net.place(f"topGone:{side}", "rule", side)
 
+            @cache  # (the same lists for each move: they are only read)
             def shift(k: int, stack: list[list[str]] = stack, gone: str = gone, width: int = len(names),
                       depth_of: int = depth_of) -> tuple[list[tuple[str, str]], list[str]]:
                 """The known cards moved up by `k`: the top `k` leave, the rest rise."""
@@ -1212,8 +1214,8 @@ class ZonesBuilder(TargetsBuilder):
                         for level in stack[:k]:
                             for i, place in enumerate(level):
                                 card = names[i]
-                                t.inputs.append((f"{library}:{card}", tokens(place)))
-                                t.outputs.append((self.net.place(f"gy:{side}:{card}", "card", side), tokens(place)))
+                                t.inputs.append(self.net.arc(f"{library}:{card}", tokens(place)))
+                                t.outputs.append(self.net.arc(self.net.place(f"gy:{side}:{card}", "card", side), tokens(place)))
                     transfers, resets = shift(k)
                     t.inputs.append((known, Least(const(float(k)), tokens(known))))
                     t.transfers += transfers
