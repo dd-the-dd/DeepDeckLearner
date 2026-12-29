@@ -587,27 +587,30 @@
     }
    ]
   },
-  "Nahiri, the Lithomancer": {
-   "name": "Nahiri, the Lithomancer",
-   "typeLine": "Legendary Planeswalker — Nahiri",
+  "Stonehewer Giant": {
+   "name": "Stonehewer Giant",
+   "typeLine": "Creature — Giant Warrior",
    "manaCost": "{3}{W}{W}",
-   "loyalty": "3",
+   "power": "4",
+   "toughness": "4",
    "rules": [
     {
-     "activationCondition": {
-      "kind": "sorceryTiming"
+     "ability": {
+      "kind": "vigilance"
      },
-     "activationLimit": {
-      "id": "loyaltyAbility",
-      "kind": "oncePerTurn"
-     },
+     "kind": "keywordAbility",
+     "source": {
+      "kind": "self"
+     }
+    },
+    {
      "costs": [
       {
-       "amount": {
-        "kind": "integer",
-        "value": 2
-       },
-       "kind": "payLoyalty",
+       "kind": "payMana",
+       "manaCost": "{1}{W}"
+      },
+      {
+       "kind": "tap",
        "object": {
         "kind": "self"
        }
@@ -619,387 +622,128 @@
      },
      "effects": [
       {
-       "bind": "createdTokens",
-       "controller": {
+       "candidates": {
+        "kind": "cards",
+        "where": {
+         "kind": "subtypeContains",
+         "value": "Equipment"
+        },
+        "zone": {
+         "kind": "library",
+         "player": {
+          "kind": "controllerOf",
+          "object": {
+           "kind": "self"
+          }
+         }
+        }
+       },
+       "id": "searchedCards",
+       "kind": "chooseCards",
+       "maximum": 1,
+       "minimum": 0,
+       "player": {
         "kind": "controllerOf",
         "object": {
          "kind": "self"
         }
-       },
-       "kind": "createTokens",
-       "quantity": {
-        "kind": "integer",
-        "value": 1
-       },
-       "token": {
-        "abilities": [],
-        "colors": [
-         "White"
-        ],
-        "power": {
-         "kind": "integer",
-         "value": 1
-        },
-        "subtypes": [
-         "Kor",
-         "Soldier"
-        ],
-        "toughness": {
-         "kind": "integer",
-         "value": 1
-        },
-        "types": [
-         "Creature"
-        ]
        }
       },
       {
-       "effects": [
-        {
-         "candidates": {
-          "controller": {
-           "kind": "controllerOf",
-           "object": {
-            "kind": "self"
-           }
-          },
-          "kind": "permanents",
-          "where": {
-           "kind": "subtypeContains",
-           "value": "Equipment"
-          }
-         },
-         "id": "effect0:choosePermanents",
-         "kind": "choosePermanents",
-         "maximum": {
-          "kind": "integer",
-          "value": 1
-         },
-         "minimum": {
-          "kind": "integer",
-          "value": 1
-         },
-         "player": {
-          "kind": "controllerOf",
-          "object": {
-           "kind": "self"
-          }
-         }
-        },
-        {
-         "id": "effect0:chosenObjects",
-         "kind": "bind",
-         "value": {
-          "decisionId": "effect0:choosePermanents",
-          "kind": "decisionResult"
-         }
-        },
-        {
-         "attachment": {
-          "binding": "effect0:chosenObjects",
-          "kind": "singleBoundObject"
-         },
-         "kind": "attachPermanent",
-         "to": {
-          "binding": "createdTokens",
-          "kind": "boundObjects"
-         }
-        }
-       ],
-       "kind": "optionalEffects",
+       "cards": {
+        "decisionId": "searchedCards",
+        "kind": "decisionResult"
+       },
+       "kind": "recordLibrarySearch",
        "player": {
         "kind": "controllerOf",
         "object": {
          "kind": "self"
         }
        }
-      }
-     ],
-     "kind": "activatedAbility",
-     "source": {
-      "kind": "self"
-     }
-    },
-    {
-     "activationCondition": {
-      "kind": "sorceryTiming"
-     },
-     "activationLimit": {
-      "id": "loyaltyAbility",
-      "kind": "oncePerTurn"
-     },
-     "costs": [
+      },
       {
-       "amount": {
-        "kind": "integer",
-        "value": -2
+       "bind": "movedOntoBattlefield",
+       "cards": {
+        "decisionId": "searchedCards",
+        "kind": "decisionResult"
        },
-       "kind": "payLoyalty",
-       "object": {
-        "kind": "self"
-       }
-      }
-     ],
-     "declaration": {
-      "decisions": [],
-      "kind": "castingDeclaration"
-     },
-     "effects": [
-      {
-       "effects": [
-        {
-         "count": {
-          "kind": "minimum",
-          "operands": [
-           {
-            "kind": "integer",
-            "value": 1
-           },
-           {
-            "kind": "countObjects",
-            "objects": {
-             "kind": "union",
-             "sets": [
-              {
-               "kind": "cardsInZone",
-               "where": {
-                "kind": "subtypeContains",
-                "value": "Equipment"
-               },
-               "zone": {
-                "kind": "hand",
-                "player": {
-                 "kind": "controllerOf",
-                 "object": {
-                  "kind": "self"
-                 }
-                }
-               }
-              },
-              {
-               "kind": "cardsInZone",
-               "where": {
-                "kind": "subtypeContains",
-                "value": "Equipment"
-               },
-               "zone": {
-                "kind": "graveyard",
-                "player": {
-                 "kind": "controllerOf",
-                 "object": {
-                  "kind": "self"
-                 }
-                }
-               }
-              }
-             ]
-            }
-           }
-          ]
-         },
-         "from": {
-          "kind": "union",
-          "sets": [
-           {
-            "kind": "cardsInZone",
-            "where": {
-             "kind": "subtypeContains",
-             "value": "Equipment"
-            },
-            "zone": {
-             "kind": "hand",
-             "player": {
-              "kind": "controllerOf",
-              "object": {
-               "kind": "self"
-              }
-             }
-            }
-           },
-           {
-            "kind": "cardsInZone",
-            "where": {
-             "kind": "subtypeContains",
-             "value": "Equipment"
-            },
-            "zone": {
-             "kind": "graveyard",
-             "player": {
-              "kind": "controllerOf",
-              "object": {
-               "kind": "self"
-              }
-             }
-            }
-           }
-          ]
-         },
-         "id": "chosenZoneCards",
-         "kind": "chooseCards",
-         "player": {
-          "kind": "controllerOf",
-          "object": {
-           "kind": "self"
-          }
+       "kind": "moveCards",
+       "to": {
+        "kind": "battlefield",
+        "player": {
+         "kind": "controllerOf",
+         "object": {
+          "kind": "self"
          }
         },
-        {
-         "bind": "movedOntoBattlefield",
-         "cards": {
-          "decisionId": "chosenZoneCards",
-          "kind": "decisionResult"
-         },
-         "kind": "moveCards",
-         "to": {
-          "kind": "battlefield",
-          "player": {
-           "kind": "controllerOf",
-           "object": {
-            "kind": "self"
-           }
-          },
-          "tapped": false
+        "tapped": false
+       }
+      },
+      {
+       "candidates": {
+        "controller": {
+         "kind": "controllerOf",
+         "object": {
+          "kind": "self"
          }
-        }
-       ],
-       "kind": "optionalEffects",
-       "player": {
-        "kind": "controllerOf",
-        "object": {
-         "kind": "self"
-        }
-       }
-      }
-     ],
-     "kind": "activatedAbility",
-     "source": {
-      "kind": "self"
-     }
-    },
-    {
-     "activationCondition": {
-      "kind": "sorceryTiming"
-     },
-     "activationLimit": {
-      "id": "loyaltyAbility",
-      "kind": "oncePerTurn"
-     },
-     "costs": [
-      {
-       "amount": {
-        "kind": "integer",
-        "value": -10
-       },
-       "kind": "payLoyalty",
-       "object": {
-        "kind": "self"
-       }
-      }
-     ],
-     "declaration": {
-      "decisions": [],
-      "kind": "castingDeclaration"
-     },
-     "effects": [
-      {
-       "controller": {
-        "kind": "controllerOf",
-        "object": {
-         "kind": "self"
+        },
+        "kind": "permanents",
+        "where": {
+         "kind": "cardTypeContains",
+         "value": "Creature"
         }
        },
-       "kind": "createTokens",
-       "quantity": {
+       "id": "effect2:choosePermanents",
+       "kind": "choosePermanents",
+       "maximum": {
         "kind": "integer",
         "value": 1
        },
-       "token": {
-        "abilities": [
-         {
-          "kind": "indestructible"
-         },
-         {
-          "activeWhile": {
-           "kind": "inZone",
-           "object": {
-            "kind": "self"
-           },
-           "zone": {
-            "kind": "battlefield"
-           }
-          },
-          "kind": "staticAbility",
-          "modifiers": [
-           {
-            "kind": "modifyPowerToughness",
-            "objects": {
-             "attachment": {
-              "kind": "self"
-             },
-             "kind": "attachedPermanent"
-            },
-            "power": {
-             "kind": "integer",
-             "value": 5
-            },
-            "toughness": {
-             "kind": "integer",
-             "value": 5
-            }
-           },
-           {
-            "keyword": "doubleStrike",
-            "kind": "grantKeyword",
-            "objects": {
-             "attachment": {
-              "kind": "self"
-             },
-             "kind": "attachedPermanent"
-            }
-           }
-          ],
-          "source": {
-           "kind": "self"
-          }
-         },
-         {
-          "ability": {
-           "costs": [
-            {
-             "kind": "payMana",
-             "manaCost": "{0}"
-            }
-           ],
-           "kind": "equip"
-          },
-          "kind": "keywordAbility",
-          "source": {
-           "kind": "self"
-          }
+       "minimum": {
+        "kind": "integer",
+        "value": 1
+       },
+       "player": {
+        "kind": "controllerOf",
+        "object": {
+         "kind": "self"
+        }
+       }
+      },
+      {
+       "id": "effect2:chosenObjects",
+       "kind": "bind",
+       "value": {
+        "decisionId": "effect2:choosePermanents",
+        "kind": "decisionResult"
+       }
+      },
+      {
+       "attachment": {
+        "binding": "movedOntoBattlefield",
+        "kind": "singleBoundObject"
+       },
+       "kind": "attachPermanent",
+       "to": {
+        "binding": "effect2:chosenObjects",
+        "kind": "singleBoundObject"
+       }
+      },
+      {
+       "kind": "shuffleZone",
+       "zone": {
+        "kind": "library",
+        "player": {
+         "kind": "controllerOf",
+         "object": {
+          "kind": "self"
          }
-        ],
-        "colors": [],
-        "name": "Stoneforged Blade",
-        "subtypes": [
-         "Equipment"
-        ],
-        "types": [
-         "Artifact"
-        ]
+        }
        }
       }
      ],
      "kind": "activatedAbility",
-     "source": {
-      "kind": "self"
-     }
-    },
-    {
-     "ability": {
-      "kind": "commanderEligibility",
-      "rulesScope": "deckConstruction"
-     },
-     "kind": "keywordAbility",
      "source": {
       "kind": "self"
      }
