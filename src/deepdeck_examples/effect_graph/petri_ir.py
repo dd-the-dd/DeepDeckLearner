@@ -59,13 +59,25 @@ def _definition(card: Mapping[str, Any]) -> Mapping[str, Any]:
     return definition if isinstance(definition, Mapping) else card
 
 
+def _entry_copies(deck: Sequence[Mapping[str, Any]]) -> Callable[[Mapping[str, Any]], int]:
+    """How many copies an entry of a list stands for. A decklist has one entry per card, with its `quantity`; the
+    Engine deals one entry per copy, each with the whole quantity: there, a card with several copies is repeated."""
+    def key(card: Mapping[str, Any]) -> tuple[str, str]:
+        return str(_definition(card).get("name")), str(card.get("section", card.get("isSideboard")))
+
+    entries = Counter(key(card) for card in deck)
+    several = [card for card in deck if int(card.get("quantity") or 1) > 1]
+    dealt = bool(several) and all(entries[key(card)] >= int(card.get("quantity") or 1) for card in several)
+    return lambda card: 1 if dealt else max(1, int(card.get("quantity") or 1))
+
+
 def _main_deck(deck: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
-    out = []
+    out, copies = [], _entry_copies(deck)
     for card in deck:
         if card.get("isSideboard") or str(card.get("section", "main")) in {"sideboard", "considering"}:
             continue
         definition = with_chapter_abilities(paid_as_it_resolves(separate_modes(with_own_subtypes(_definition(card)))))
-        out += [definition] * max(1, int(card.get("quantity") or 1)) if "quantity" in card else [definition]
+        out += [definition] * copies(card)
     return out
 
 
@@ -74,8 +86,9 @@ def _wished(deck: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
     the game", Burning Wish), one entry per copy; those of a sideboard card one of them takes, too."""
     from .cast_profile import _walk, matches
 
+    copies = _entry_copies(deck)
     side = [with_own_subtypes(_definition(c)) for c in deck if (c.get("isSideboard") or str(c.get("section", "main")) == "sideboard")
-            and _definition(c).get("name") for _ in range(max(1, int(c.get("quantity") or 1)))]
+            and _definition(c).get("name") for _ in range(copies(c))]
     if not side:
         return []
     taken: list[Mapping[str, Any]] = []
@@ -98,11 +111,21 @@ def _outside_game(candidates: Any) -> bool:
     return any(isinstance(zone, Mapping) and zone.get("kind") == "outsideGame" for zone in zones)
 
 
-def _exiles_itself(rules: Iterable[Any]) -> bool:
-    """A spell that exiles itself as it resolves ("Exile Burning Wish"), whatever else it does."""
-    return any(isinstance(e, Mapping) and e.get("kind") == "moveCards" and (e.get("cards") or {}).get("kind") == "self"
-               and (e.get("to") or {}).get("kind") == "exile" for r in rules
-               if isinstance(r, Mapping) and r.get("kind") == "spellAbility" for e in r.get("effects") or [])
+def _sends_itself(rules: Iterable[Any]) -> str | None:
+    """Where a spell sends itself as it resolves, whatever else it does ("Exile Burning Wish", "Shuffle Green
+    Sun's Zenith into its owner's library"): exile, library or hand. It is never in the graveyard then."""
+    for rule in rules:
+        if not isinstance(rule, Mapping) or rule.get("kind") != "spellAbility":
+            continue
+        for e in rule.get("effects") or []:
+            if not isinstance(e, Mapping):
+                continue
+            own = any(isinstance(e.get(key), Mapping) and e[key].get("kind") == "self" for key in ("cards", "object", "permanent"))
+            zone = (e.get("to") or {}).get("kind") if e.get("kind") == "moveCards" else \
+                {"returnToOwnersHand": "hand", "putPermanentOnOwnerLibrary": "library"}.get(str(e.get("kind")))
+            if own and zone in {"exile", "library", "hand"}:
+                return str(zone)
+    return None
 
 
 def _power(definition: Mapping[str, Any]) -> float:

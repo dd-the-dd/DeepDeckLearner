@@ -34,7 +34,7 @@ ALL_MUST_BLOCK = "allMustBlockIfAble"
 MUST_BE_BLOCKED = frozenset({"mustBeBlockedIfAble", ALL_MUST_BLOCK})
 """Block requirements on an attacker (CR 509.1c): it must be blocked if able; all creatures able
 to block it do so (`block_requirements`)."""
-COMBAT_KEYWORDS = frozenset({"flying", "reach", "menace", "trample", "deathtouch", "lifelink", "firstStrike",
+COMBAT_KEYWORDS = frozenset({"flying", "reach", "shadow", "menace", "trample", "deathtouch", "lifelink", "firstStrike",
                              "doubleStrike", "vigilance", "haste", "unblockable", "maxOneBlocker", LIFE_ON_DAMAGE,
                              DESTROYS_DAMAGED, *RESTRICTIONS, *COUNTER_DAMAGE, *MUST_BE_BLOCKED})
 SHOWN_KEYWORDS = COMBAT_KEYWORDS - {"haste", "unblockable", "maxOneBlocker", LIFE_ON_DAMAGE, DESTROYS_DAMAGED,

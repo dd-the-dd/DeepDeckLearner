@@ -38,7 +38,7 @@ from __future__ import annotations
 import json
 import re
 from collections import defaultdict
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from typing import Any
 
 from ..effect_graph.cast_profile import card_colors, parse_cost
@@ -174,6 +174,32 @@ def _side(node_id: str) -> str:
     return node_id.split(":")[1]
 
 
+def _moves_itself(node: Mapping[str, Any]) -> str | None:
+    """The zone an effect sends its own card to; None when it moves something else, or nothing."""
+    if not any(isinstance(node.get(key), Mapping) and node[key].get("kind") == "self" for key in ("cards", "object", "permanent")):
+        return None
+    if node.get("kind") == "moveCards":
+        zone = (node.get("to") or {}).get("kind")
+        return str(zone) if zone in {"exile", "library", "hand", "battlefield", "graveyard"} else None
+    return {"returnToOwnersHand": "hand", "putPermanentOnOwnerLibrary": "library"}.get(str(node.get("kind")))
+
+
+def _own_trips(effects: Any, path: str, condition: Any = None) -> Iterator[tuple[str, Any, str]]:
+    """(zone, condition, path) of each effect by which a resolving spell sends its own card somewhere. An effect
+    it only may do has a condition too. What it grants or creates has a self of its own: not read."""
+    for i, node in enumerate(effects if isinstance(effects, list) else []):
+        if not isinstance(node, Mapping):
+            continue
+        at = f"{path}[{i}]"
+        if zone := _moves_itself(node):
+            yield zone, condition, at
+        for key in ("effects", "then", "else"):
+            may = condition or node.get("condition") or {"kind": str(node.get("kind"))}
+            if key == "else" and may:
+                may = {"kind": "not", "operand": may}
+            yield from _own_trips(node.get(key), f"{at}.{key}", may)
+
+
 def _free(costs: Any) -> bool:
     return bool(costs) and all(c.get("kind") == "payMana" and parse_cost(c.get("manaCost"))["total"] == 0 for c in costs)
 
@@ -209,15 +235,28 @@ class _Links:
 
     def itself(self) -> None:
         thing = card_object(self.card)
-        spell = "Instant" in thing["typeLine"] or "Sorcery" in thing["typeLine"]
+        front = thing["typeLine"].split(" // ")[0]  # (the other half may be an Adventure)
+        spell = "Instant" in front or "Sorcery" in front
         land = "Land" in thing["typeLine"].split("—")[0]
         if not land:
             self.add("me:stack", "produces", "cast", -1, "card", object=thing, amount=1, other="me:hand")
         if spell:
-            self.add("me:graveyard", "produces", "resolves", -1, "card", object=thing, amount=1, other="me:stack")
+            self.resolved(thing)
         else:
             self.add("me:battlefield", "produces", "landDrop" if land else "resolves", -1, "card", object=thing, amount=1,
                      other="me:hand" if land else "me:stack")
+
+    def resolved(self, thing: Mapping[str, Any]) -> None:
+        """Where a spell goes from the stack as it resolves (CR 608.2n): the graveyard, unless it sends itself
+        elsewhere, in which case it is never there. One that does so on a condition has both ways."""
+        trips = [(i, *trip) for i, rule in enumerate(self.rules) if rule.get("kind") == "spellAbility"
+                 for trip in _own_trips(rule.get("effects"), f"rules[{i}].effects")]
+        always = next((zone for _, zone, condition, _ in trips if condition is None), None)
+        if always is None and any((rule.get("ability") or {}).get("kind") == "rebound" for rule in self.rules):
+            always = "exile"
+        self.add(f"me:{always or 'graveyard'}", "produces", "resolves", -1, "card", object=thing, amount=1, other="me:stack")
+        for i, zone, condition, path in trips if always is None else []:
+            self.add(f"me:{zone}", "produces", "resolves", i, path, object=thing, amount=1, other="me:stack", condition=condition)
 
     # what its abilities do (the effect graph's edges)
 
@@ -239,8 +278,8 @@ class _Links:
                 own = (node.get("object") or {}).get("kind") == "self"  # cast itself from another zone (Hogaak)
                 self.add(f"me:{node.get('sourceZone') or 'hand'}" if own else "me:hand", "consumes", "castFree" if perm.get("free") else "castPermission", rule, path,
                          filter=perm.get("filter"), other="me:stack", object=card_object(self.card) if own else None)
-            if edge["type"] not in SKIPPED:
-                self.edge(edge, rule, path, node, branch)
+            if edge["type"] not in SKIPPED and not (_moves_itself(node) and self.rules[rule].get("kind") == "spellAbility"):
+                self.edge(edge, rule, path, node, branch)  # (a spell that moves itself: `resolved`)
 
     def edge(self, edge: Mapping[str, Any], rule: int, path: str, node: Mapping[str, Any], branch: Any) -> None:
         kind = str(edge["type"])
@@ -274,7 +313,10 @@ class _Links:
                 return  # `binned`: the card itself
             (source, where), (target, there) = hub(edge["from"]), hub(edge["to"])
             if source and target:
-                itself = edge.get("keyword") and not source.endswith(":library")  # flashback, cycling: this very card
+                # flashback, cycling, "return this card from your graveyard": this very card
+                died = (node.get("cards") or {}).get("kind") == "triggeringCard" and \
+                    ((self.rules[rule].get("event") or {}).get("object") or {}).get("kind") == "self"  # "when this creature dies, return it"
+                itself = edge.get("keyword") and not source.endswith(":library") or _moves_itself(node) is not None or died
                 own = {"object": card_object(self.card)} if itself else {}
                 self.add(source, "consumes", how, rule, path, filter=where, other=target, **own, **extra)
                 self.add(target, "produces", how, rule, path, filter=where or there, other=source, **own, **extra)
@@ -339,6 +381,12 @@ class _Links:
                 elif cost.get("kind") == "exileSource":
                     self.add(f"me:{rule.get('activationZone') or 'battlefield'}", "consumes", "exileSource", i,
                              f"rules[{i}].costs[{c}]", object=card_object(self.card), amount=1, other="me:exile")
+            for zone, condition, path in _own_trips(rule.get("effects"), f"rules[{i}].effects") if rule.get("kind") != "spellAbility" else []:
+                if zone == "hand" and _at(self.card, path)[0].get("kind") == "returnToOwnersHand":  # a permanent that bounces itself
+                    self.add("me:battlefield", "consumes", "returnToOwnersHand", i, path, object=card_object(self.card), amount=1,
+                             other="me:hand", condition=condition)
+                    self.add("me:hand", "produces", "returnToOwnersHand", i, path, object=card_object(self.card), amount=1,
+                             other="me:battlefield", condition=condition)
             if (rule.get("activationZone") or rule.get("triggerZone")) == "graveyard":
                 self.add("me:graveyard", "reads", "worksFrom", i, f"rules[{i}]", object=card_object(self.card))
 

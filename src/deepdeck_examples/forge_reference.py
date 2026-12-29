@@ -25,6 +25,7 @@ from .equity import (
     ZoneValuer,
 )
 from .loop_shortcut import CastPile, LoopMeter, loop_shortcut_response
+from .pending_stack import until_resolved, wins_by_itself
 from .repeat_guard import RepeatGuard
 from .rule_language import normalize_card_roles
 from .strategic_graph import (
@@ -736,6 +737,16 @@ class ForgeReferenceAgent(Agent):
         )
 
     async def choose_priority(self, decision: Decision) -> DecisionResult:
+        waits = wins_by_itself(decision.game.raw, decision.player_id)
+        passing = until_resolved(decision) if waits is not None else None
+        if passing is not None:
+            # Passing is not doing nothing: what waits on the stack wins as it resolves.
+            self.last_decision_explanation = {
+                "kind": decision.kind,
+                "choice": passing.label,
+                "reason": f"The stack wins once {waits} of its objects resolve.",
+            }
+            return decision.choose(passing)
         advisor = self._advisor(decision)
         graph = WeightedDecisionGraph(
             self._policy_for(decision), advisor, soft_counters=self._soft_counters

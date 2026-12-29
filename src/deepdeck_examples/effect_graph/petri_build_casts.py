@@ -25,7 +25,6 @@ from .petri_ir import (
     _counter_lock,
     _event_cost,
     _exiled_to_play,
-    _exiles_itself,
     _gives_free_casts,
     _is_type,
     _keyword_abilities,
@@ -37,6 +36,7 @@ from .petri_ir import (
     _number,
     _of_opponent,
     _selection_mode,
+    _sends_itself,
     _spell_x,
     _split_faces,
     _toughness,
@@ -690,8 +690,8 @@ class CastsBuilder(AttachmentsBuilder):
                 self._kicked = False
             return
         rules = [r for r in definition.get("rules") or [] if isinstance(r, Mapping)]
-        if after == "graveyard" and _exiles_itself(rules):
-            after = "exile"
+        if after == "graveyard":
+            after = _sends_itself(rules) or after
         choice = _mode_choice(rules) if self._only_mode is None else None
         if choice is not None:
             self.modal_casts(side, name, definition, suffix, reads, extra, mana_cost, choice,
@@ -773,6 +773,9 @@ class CastsBuilder(AttachmentsBuilder):
                 picks += more
         elif after == "exile":
             t.outputs.append((f"exile:{side}", const(1)))
+        elif after in {"library", "hand"}:  # it shuffles itself in, or comes back
+            zone_id = "lib" if after == "library" else "hand"
+            t.outputs += [(f"{zone_id}:{side}:{card or name}", const(1)), (f"{zone_id}:{side}", const(1))]
         elif after == "nowhere":
             pass  # a copy of a card: it ceases to exist
         elif after == "adventure":

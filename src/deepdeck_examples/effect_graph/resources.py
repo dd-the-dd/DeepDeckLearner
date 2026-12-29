@@ -14,6 +14,7 @@ is written here about any card. `Resources.cards` plays the next turns of one si
   turn, not after. What cards still to be drawn or exiled may be is weighed by the library's shares. So a Ritual
   with nothing to follow loses what it would pay for later, and one whose mana is not needed is never forbidden:
   what else its cast changes (storm, the graveyard) is in the net, and the rest of the value reads it;
+- **a land is played each turn**, more when a permanent allows it, from the graveyard too when one says so;
 - **development pays**: a land played, or an artifact that makes mana, adds to every turn after;
 - **a free spell is not free**: a way to cast a card asks for all its tokens, not its mana alone: another card
   exiled from the hand (Force of Will: that card is gone too), a land returned (Daze), something that has
@@ -329,15 +330,20 @@ class Resources:
         asked = [marking.get(f"exileReq:{q}:top:{when}", 0.0) for when in ("now", "next")]
         if (n := marking.get(f"playable:{q}", 0.0) + sum(asked)) > 0:
             brief[""] = (n, marking.get(f"playableNext:{q}", 0.0) + asked[1])
-        key = (q, mine, keeps, pool, drops, total, to_come, tuple(sorted(play.items())), tuple(sorted(ready.items())) if mine else (),
+        # a permanent may let more lands be played each turn, and lands be played from the graveyard
+        more = marking.get(f"extraLand:{q}", 0.0)
+        buried = tuple((card, n) for card in sorted(self.lands[q]) if (n := marking.get(f"gy:{q}:{card}", 0.0)) >= 1) \
+            if marking.get(f"perm:{q}:landsFromGraveyard", 0.0) >= 1 else ()
+        key = (q, mine, more, buried, keeps, pool, drops, total, to_come, tuple(sorted(play.items())), tuple(sorted(ready.items())) if mine else (),
                tuple(sorted(hand.items())), tuple(sorted(brief.items())), marking.get(f"lands:{q}", 0.0), self._taxes(marking),
-               frozenset(c for kind in (*play, *hand) for c in self.finds[q].get(kind, ()) if c in library))
+               frozenset(c for kind in (*play, *hand, *(card for card, _ in buried)) for c in self.finds[q].get(kind, ())
+                         if c in library))
         found = self._memo.get(key)
         if found is None:
             if len(self._memo) >= 50_000:
                 self._memo.clear()
             found = self._memo[key] = self._flow(marking, q, play, ready, hand, total, mine, pool, drops, keeps,
-                                                 to_come, brief)
+                                                 to_come, brief, more, buried)
         return found
 
     def _to_come(self, q: str, library: Mapping[str, float]) -> tuple[float, float, float]:
@@ -393,7 +399,8 @@ class Resources:
 
     def _flow(self, marking: Mapping[str, float], q: str, play: Mapping[str, float], ready: Mapping[str, float],
               hand: Mapping[str, float], total: float, mine: bool, pool: float, drops: float,
-              keeps: bool, to_come: tuple[float, float, float], brief: Mapping[str, tuple[float, float]]) -> float:
+              keeps: bool, to_come: tuple[float, float, float], brief: Mapping[str, tuple[float, float]],
+              more: float = 0.0, buried: tuple[tuple[str, float], ...] = ()) -> float:
         share, spells, mean = to_come
         # the board once untapped: a source's condition ("if you control ...") is read there
         board = {p: n for p, n in marking.items() if not p.startswith((f"tapped:{q}:", f"new:{q}:"))}
@@ -448,6 +455,11 @@ class Resources:
                 each, once = self._made(q, card, board, True), self._made(q, card, board, False)
                 counts = 0.0 if self._only_mana(q, card) else 1.0
                 held += [Held(1.0, mana, each, once, float(taken), until, counts) for _ in range(int(n))]
+        for card, n in buried:
+            with_it = {**board, f"bf:{q}:{card}": board.get(f"bf:{q}:{card}", 0.0) + 1}
+            for place, k in self.enters[q].get(card, ()):
+                with_it[place] = with_it.get(place, 0.0) + k
+            lands += [(self._made(q, card, with_it, True), TURNS)] * int(n)
         hidden = max(0.0, total - sum(hand.values()))
         maybe = hidden * share
         if hidden:
@@ -460,7 +472,7 @@ class Resources:
                 maybe += share
             if turn > 0:
                 now = lasting + (now if keeps else 0.0)  # (what floated is gone, unless the net keeps it)
-            if turn > 0 or drops >= 1:
+            for _ in range(int(1 + more if turn > 0 else drops)):
                 best = max((land for land in lands if land[1] >= turn), key=lambda land: (land[0], -land[1]), default=None)
                 made = best[0] if best is not None else 0.0
                 if best is not None:

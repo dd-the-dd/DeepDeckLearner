@@ -67,6 +67,7 @@ from .deck_lines import TURNS, Potential
 from .landmarks import Landmarks
 from .mover import Mover
 from .petri import STEPS, Expr, Transition, phase_place, sorcery_window
+from .petri_kinds import power_of, toughness_left
 from .proof_search import AndOrSearch
 from .proof_tree import Node
 from .search import Step, marking_key
@@ -86,9 +87,9 @@ LATER = 0.001
 is taken (a win always due next turn is never made), and of two losses the last."""
 OPEN = 1.0 - 10 * LATER
 """The most a game that goes on is worth: less than one won in the turns read ahead."""
-ATTACK, MAIN = "attack", "main"
-"""An answer's window: once the other player has declared its attackers, before blocks; or in
-the player's own main phase, before its attack."""
+ATTACK, MAIN, BLOCKED = "attack", "main", "blocked"
+"""An answer's window: once the other player has declared its attackers, before blocks; in the
+player's own main phase, before its attack; or in its own combat, once the blocks are declared."""
 
 
 NATURAL = 2
@@ -164,6 +165,10 @@ class WinShare:
     """`Evaluator` `win-share-v1`: my share of the win less the opponent's, in [-1, +1]
     (`value`), or as P(win) in [0, 1] (`win_probability`: 0.5 is an even position)."""
 
+    divides = False
+    """Whether every division of a blocked attacker's damage is read (`_divisions`): Playbook v5. Off, the first
+    blocker takes it all."""
+
     def __init__(self, search: AndOrSearch, potential: Potential | None = None) -> None:
         self.s = search
         self.potential = potential
@@ -186,6 +191,11 @@ class WinShare:
         self._turn_steps = [t for kind in ("look", "draw", "pass") for t in self.net.transitions.values()
                             if t.kind == kind and not t.urgent and (kind != "look" or t.provenance.get("keeps"))]
         """What a turn does when nobody acts, a draw before a pass (`advance`)."""
+        self._shares: dict[str, dict[str, list[Transition]]] = {q: {} for q in self.net.players}
+        """The lethal damage each attacker kind may assign to one of its blockers, by its side and kind."""
+        for t in self.net.transitions.values():
+            if t.kind == "assign" and t.provenance.get("lethal") and t.side is not None:
+                self._shares[t.side].setdefault(str(t.provenance["attacker"]), []).append(t)
         self._legends = [t for t in self.net.transitions.values() if t.provenance.get("legend") and not t.urgent]
         """The choices of the copy of a legendary permanent to keep (`legend_kept`)."""
         self._in_step: dict[str | None, list[Transition]] = {}
@@ -409,9 +419,54 @@ class WinShare:
     def fight(self, attacker: str, marking: dict[str, float], root: Mapping[str, float]) -> tuple[
             dict[str, float], Mapping[str, float]]:
         """From a block declaration, nobody acts until combat is over (the pass out of the
-        end-of-combat step), the turn is, or the game is: the walk of
-        `BlockOrder._combat_outcome`, without its check that the opponent could only pass.
+        end-of-combat step), the turn is, or the game is. An attacker blocked by several creatures
+        divides its damage the way that leaves its side the best position (`_divisions`).
         Gives the position then, and the root its shares count from (`rebased`)."""
+        for kind in self._shares[attacker] if self.divides else ():
+            ways = self._divisions(attacker, kind, marking)
+            if len(ways) == 1:
+                marking = ways[0]
+            elif ways:
+                ends = [(self._fought(attacker, way, root), way) for way in ways]
+                marking = max(ends, key=lambda x: self.signed(x[0][1], x[0][0], attacker))[1]
+        return self._fought(attacker, marking, root)
+
+    def _divisions(self, attacker: str, kind: str, marking: Mapping[str, float]) -> list[dict[str, float]]:
+        """The positions after each division of the damage of `attacker`'s `kind` among the creatures that block it
+        (CR 510.1c), those that would kill one more left out: what matters is who dies, and damage short of that
+        kills nobody. Empty when one creature blocks it, or when it kills none of them. Several attackers of a kind
+        share their damage (`petri_combat._add_helper`); the kinds divide theirs one after the other."""
+        net = self.net
+        if marking.get(f"helped:{attacker}:{kind}", 0.0) < 1 or marking.get(f"split:{attacker}:{kind}", 0.0) > 0:
+            return []
+        shares = [t for t in self._shares[attacker][kind] if net.enabled(marking, t)]
+        info, q = net.kinds[(attacker, kind)], self.other(attacker)
+        power = power_of(attacker, kind, info).value(marking) * max(1.0, marking.get(f"blockedKind:{attacker}:{kind}", 1.0))
+
+        def lethal(t: Transition) -> float:
+            blocker = str(t.provenance["blocker"])
+            left = 1.0 if "deathtouch" in info["keywords"] else toughness_left(q, blocker, net.kinds[(q, blocker)]).value(marking)
+            return max(1.0, left)
+
+        needs = [lethal(t) for t in shares]
+        out: list[dict[str, float]] = []
+
+        def give(current: dict[str, float], first: int, left: float) -> None:
+            self.check()
+            for i in range(first, len(shares)):
+                if needs[i] <= left and net.enabled(current, shares[i]):
+                    give(net.fire(current, shares[i]), i, left - needs[i])
+            if current is not marking and not any(
+                    need <= left and net.enabled(current, t) for t, need in zip(shares, needs, strict=True)):
+                out.append(net.settle(current))
+
+        give(dict(marking) if not isinstance(marking, dict) else marking, 0, power)
+        return out
+
+    def _fought(self, attacker: str, marking: dict[str, float], root: Mapping[str, float]) -> tuple[
+            dict[str, float], Mapping[str, float]]:
+        """`fight` once the damage is divided: the walk of `BlockOrder._combat_outcome`, without its check that the
+        opponent could only pass."""
         end = phase_place(attacker, "endCombat")
         current = marking
         for _ in range(len(STEPS)):
@@ -488,7 +543,7 @@ class WinShare:
               script: tuple[Answer, ...], settled: bool = False) -> _Out:
         """`_played`, once per position, root and answers that can still be made."""
         if depth == 1:  # the last turn: only its own two windows are left
-            script = tuple(a for a in script if (a.window == MAIN) == (a.side == attacker))
+            script = tuple(a for a in script if (a.window != ATTACK) == (a.side == attacker))
         key = (attacker, marking_key(marking), self._root_key(root), depth, script, settled)
         # what no cap cut is the value at any width
         out = self._turns.get((key, None)) or self._turns.get((key, self.block_sets))
@@ -636,18 +691,30 @@ class WinShare:
         if seat._must_block:
             # a declaration that leaves a block requirement unmet is not legal (CR 509.1c)
             candidates = [c for c in candidates if all(g.holds(c[1]) for g in seat._must_block)] or candidates
+        # what the attacker does once they are declared: the defender does not know of it when it blocks
+        trick = next((a for a in script if a.side == attacker and a.window == BLOCKED), None)
+        script = tuple(a for a in script if a is not trick)
         best: _Out | None = None
         best_key: Any = None
+        chosen: tuple[tuple[Event, ...], dict[str, float]] = ((), marking)
         for steps, child in candidates:
             end, start = self.fight(attacker, child, root)
             value, events, cut, taken = self._after(attacker, end, start, depth, script)
-            # the least for the attacker; among equals, the most material for the defender
-            key = (round(value, 9), tuple(-x for x in seat.block_value(marking, end)))
+            # the least for the attacker; among equals, what the defender has left and has coming, then the most material
+            key: Any = (round(value, 9),)
+            if best is None or key <= best_key[:1]:
+                key = (*key, -round(self.signed(start, end, defender), 9), tuple(-x for x in seat.block_value(marking, end)))
             if best is None or key < best_key:
-                if sets:
-                    events = (Event(defender, "block", self.label(steps) or "no block", steps), *events)
-                best, best_key = (value, events, cut, taken), key
+                block = (Event(defender, "block", self.label(steps) or "no block", steps),) if sets else ()
+                best, best_key, chosen = (value, (*block, *events), cut, taken), key, (block, child)
         assert best is not None
+        for steps, child in self.ways(trick, chosen[1]) if trick is not None else ():
+            assert trick is not None
+            end, start = self.fight(attacker, child, root)
+            value, events, cut, taken = self._after(attacker, end, start, depth, script)
+            if value > best[0] + EPS:
+                made = Event(attacker, "answer", self.label(steps) or trick.label, steps, trick)
+                best = (value, (*chosen[0], made, *events), cut, taken)
         return best[0], best[1], best[2] or bounded, best[3]
 
     def _after(self, attacker: str, marking: dict[str, float], root: Mapping[str, float], depth: int,
