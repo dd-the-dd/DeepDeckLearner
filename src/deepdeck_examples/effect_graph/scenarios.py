@@ -72,6 +72,7 @@ from .search import Step, marking_key
 from .win_share import (
     ATTACK,
     ATTACKS,
+    BLOCKED,
     EPS,
     MAIN,
     MODEL,
@@ -87,6 +88,10 @@ PLAYS = frozenset({"cast", "land", "activate"})
 """My moves a line may start with (the Engine's priority actions)."""
 ANSWERS = frozenset({"cast", "activate"})
 """Moves that may answer a line."""
+THEIRS = (ATTACK, MAIN)
+"""When the opponent may answer a line of my turn."""
+OWN = (ATTACK, BLOCKED)
+"""When I may: to its attack, and in my own combat once its blocks are declared."""
 CAPS = {"answers": "max_answers", "lines": "max_lines", "attacks": "max_attacks"}
 """The caps more time may raise (`ScenarioSearch._widen`), as `Choice.limits` names them."""
 LISTING = 0.35
@@ -275,6 +280,9 @@ class Choice:
 
 
 class ScenarioSearch:
+    own: tuple[str, ...] = (ATTACK,)
+    """The windows my own answers are read at (`OWN`: my combat's too)."""
+
     """My lines at a position, each weighed over the opponent's scenarios (`choose`)."""
 
     def __init__(self, evaluator: WinShare, *, moves: int = 2, max_lines: int = 64, max_attacks: int = 32,
@@ -396,8 +404,8 @@ class ScenarioSearch:
         mine: list[_Group] = []
         if e.where(root)[0] == e.player:
             lines = self._my_lines(root, settled, moves)
-            theirs = self._answers(e.opponent, root, holdings, (ATTACK, MAIN))
-            mine = self._answers(e.player, root, None, (ATTACK,))
+            theirs = self._answers(e.opponent, root, holdings, THEIRS)
+            mine = self._answers(e.player, root, None, self.own)
         else:
             lines = self._replies(root, settled) if replies else [Line((), root, "pass", settled=settled)]
             self._played = [line.position for line in lines]
@@ -740,7 +748,7 @@ class ScenarioSearch:
             answers = []
             for window in windows:
                 # a move of a permanent is weighed at the first window only
-                ids = source.instant if window == ATTACK else source.any if source.hand is not None else []
+                ids = source.instant if window != MAIN else source.any if source.hand is not None else []
                 if ids:
                     answers.append(Answer(side, window, tuple(ids), source.label, hidden))
             if answers:
@@ -816,6 +824,11 @@ class ScenarioSearch:
             if worst is not None:
                 scenarios.append(Scenario(2 if worst[1].window == ATTACK else 3, group.label, group.holds,
                                           worst[0].value, worst[0]))
+        self.expected(line, scenarios)
+
+    @staticmethod
+    def expected(line: Line, scenarios: list[Scenario]) -> None:
+        """The line's value over `scenarios`, the one with no intervention among them."""
         # worst for me first: each answer weighs P(they hold it and none of the worse ones); what
         # they surely have (no intervention among it) ends the sum
         left, total = 1.0, 0.0

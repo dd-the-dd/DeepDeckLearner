@@ -22,7 +22,7 @@ from .comparator import Divergence, compare, favourable, view
 from .petri import STEPS, PetriNet
 from .scenarios import PLAYS, Line
 from .search import Step
-from .win_share import ATTACK, ATTACKS, MAIN, Event, WinShare
+from .win_share import ATTACK, ATTACKS, BLOCKED, MAIN, Event, WinShare
 
 PLAY, PASS, ATTACKING, BLOCKING, END = "play", "pass", "attack", "block", "end"
 DECISIONS = {"priority": frozenset({PLAY, PASS, END}), "attackers": frozenset({ATTACKING}),
@@ -199,6 +199,11 @@ def _follow(e: WinShare, events: list[Event], current: dict[str, float], points:
                 if other == me:
                     points.append(Point(BLOCKING, current, steps))
                 current = fire(net, current, steps)
+                if (trick := take("answer", owner, BLOCKED)) is not None:
+                    if owner == me:
+                        points.append(Point(END, current))
+                        return  # (which one, and on what, is weighed again once their blocks are there)
+                    current = fire(net, current, trick.steps)
             elif index < ATTACKS and (answer := take("answer", owner, MAIN)) is not None:
                 if owner == me:
                     points.append(Point(PLAY, current, answer.steps))

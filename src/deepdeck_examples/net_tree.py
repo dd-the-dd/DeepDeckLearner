@@ -55,13 +55,14 @@ from deepdeck_agent import Action, Agent, Decision, DecisionResponse, Game
 
 from oracle_ai.decision_choices import LOOP_SHORTCUT_ITERATIONS, PROPOSE_LOOP_SHORTCUT
 
+from .effect_graph.combat_search import CombatSearch
 from .effect_graph.holdings import Holdings
 from .effect_graph.petri_ir import _dig, _wished
 from .effect_graph.petri_marking import ONCE_PER_TURN_FLAGS
 from .effect_graph.petri_net import NAMING, NetTooLarge, PetriNet, Transition
 from .effect_graph.premove import Plan, Point
 from .effect_graph.relevant import postponed
-from .effect_graph.scenarios import PLAYS, Choice, Line
+from .effect_graph.scenarios import OWN, PLAYS, Choice, Line, ScenarioSearch
 from .effect_graph.search import Step, marking_key
 from .effect_graph.turn_tree import Bras, Depense, Partie, Suivie, TurnTree
 from .effect_graph.win_share import EPS, OutOfTime
@@ -1069,10 +1070,21 @@ class TurnTreeAgent(NetValueAgent):
 
     # -- my moves
 
+    def _scenarios_on(self, net: PetriNet, andor: Any, lines: Any) -> ScenarioSearch:
+        found = super()._scenarios_on(net, andor, lines)
+        found.own = OWN
+        found.e.divides = True
+        return found
+
     def _found(self, decision: Decision, seat: _Seat) -> Point | None:
         """The plan's point, but in a main phase of mine that was not weighed yet: a plan made at upkeep, at the
-        draw or in their turn was read before the card drawn and in little time, so it does not choose what I play."""
+        draw or in their turn was read before the card drawn and in little time, so it does not choose what I play.
+        Nor does it choose who attacks and who blocks: it was made for my plays, few declarations read each time."""
         here = (decision.game.turn, str(decision.game.step))
+        if decision.kind in ("attackers", "blockers"):
+            if self._plan is not None:
+                self._lost("combat")
+            return None
         if decision.kind == "priority" and "Main" in here[1] and decision.game.is_my_turn and self._looked != here:
             if self._plan is not None:
                 self._lost("main")
@@ -1088,6 +1100,10 @@ class TurnTreeAgent(NetValueAgent):
     def _read_on(self, read: Callable[..., Choice], seconds: float, prefer: Callable[[Line], bool] | None) -> Choice:
         assert self._at is not None
         decision, seat, marking = self._at
+        if decision.kind in ("attackers", "blockers"):
+            holdings = self.planner._holdings(decision, seat.net, marking)
+            return CombatSearch(self._search(seat.net, seat.andor)).choose(
+                marking, holdings, blocks=decision.kind == "blockers", max_seconds=seconds)
         if "Main" in str(decision.game.step):
             self._looked = (decision.game.turn, str(decision.game.step))
         if self.max_ms < self.full_ms or decision.kind != "priority" or "Main" not in str(decision.game.step):
