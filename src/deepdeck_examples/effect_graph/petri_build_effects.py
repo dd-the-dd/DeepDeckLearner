@@ -29,7 +29,6 @@ from .petri_ir import (
     _earthbent,
     _effect_paths,
     _exiled_to_play,
-    _exiles_itself,
     _found_by,
     _gives,
     _graveyard_keyword,
@@ -47,6 +46,7 @@ from .petri_ir import (
     _sacrifices_itself,
     _searches,
     _selection_mode,
+    _sends_itself,
     _shrink,
     _target_controllers,
     _target_decision,
@@ -329,6 +329,30 @@ def _off_the_hand(weight: Expr, hand: str) -> Expr:
     if isinstance(weight, Lin):
         return replace(weight, const=weight.const - sum(c for c, p, _ in weight.terms if p == hand))
     return weight
+
+
+HALVED = 20
+"""The life points of a rounded half that have an arc each (`_half_life`): exact up to twice as much life."""
+
+
+def _half_life(quantity: Any, owner: str) -> list[tuple[str, Expr]]:
+    """"Loses half their life, rounded up" (or down) as arcs of one loss, whole life points only: the k-th point is
+    lost while more than 2k life is left (2k + 1 when rounded down). Past `HALVED` points the rest is a plain half.
+    Empty when the quantity is not half the loser's life."""
+    if not isinstance(quantity, Mapping) or quantity.get("kind") != "divide" or quantity.get("round") not in {"up", "down"}:
+        return []
+    life, by = quantity.get("left") or {}, quantity.get("right") or {}
+    if life.get("kind") != "lifeTotal" or (life.get("player") or {}).get("kind") != "triggeringPlayer" or \
+            by.get("kind") != "integer" or by.get("value") != 2:
+        return []
+    first = 0.0 if quantity["round"] == "up" else 1.0
+
+    def above(least: float, share: float = 1.0) -> Lin:
+        return Lin(-least * share, ((share, f"startLife:{owner}", False), (share, f"lifeGained:{owner}", False),
+                                    (-share, f"lifeLost:{owner}", False)), floor=0.0)
+
+    lost = f"lifeLost:{owner}"
+    return [*((lost, Least(const(1), above(first + 2 * k))) for k in range(HALVED)), (lost, above(first + 2 * HALVED, 0.5))]
 
 
 class EffectsBuilder(StaticsBuilder):
@@ -621,7 +645,10 @@ class EffectsBuilder(StaticsBuilder):
             elif kind == "targets" and edge["from"] == ability:
                 _, owner, resource = str(edge["to"]).split(":", 2)
                 amount = self.quantity(q, owner) if q is not None else const(1)
-                if resource == "life" and edge.get("effect") in (None, "dealDamage"):
+                if resource == "life" and edge.get("effect") is None and not edge.get("playerWhere") and \
+                        (halves := _half_life(q, owner)):
+                    outputs += halves
+                elif resource == "life" and edge.get("effect") in (None, "dealDamage"):
                     # damage to a player is life lost; "any target" also has a creature edge,
                     # whose variants drop this arc (`expand_targets`)
                     if edge.get("effect") == "dealDamage":
@@ -699,7 +726,9 @@ class EffectsBuilder(StaticsBuilder):
                 amount = self.quantity(q, owner) if q is not None else const(1)
                 if resource in {"life", "counters"} and ".costs[" in str(edge.get("provenance", {}).get("path", "")):
                     continue  # a life or counter cost: the rule's costs pay it, with its amount
-                if resource == "life":
+                if resource == "life" and (halves := _half_life(q, owner)) and not edge.get("playerWhere"):
+                    outputs += halves
+                elif resource == "life":
                     arc = (f"lifeLost:{owner}", self._unless_controls(amount, owner, edge.get("playerWhere")))
                     outputs.append(arc)
                     self._note_player_arc(ability, side, name, edge, owner, arc)
@@ -755,11 +784,11 @@ class EffectsBuilder(StaticsBuilder):
                     inputs += [(f"gy:{side}:{name}", const(1)), (f"gy:{side}", const(1))]
                     outputs += [(f"hand:{side}:{name}", const(1)), (f"hand:{side}", const(1))]
                     continue
-                if source == "graveyard" and target == "exile" and index < len(own_rules) and \
-                        _exiles_itself([own_rules[index]]) and \
+                if source == "graveyard" and target in {"exile", "library", "hand"} and index < len(own_rules) and \
+                        _sends_itself([own_rules[index]]) == target and \
                         ((_node_at(own_rules, str(edge.get("provenance", {}).get("path", ""))) or {})
                          .get("cards") or {}).get("kind") == "self":
-                    continue  # the spell exiles itself instead of going to the graveyard (`cast`)
+                    continue  # the spell sends itself there instead of going to the graveyard (`cast`)
                 if source == "library" and target in {"hand", "lands", "creatures", "permanents", "artifacts"} and \
                         ((finder := _found_by(own_rules, at)) is not None or owner == owner_to != side):
                     # "its controller may search their library" (Ghost Quarter), "each player searches": the other

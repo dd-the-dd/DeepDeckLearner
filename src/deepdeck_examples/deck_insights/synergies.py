@@ -444,6 +444,8 @@ def _ignored(row: Row, card: str, deck: _Deck, common: Mapping[str, float]) -> b
         return True  # (every untap effect would name every land)
     if row["how"] == "tap" and any(o["rule"] == row["rule"] and o["how"] in {"sacrificeSelf", "exileSource"} for o in deck.rows[card]):
         return True  # it is gone once used
+    if row.get("object") and row["hub"] == "me:battlefield":
+        return True  # it moves itself from there: no other card helps
     words = set(filter_label(row.get("filter")).replace(" or ", " ").split())
     if words == {"Land"} and place in {"battlefield", "hand"} and row["direction"] != "triggers on" and not row.get("least"):
         return True  # every deck has lands
