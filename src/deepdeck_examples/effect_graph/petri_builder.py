@@ -151,11 +151,12 @@ class NetBuilder(WardsBuilder, LegendsBuilder):
         for key, attached in sorted(self.attached.items()):
             side, name = key.split(":", 1)
             if _is_type(self.definitions[side].get(name) or {}, "Equipment") and \
-                    (attached["power"] or attached["toughness"]):
+                    (attached["power"] or attached["toughness"] or attached["keywords"]):
                 self.net.equipment[(side, name)] = {
                     "power": attached["power"], "toughness": attached["toughness"],
                     # the combat keywords it gives move with it (haste only lifts summoning sickness)
-                    "keywords": tuple(sorted(k for k in attached["keywords"] if k in COMBAT_KEYWORDS and k != "haste"))}
+                    "keywords": tuple(sorted(k for k in attached["keywords"] if k in COMBAT_KEYWORDS and k != "haste")),
+                    "hasty": "haste" in attached["keywords"]}
         self.watch_enters()
         self.watch_created_triggers()
         for side in ("me", "opponent"):
@@ -280,6 +281,7 @@ class NetBuilder(WardsBuilder, LegendsBuilder):
         self.exiled_first()
         self.damage_dealt()
         self.own_entries()
+        self.enters_attached()
         self.owed_picks_first()
         self.player_protection()
         self.dredges()
