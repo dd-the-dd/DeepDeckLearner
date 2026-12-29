@@ -113,6 +113,21 @@ def test_a_finisher_is_proven_only_when_its_ending_was_played() -> None:
     assert (ends["Empty the Warrens"]["status"], ends["Ignite Memories"]["status"]) == ("proven", "found")
 
 
+def test_a_payoff_says_when_its_creatures_can_attack() -> None:
+    facts = told("Archaeomancer + Ghostly Flicker + Zaffai and the Tempests")
+
+    def said(language: str, **more: Any) -> str:
+        end = {"card": "Talrand, Sky Summoner", "by": "each loop", "proved": True, **more}
+        return str(text(facts, language, [end])["finish"][0]["text"])
+
+    assert said("en", gives={"tokens": 1.0}, haste="none") == "With it in play, each loop makes 1 creature. It can attack on your next turn."
+    assert said("en", gives={"tokens": 3.0}, haste="all").endswith("They have haste, so they can attack right away.")
+    assert said("fr", gives={"tokens": 3.0}, haste="some").endswith(
+        "Celles qui ont la célérité peuvent attaquer tout de suite, les autres à votre prochain tour.")
+    assert "3 more power" in said("en", gives={"power": 3.0}, haste="")
+    assert text(facts, "en", [{"card": "Talrand, Sky Summoner", "by": "each loop", "proved": False, "gives": {}}])["finish"][0]["status"] == "found"
+
+
 def test_a_shorter_sentence_keeps_who_does_what() -> None:
     first = text(told("Goblin Welder + Sewer-veillance Cam + Legion Extruder"))["loop"][0]
     assert first.endswith("Legion Extruder goes to the graveyard. As it comes into play, Sewer-veillance Cam untaps Goblin Welder.")

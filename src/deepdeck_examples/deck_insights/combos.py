@@ -38,6 +38,8 @@ MINIMAL, LARGER = (0, 1, 2, 3, 5), (4, 6, 7, 8, 9)
 """The order of the depths: a minimal set of the net is tried far before the sets a card larger are begun."""
 ROOM = (16, 40)
 """(mana at the start, objects in play) when the smaller sets of a proved loop are played."""
+ENDING = (16, 120)
+"""The same when a payoff is played beside a proved loop: one that makes creatures fills the board."""
 PROGRAM = 50
 """What a linear program costs, in positions."""
 POOL_CARDS = 3
@@ -66,6 +68,9 @@ DUNGEON = {"name": "Lost Mine of Phandelver", "rooms": [
     {"room": "Dark Pool", "gives": {"damage": 1, "life": 1}}, {"room": "Temple of Dumathoin", "gives": {"draws": 1}}]}
 """A dungeon anyone may enter, by the way through it that takes life from the opponent: a rule of the game, no card of
 a deck. The machine counts the rooms and does not play them."""
+PAYS = {"dealDamage": "damage", "loseLife": "damage", "mill": "mill", "createTokens": "tokens", "modifyPowerToughness": "power",
+        "putCounters": "counters"}
+"""What an effect of a payoff can add to a loop."""
 HARMLESS = frozenset(("chooseCardName", "bind", "revealFromTopUntilCount", "moveCards", "exilePermanent", "loseLife", "dealDamage", "shuffleZone"))
 """The effects `_empties_library` follows."""
 _REMINDER = re.compile(r"\([^()]*\)")
@@ -333,8 +338,9 @@ def _item(loop: Loop, missing: tuple[str, ...], copies: Mapping[str, int]) -> di
 
 def _finishers(loop: Loop, definitions: Mapping[str, Mapping[str, Any]], deck: Sequence[str], machine: Machine) -> list[dict[str, Any]]:
     """The cards of the deck that turn the loop into a win, each with its ending played: a storm spell cast after the
-    loop, or a permanent that takes something from the opponent at each turn of it. `proved` is false when the
-    ending could not be played: the card is worth a look, no more."""
+    loop, or a permanent that each turn of it makes do something: a drain, creatures, a creature that grows. Whatever the
+    loop, the same question is asked of every card of the deck. `proved` is false when the ending could not be played:
+    the card is worth a look, no more."""
     gains, out = dict(loop.gain), []
     for name in deck:
         card = definitions[name]
@@ -345,13 +351,35 @@ def _finishers(loop: Loop, definitions: Mapping[str, Mapping[str, Any]], deck: S
             gives, hasty = ending or ({}, False)
             out.append({"card": name, "cost": card.get("manaCost"), "by": "storm", "proved": ending is not None, "gives": gives,
                         "now": bool(gives.keys() & NOW) or hasty})
-        elif not gains.keys() & NOW and name not in loop.cards and "triggeredAbility" in kinds and kinds & {"dealDamage", "loseLife", "mill"}:
-            names = [n for n, k in loop.copies for _ in range(k)]
-            fuller = machine.loop((*names, name), DEPTHS[1], frozenset(WEIGHT.keys() - NOW))
-            if fuller is not None:
-                out.append({"card": name, "cost": card.get("manaCost"), "by": "each loop", "proved": True,
-                            "gives": {k: v for k, v in fuller.gain if k in NOW}, "now": True})
+        elif not gains.keys() & NOW and name not in loop.cards and ("triggeredAbility" in kinds or "mana" in gains and "activatedAbility" in kinds):
+            pays = {PAYS[k] for k in kinds & PAYS.keys()}
+            if paid := _paid(loop, name, pays, machine):
+                gives, haste = paid
+                out.append({"card": name, "cost": card.get("manaCost"), "by": "each loop", "proved": True, "gives": gives,
+                            "haste": haste, "now": bool(gives.keys() & NOW) or haste == "all"})
+            elif pays and machine.cut and machine.triggers_in(name, loop):
+                out.append({"card": name, "cost": card.get("manaCost"), "by": "each loop", "proved": False, "gives": {}, "haste": "", "now": False})
     return sorted(out, key=lambda f: (not f["proved"], not f["now"], f["card"]))
+
+
+def _paid(loop: Loop, name: str, kinds: set[str], machine: Machine) -> tuple[dict[str, float], str] | None:
+    """What each turn of the loop gives more with the card in play, and which of the creatures it makes have haste
+    ("all", "some", "none"; "" when it makes none). None when it gives nothing, or when it could not be played."""
+    gains = dict(loop.gain)
+    if not kinds:
+        return None
+    names = [n for n, k in loop.copies for _ in range(k)]
+    new = kinds - gains.keys()
+    usual, machine.stash, machine.most_objects = (machine.stash, machine.most_objects), *ENDING
+    fuller = machine.loop((*names, name), DEPTHS[2], frozenset(WEIGHT.keys() - new) if new else frozenset(), beside=name)
+    machine.stash, machine.most_objects = usual
+    if fuller is None:
+        return None
+    gives = {k: v for k, v in fuller.gain if k in new and k != "tokens"}
+    made, hasty = fuller.adds
+    if made:
+        gives["tokens"] = float(made)
+    return (gives, "" if not made else "all" if hasty == made else "some" if hasty else "none") if gives else None
 
 
 def _sheet(loop: Loop, loops: Sequence[Loop], definitions: Mapping[str, Mapping[str, Any]], deck: Sequence[str],

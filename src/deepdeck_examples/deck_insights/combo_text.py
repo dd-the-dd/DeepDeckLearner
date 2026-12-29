@@ -202,6 +202,17 @@ W: dict[str, tuple[str, str]] = {
     "f each damage": ("each loop takes {n} life from your opponent", "chaque boucle retire {n} {point} à votre adversaire"),
     "f each mill": ("each loop puts the top {n} of their library into their graveyard", "chaque boucle met au cimetière {n} du dessus de la bibliothèque de votre adversaire"),
     "f each turns": ("each loop gives you an extra turn", "chaque boucle vous donne un tour supplémentaire"),
+    "f each tokens": ("each loop makes {n} creature{s}", "chaque boucle crée {n} créature{s}"),
+    "f each power": ("each loop gives {n} more power to a creature", "chaque boucle donne {n} de force de plus à une créature"),
+    "f each counters": ("each loop puts {n} more +1/+1 counter{s} on a creature", "chaque boucle met {n} marqueur{s} +1/+1 de plus sur une créature"),
+    "f now all": ("They have haste, so they can attack right away", "Elles ont la célérité et peuvent attaquer tout de suite"),
+    "f now some": ("Those with haste can attack right away, the others on your next turn",
+                   "Celles qui ont la célérité peuvent attaquer tout de suite, les autres à votre prochain tour"),
+    "f now none": ("They can attack on your next turn", "Elles peuvent attaquer à votre prochain tour"),
+    "f one all": ("It has haste, so it can attack right away", "Elle a la célérité et peut attaquer tout de suite"),
+    "f one none": ("It can attack on your next turn", "Elle peut attaquer à votre prochain tour"),
+    "f each cast": ("each loop casts a spell it waits for", "chaque boucle lance un sort que cette carte attend"),
+    "f grown": ("It can attack this turn if you have had it since your turn began", "Elle peut attaquer ce tour-ci si vous l'avez depuis le début de votre tour"),
     "for price": ("for {n}", "pour {n}"), "for free": ("for free", "gratuitement"),
     "f colour": (". The loop does not make {k} mana, so keep some ready", ". La boucle ne produit pas de mana {k} : gardez-en"),
 }
@@ -1021,12 +1032,17 @@ class Voice:
                 out.append({"card": None, "status": "found", "text": self.sentence(text)})
         made = {k for s in self.a["loop"] for c in s["changes"] if c["t"] == "mana" for k in c["of"]}
         for f in finishers:
+            if f.get("by") == "each loop" and not f.get("proved"):
+                out.append({"card": f["card"], "status": "found", "text": self.sentence(self.say("f each", x=self.say("f each cast")))})
             if f.get("by") == "each loop" and f.get("proved"):
                 at = ("at least ", "au moins ")[self.l] if self.a["swells"] else ""
-                each = [self.say("f each " + k, n=self.top(n) if k == "mill" else at + f"{n:g}", point=self.points(n)) for k, n in f["gives"].items()
-                        if k in {"damage", "mill"} or k == "turns" and n == 1]
+                each = [self.say("f each " + k, n=self.top(n) if k == "mill" else at + f"{n:g}", point=self.points(n), s="s" if n > 1 else "")
+                        for k, n in f["gives"].items() if k in {"damage", "mill", "tokens", "power", "counters"} or k == "turns" and n == 1]
                 if each:
-                    out.append({"card": f["card"], "status": "proven", "text": self.sentence(self.say("f each", x=self.join(each)))})
+                    said = [self.say("f each", x=self.join(each))]
+                    if not f["gives"].keys() & {"damage", "mill", "turns"}:
+                        said.append(self.say(("f one " if f["gives"].get("tokens") == 1 and not at else "f now ") + f["haste"]) if f.get("haste") else self.say("f grown"))
+                    out.append({"card": f["card"], "status": "proven", "text": " ".join(map(self.sentence, said))})
             if f.get("by") != "storm":
                 continue
             symbols = re.findall(r"\{(.+?)\}", str(f["cost"]))

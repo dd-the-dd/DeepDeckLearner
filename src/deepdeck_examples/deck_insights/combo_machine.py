@@ -28,6 +28,7 @@ import json
 import re
 from collections import deque
 from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import suppress
 from dataclasses import dataclass, field
 from typing import Any, NamedTuple
 
@@ -259,6 +260,8 @@ class Loop:
     """(card, the kinds of its abilities the line activates: "ability", "mana")."""
     lands: int = 0
     """Lands the line takes to be in play, each making one mana."""
+    adds: tuple[int, int] = (0, 0)
+    """The creature tokens the payoff (`beside`) makes, copies of them included: how many, and how many with haste."""
     replay: Mapping[str, Any] = field(default_factory=dict)
     """What to ask of `Machine.loop` to have this very proof again: `names`, `beyond`, `stash`, and `objects` for `most_objects`."""
 
@@ -340,8 +343,11 @@ class Machine:
         self.commander = False
         """The deck has a commander: "a color in its identity" is any colour its cards ask for."""
         self.beyond: frozenset[str] = frozenset()
+        self.beside = ""
+        """A payoff of the last search: it stays in play and is no part of the loop."""
         self.cut = False
         """The last search met one of the `MAX_` limits: that it found no loop decides nothing."""
+        self.weighing: dict[int, bool] = {}
         self.lands: dict[str, int] = {}
         """A step's words -> how many of my lands it untaps, each for one mana."""
         self.stash, self.most_objects = STASH, MAX_OBJECTS
@@ -651,6 +657,10 @@ class Machine:
             return float(context[name])
         if kind == "decisionResult" and name == "xValue":
             return 0.0
+        if kind == "triggeringSpellManaValue" and "worth" in context:
+            return float(context["worth"])
+        if kind == "manaSpentToCast" and _kind(value.get("spell")) == "triggeringSpell" and "spent" in context:
+            return float(context["spent"])
         if "amount" in context and (kind == "eventQuantity"
                                     or (kind == "decisionResult" and name.endswith(("Amount", "Count")))):
             return float(context["amount"])
@@ -1367,7 +1377,7 @@ class Machine:
         for binds in self.declare(world, self.programs[program], fresh) if chosen is None \
                 else self._retarget(world, self.programs[program], chosen, fresh, change):
             item = self._item("copy", program, context["self"], False, binds)
-            after = self.tell(world._replace(stack=(*world.stack, item)), "cast" if cast else "copied", card)
+            after = self.tell(world._replace(stack=(*world.stack, item)), *(("cast", card, 0) if cast else ("copied", card)))
             if cast:
                 after = self.gains(after, "casts", 1)
             yield self._target_events(after, item), context, (
@@ -1622,6 +1632,8 @@ class Machine:
                 context = self._matches(world, text.event, event, watcher)
                 if context is None:
                     continue
+                if event[0] == "cast" and self._weighs(program):
+                    context = {**context, "worth": self.info(event[1]).mana_value, "spent": event[2]}
                 if event[0] == "left" and event[1].id == watcher.id and event[4]:
                     context["links"] = event[4]
                 live = self.get(world, watcher.id) is not None
@@ -1631,6 +1643,14 @@ class Machine:
                 else:
                     self.reads = read  # Nothing came of it, and nothing will when it is bigger.
         return out
+
+    def _weighs(self, program: int) -> bool:
+        """The trigger asks what the spell is worth, or what was paid for it."""
+        if program not in self.weighing:
+            text = self.programs[program]
+            self.weighing[program] = any(_kind(n) in {"triggeringSpellManaValue", "manaSpentToCast"}
+                                         for part in (text.effects, text.condition, text.decisions) for n in walk(part))
+        return self.weighing[program]
 
     def _about(self, world: World, pattern: Mapping[str, Any], target: Obj | None, watcher: Obj) -> bool:
         """The object of an event is one its pattern speaks of."""
@@ -1803,7 +1823,7 @@ class Machine:
         if mana is None or len(world.stack) >= MAX_STACK:
             return
         rest = self.leave(world, source.id, STACK)._replace(mana=mana)
-        paid = self.tell(self.gains(rest, "casts", 1), "cast", source.card)
+        paid = self.tell(self.gains(rest, "casts", 1), "cast", source.card, 0 if free else generic + len(pips))
         if once is not None and (giver := self.get(paid, once)) is not None:
             paid = self.put(paid, giver._replace(used=giver.used | {"permission"}))
         where = "" if source.zone == HAND else f" from the {'top of the library' if source.zone == TOP else source.zone}"
@@ -1991,14 +2011,17 @@ class Machine:
                 continue
         return out
 
-    def loop(self, names: Sequence[str], max_states: int = MAX_STATES, beyond: frozenset[str] = frozenset()) -> Loop | None:
+    def loop(self, names: Sequence[str], max_states: int = MAX_STATES, beyond: frozenset[str] = frozenset(),
+             beside: str = "") -> Loop | None:
         """A loop of these objects (a name twice: two copies), None when none is found. `beyond`: gains that are
-        not enough, the loop must have another."""
-        self.beyond = beyond
+        not enough, the loop must have another. `beside`: the last of the names is a payoff, in play from the start."""
+        self.beyond, self.beside = beyond, beside
         if not self._ready(names):
             return None
         end = self.states + max_states
         for start in self._starts(names):
+            if beside and start.objects[len(names) - 1].zone != BATTLEFIELD:
+                continue
             if self.states >= end:
                 self.cut = True
                 return None
@@ -2024,6 +2047,25 @@ class Machine:
         self.cut = False
         self.says, self.lands = {}, {}
         return True
+
+    def triggers_in(self, name: str, loop: Loop) -> bool:
+        """A trigger of the card waits for a spell the loop casts each turn."""
+        cast = [n for n in loop.cards if any(s.startswith(f"Cast {n} ") or s.endswith(f"cast a copy of {n}") for s in loop.steps)]
+        here = Obj(0, name, BATTLEFIELD)
+        try:
+            return any(self._matches(World((here,)), self.programs[t].event, ("cast", n, 0), here) is not None
+                       for t in self.info(name).triggers for n in cast)
+        except Unknown:
+            return False
+
+    def _makes(self, name: str) -> set[str]:
+        """The tokens the card says it makes, other than copies and those the machine does not know."""
+        made = set()
+        for node in walk(self.definitions[name].get("rules")):
+            if _kind(node) == "createTokens" and _kind(node.get("token")) != "copyOf":
+                with suppress(Unknown):
+                    made.add(self.token_card(node.get("token") or {}))
+        return made
 
     def storm(self, name: str) -> tuple[dict[str, float], bool] | None:
         """A storm spell cast after a loop, played with two spells before it, then with three: what each spell
@@ -2110,6 +2152,7 @@ class Machine:
         lowest = min(nodes[i].world.mana[ANY] for i in [0, *before, *between])
         old_ids = {o.id for o in nodes[first].world.objects}
         bodies = [o for o in end.objects if o.token and o.id not in old_ids and self.creature(end, o)]
+        adds = [o for o in bodies if o.card in self._makes(self.beside)] if self.beside else []
         placed = []
         for target in start.objects:
             where = {BATTLEFIELD: "on the battlefield", HAND: "in hand", GRAVEYARD: "in the graveyard", EXILE: "exiled"}
@@ -2129,4 +2172,5 @@ class Machine:
                     steps, tuple((k, gain[k]) for k in order if k in gain),
                     self.stash - lowest, bool(bodies) and all("haste" in self.keywords(end, o) for o in bodies),
                     tuple((card, tuple(sorted(how))) for card, how in sorted(uses.items())), lands,
+                    (len(adds), sum("haste" in self.keywords(end, o) for o in adds)),
                     {"names": list(names), "beyond": sorted(self.beyond), "stash": self.stash, "objects": self.most_objects})
