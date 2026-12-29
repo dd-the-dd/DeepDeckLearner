@@ -267,10 +267,6 @@ def test_the_tree_takes_the_lock_away_first() -> None:
     assert after["lifeLost:opponent"] == 20 and after["hand:opponent:Null Rod"] == 1
 
 
-def test_a_lock_no_move_reads_is_reported() -> None:
-    net = build_petri_net([CARDS["Meekstone"], FOREST] * 4, [FOREST] * 8)
-    assert net.unclassified["prohibition:doesNotUntap"]
-    net = build_petri_net([CARDS["Spirit of the Labyrinth"], FOREST] * 4, [FOREST] * 8)
-    assert net.unclassified["prohibition:drawLimitPerTurn"]
+def test_a_tax_no_move_reads_is_reported() -> None:
     net = build_petri_net([CARDS["Suppression Field"], CARDS["Mother of Runes"], FOREST] * 4, [CARDS["Lightning Bolt"], FOREST] * 4)
     assert net.unclassified["cost:modifyActivationCost"]

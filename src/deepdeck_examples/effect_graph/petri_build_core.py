@@ -494,6 +494,8 @@ class BuilderCore:
         """The triggers that watch cards put into a graveyard (`_arrival`): their place, side and card (`graveyard_arrivals`)."""
         self.untapped_entries: list[tuple[str, str, int]] = []
         """The triggers that untap what enters tapped (`untaps_entered`): whose, the card, the rule."""
+        self.counted_draws: set[str] = set()
+        """The players whose cards drawn each turn a static counts ("can't draw more than one card each turn")."""
         self.more_drawn: list[tuple[str, str, float, float]] = []
         """"If you would draw one or more cards, draw that many plus one instead" (`draws_replaced`): whose, the
         card, how many more, and with how many cards in hand at most."""
