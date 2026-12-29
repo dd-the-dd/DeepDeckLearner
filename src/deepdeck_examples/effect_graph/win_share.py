@@ -165,6 +165,10 @@ class WinShare:
     """`Evaluator` `win-share-v1`: my share of the win less the opponent's, in [-1, +1]
     (`value`), or as P(win) in [0, 1] (`win_probability`: 0.5 is an even position)."""
 
+    divides = False
+    """Whether every division of a blocked attacker's damage is read (`_divisions`): Playbook v5. Off, the first
+    blocker takes it all."""
+
     def __init__(self, search: AndOrSearch, potential: Potential | None = None) -> None:
         self.s = search
         self.potential = potential
@@ -418,7 +422,7 @@ class WinShare:
         end-of-combat step), the turn is, or the game is. An attacker blocked by several creatures
         divides its damage the way that leaves its side the best position (`_divisions`).
         Gives the position then, and the root its shares count from (`rebased`)."""
-        for kind in self._shares[attacker]:
+        for kind in self._shares[attacker] if self.divides else ():
             ways = self._divisions(attacker, kind, marking)
             if len(ways) == 1:
                 marking = ways[0]

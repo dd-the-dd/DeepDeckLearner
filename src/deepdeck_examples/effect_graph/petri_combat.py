@@ -76,6 +76,8 @@ def _can_block(attacker: Mapping[str, Any], blocker: Mapping[str, Any]) -> bool:
         return False
     if BLOCKS_ONLY_FLYERS in blocker["keywords"] and "flying" not in attacker["keywords"]:
         return False
+    if ("shadow" in attacker["keywords"]) != ("shadow" in blocker["keywords"]):
+        return False  # shadow blocks shadow only, and only it does (CR 702.28b)
     if protected_colors(attacker["keywords"]) & set(blocker.get("colors") or ()):
         return False  # protection from a colour of the blocker's (CR 702.16e)
     if "flying" in attacker["keywords"]:

@@ -54,6 +54,7 @@ def board(net: Any, active: str, mine: Board, theirs: Board, **places: float) ->
 
 def search(net: Any, marking: dict[str, float], blocks: bool = False, holdings: Holdings | None = None) -> Choice:
     evaluator = WinShare(AndOrSearch(net, "me"), potential=Potential(net, None, clock=True, development=True))
+    evaluator.divides = True
     choice = CombatSearch(ScenarioSearch(evaluator)).choose(marking, holdings, blocks=blocks, max_seconds=600)
     assert not choice.cut and choice.best is not None
     return choice
@@ -169,6 +170,21 @@ def test_the_engine_blocks_when_its_body_kills_the_attacker_and_lives() -> None:
     assert "Engine" in blockers(block([ENGINE, PUP], creature("Raider", 3, 2)))
 
 
+def test_no_creature_joins_a_block_that_it_does_not_change() -> None:
+    # one Engine is enough against a 1/1: the other creatures stay out of it
+    choice = block([ENGINE, BRUTE, creature("Ox", 5, 5)], PUP)
+    assert choice.best is not None and choice.best.base is not None
+    assert len(choice.best.base.events[0].steps) == 1
+
+
+def test_shadow_blocks_shadow_only() -> None:
+    shade = creature("Shade", 3, 2, "shadow")
+    net = build_petri_net([shade, BEAR], [shade, BEAR])
+    for attacker in ("Shade", "Bear"):
+        for blocker in ("Shade", "Bear"):
+            assert (f"block:me:{attacker}:opponent:{blocker}" in net.transitions) == (attacker == blocker)
+
+
 def test_a_trick_the_attacker_may_hold_weighs_on_the_block_by_its_probability() -> None:
     def value(copies: float, mountain: str = "bf") -> float:
         choice = block([ENGINE], creature("Raider", 3, 2), holdings=Holdings({"Zap": copies}, unseen=10, hand=1),
@@ -187,6 +203,7 @@ def test_the_attacker_divides_its_damage_to_kill_as_many_as_it_can() -> None:
     for move in ("attack:me:Big", "pass:me:declareAttackers"):
         marking = net.fire(marking, move)
     evaluator = WinShare(AndOrSearch(net, "me"))
+    evaluator.divides = True
     start = evaluator.seat("me").their_moves.settle(marking)
     piled = start
     for move in ("block:me:Big:opponent:Bear", "block:me:Big:opponent:Pup#help", "block:me:Big:opponent:Pup#help"):

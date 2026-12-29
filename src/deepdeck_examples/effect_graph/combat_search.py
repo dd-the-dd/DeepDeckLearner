@@ -11,7 +11,8 @@ everybody and the usual blocks, so whatever the clock leaves is at least a choic
 - **An attack** is read against the defender's best block. A block more can only lower it, so a value read against
   few blocks is a bound: the set with the highest one is read again against every block until the best stands.
   A trick in my hand, with the mana for it, counts once the blocks are there: the defender picks its block without
-  knowing of it, which is also where a trick I only seem to hold would weigh.
+  knowing of it, which is also where a trick I only seem to hold would weigh. Any set may gain by one, so with a
+  trick in hand every set is read whole, the best without it first.
 - **A block** is grown by the value of the position right after combat; the sets that end there the best are then
   followed through my next attack. Two sets that end combat in the same position are one choice.
 - **What the attacker may hold** weighs on each block: a trick or a removal it has the mana for, used where it is
@@ -87,8 +88,10 @@ class CombatSearch:
         lines = [x.line for x in sets]
         choice = Choice(e.player, lines, None, time.perf_counter() - began, e.readings - before, standing, root, width,
                         not finished, frozenset() if finished else frozenset({"clock"}), int(finished))
-        choice.best = max((li for li in lines if li.weighed), key=Choice.rank, default=None) or \
-            max(lines, key=Choice.rank, default=None)
+        # among equals, the fewest creatures: the others risk nothing for nothing
+        read = [x for x in sets if x.line.weighed] or sets
+        best = max(read, key=lambda x: (Choice.rank(x.line), -sum(step.times for step in x.steps)), default=None)
+        choice.best = best and best.line
         return choice
 
     # -- growing the sets
@@ -147,7 +150,7 @@ class CombatSearch:
             line = Line(whole := (*steps, Step(passing.id)), declared, e.label(whole) or "no attack")
             e.block_sets = min(full, NATURAL)
             try:
-                s._read_alone(line, root, mine)
+                s._read_alone(line, root, [])
             finally:
                 e.block_sets = full
             sets.append(_Set(steps, declared, line.value, line))
@@ -159,6 +162,14 @@ class CombatSearch:
             if len(sets) > len(seeds):
                 self._stands(sets, root, theirs, mine)
         self._stands(sets, root, theirs, mine)
+        for one in sorted((x for x in sets if mine and not x.line.weighed), key=lambda x: Choice.rank(x.line), reverse=True):
+            self._whole(one, root, theirs, mine)
+
+    def _whole(self, one: _Set, root: dict[str, float], theirs: list[_Group], mine: list[_Group]) -> None:
+        fresh = Line(one.line.steps, one.position, one.line.label)
+        self.s._read_alone(fresh, root, mine)
+        self.s._weigh(fresh, root, theirs, mine)
+        one.line = fresh
 
     def _stands(self, sets: list[_Set], root: dict[str, float], theirs: list[_Group], mine: list[_Group]) -> None:
         """Read whole the sets that may be the best, until the best one read whole is above every bound."""
@@ -166,10 +177,7 @@ class CombatSearch:
             top = max(sets, key=lambda x: (Choice.rank(x.line), x.line.weighed))
             if top.line.weighed:
                 return
-            fresh = Line(top.line.steps, top.position, top.line.label)
-            self.s._read_alone(fresh, root, mine)
-            self.s._weigh(fresh, root, theirs, mine)
-            top.line = fresh
+            self._whole(top, root, theirs, mine)
 
     # -- my blocks
 
@@ -199,6 +207,11 @@ class CombatSearch:
                 ends[key] = one = _Set(steps, declared, value, line, (end, start))
                 sets.append(one)
                 heapq.heappush(waiting, (-value, next(count), one))
+            elif len(steps) < len(known.steps):  # (the same end with fewer creatures)
+                known.steps, known.position, known.line.label = steps, declared, e.label(steps) or "no block"
+                made = Event(e.player, "block", known.line.label, steps)
+                for scenario in known.line.scenarios:
+                    scenario.reading.events[0] = made
             return value
 
         grown = self._grown(root, moves, [steps for steps, _ in seat._natural_block_sets(root, NO_LANDMARKS, seat._blocks)],

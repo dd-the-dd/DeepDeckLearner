@@ -1005,6 +1005,7 @@ class TurnTreeAgent(NetValueAgent):
     def _scenarios_on(self, net: PetriNet, andor: Any, lines: Any) -> ScenarioSearch:
         found = super()._scenarios_on(net, andor, lines)
         found.own = OWN
+        found.e.divides = True
         return found
 
     def _found(self, decision: Decision, seat: _Seat) -> Point | None:

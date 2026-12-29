@@ -116,7 +116,7 @@ def test_a_fused_spell_s_moves_grow_with_the_sum_of_its_halves_targets_not_their
         counts.append(len(casts) + len(choices))
     # linear in the targets: doubling the creatures doubles the moves, give or take the no-target one
     assert counts[2] - counts[1] == 2 * (counts[1] - counts[0])
-    assert counts[2] <= 8 * 6
+    assert counts[2] <= 8 * 7  # (untapped, tapped, new, attacking, blocking ...: one per state of a target)
 
 
 def test_the_second_half_of_a_fused_spell_has_a_way_out_when_its_target_is_gone() -> None:
