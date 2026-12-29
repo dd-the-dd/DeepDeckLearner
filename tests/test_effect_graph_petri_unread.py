@@ -2,10 +2,18 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
+import pytest
+
 from deepdeck_examples.effect_graph.petri import build_petri_net
-from deepdeck_examples.effect_graph.petri_unread import unread_effects
+from deepdeck_examples.effect_graph.petri_unread import (
+    ANSWERS,
+    answers,
+    store_answers,
+    unread_effects,
+)
 
 SELF = {"kind": "self"}
 YOU = {"kind": "controllerOf", "object": SELF}
@@ -54,3 +62,22 @@ def test_a_card_a_wish_takes_and_a_card_of_a_named_subtype_are_there() -> None:
 
     assert unread_effects(spell(*take({"kind": "cardTypeContains", "value": "Sorcery"}, "outsideGame"))) == []
     assert unread_effects(spell(*take({"kind": "subtypeContains", "value": "Sphinx"}, "library"))) == []
+
+
+def test_a_compiled_piece_in_no_move_is_said_by_the_net(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every piece of a card is in a move of its net or in a report on it: here one the net has no reader for."""
+    lost = spell(DRAW, {"kind": "unattachPermanent", "permanent": SELF})
+    field = {"name": "Field", "typeLine": "Basic Land — Forest", "manaCost": "", "rules": []}
+    file = tmp_path / "answers.json"
+    monkeypatch.setenv(ANSWERS, str(file))
+    assert answers([lost, field])[1] == ["Field", "Lesson"]
+    assert store_answers([lost], file) == 1 and store_answers([lost], file) == 0  # kept until its rules or the code change
+    assert build_petri_net([lost, field] * 4, [field] * 12).unread == {"Lesson": ["unattachPermanent@rules[0].effects[1]"]}
+    assert answers([spell(DRAW)]) == ({}, ["Lesson"])  # other rules: no answer yet
+
+
+def test_a_part_the_graph_has_no_reading_for_is_said_by_the_net() -> None:
+    odd = spell(DRAW, {"kind": "somethingNobodyReads"})
+    field = {"name": "Field", "typeLine": "Basic Land — Forest", "manaCost": "", "rules": []}
+    said = build_petri_net([odd, field] * 4, [field] * 12).unread["Lesson"]
+    assert [part.split("@")[0] for part in said] == ["somethingNobodyReads"]

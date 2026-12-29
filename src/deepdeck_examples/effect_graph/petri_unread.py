@@ -1,11 +1,12 @@
 """What of a card the playable net does not do, and does not say.
 
-Two readings. `text_gaps` is cheap and is on every net (`PetriNet.unread`): the card has more paragraphs than
-compiled rules. `unread_effects` is exact and slow (a net per effect, seconds a card): it takes one effect, cost or
+Two readings. `text_gaps` and `unmapped` are cheap and are on every net (`PetriNet.unread`): the card has more paragraphs
+than compiled rules, or the effect graph has no reading for a part of it. `unread_effects` is exact and slow (a net per effect, seconds a card): it takes one effect, cost or
 static change away from the card, builds the card's small net again, and finds the same moves. That effect is then
 in no move, whichever reader should have made it. A list of kinds could not say it: the same kind is read on one
 card and lost on another. The answer is about the card alone, so it is stored once per card and made again only
-when its rules or the net's code change.
+when its rules or the net's code change (`python -m deepdeck_examples.effect_graph.petri_unread cards.json answers.json`);
+with that file named in `DEEPDECK_NET_UNREAD`, every net built says those losses too (`answers`).
 
 The small net has a board of its own: an effect whose targets are not on it would look lost, so the board has a
 permanent of each colour and type, a spell of each speed and a graveyard filler (`BOARD`), a card for each subtype and
@@ -15,9 +16,14 @@ keyword the card asks for (`_asked`), and all of them in a sideboard too, for th
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
+import os
 import re
+import sys
 from collections.abc import Iterator, Mapping, Sequence
+from functools import lru_cache
+from pathlib import Path
 from typing import Any
 
 from .graph import build_effect_graph
@@ -113,6 +119,65 @@ def unmapped(graph: Mapping[str, Any]) -> dict[str, list[str]]:
     return found
 
 
+ANSWERS = "DEEPDECK_NET_UNREAD"
+"""The environment variable that names the file of the stored answers of `unread_effects`."""
+
+
+@lru_cache(maxsize=1)
+def _code() -> str:
+    """The code that turns a card into moves: an answer made by another one is not used."""
+    whole = hashlib.sha256()
+    for file in sorted(Path(__file__).parent.glob("*.py")):
+        whole.update(file.read_bytes().replace(b"\r\n", b"\n"))
+    return whole.hexdigest()[:16]
+
+
+def answer_key(card: Mapping[str, Any]) -> str:
+    """What the answer for a card depends on: its rules, what it is, and the net's code."""
+    held = json.dumps([card.get(k) for k in ("name", "typeLine", "manaCost", "power", "toughness", "rules")], sort_keys=True)
+    return hashlib.sha256(f"{_code()}:{held}".encode()).hexdigest()[:24]
+
+
+@lru_cache(maxsize=4)
+def _stored(path: str, _changed: float) -> dict[str, list[str]]:
+    held = json.loads(Path(path).read_text(encoding="utf-8"))
+    return {str(key): [str(part) for part in parts] for key, parts in held.items()}
+
+
+def answers(cards: Sequence[Mapping[str, Any]]) -> tuple[dict[str, list[str]], list[str]]:
+    """The stored losses of each card, `kind@path`, and the cards with no answer made by this code."""
+    path = os.environ.get(ANSWERS)
+    if not path or not Path(path).is_file():
+        return {}, sorted({str((card.get("definition") or card).get("name")) for card in cards})
+    held = _stored(path, Path(path).stat().st_mtime)
+    found: dict[str, list[str]] = {}
+    unknown: set[str] = set()
+    for card in cards:
+        definition = card.get("definition") or card
+        parts = held.get(answer_key(definition))
+        if parts is None:
+            unknown.add(str(definition.get("name")))
+        elif parts:
+            found[str(definition.get("name"))] = parts
+    return found, sorted(unknown)
+
+
+def store_answers(cards: Sequence[Mapping[str, Any]], path: Path) -> int:
+    """Answers for the cards that have none yet, each written as soon as it is made; how many were made."""
+    held = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+    made = 0
+    for card in cards:
+        key = answer_key(card)
+        if key in held or not card.get("rules"):
+            continue
+        held[key] = [f"{lost['kind']}@{lost['path']}" for lost in unread_effects(card)]
+        partial = path.with_suffix(".partial")
+        partial.write_text(json.dumps(held), encoding="utf-8")
+        partial.replace(path)
+        made += 1
+    return made
+
+
 def _spots(node: Any, path: tuple[Any, ...] = ()) -> Iterator[tuple[tuple[Any, ...], Mapping[str, Any]]]:
     if isinstance(node, Mapping):
         for key, value in node.items():
@@ -192,3 +257,8 @@ def unread_effects(card: Mapping[str, Any]) -> list[dict[str, str]]:
             where = f"rules[{path[0]}]" + "".join(f"[{p}]" if isinstance(p, int) else f".{p}" for p in path[1:])
             lost.append({"kind": str(effect["kind"]), "path": where})
     return lost
+
+
+if __name__ == "__main__":
+    definitions = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+    print(f"{store_answers(definitions, Path(sys.argv[2]))} cards answered")
