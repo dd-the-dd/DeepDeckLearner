@@ -21,6 +21,7 @@ A row (every value is JSON-able; the primary key is `card`, `n`):
   are only read, `least` of them), `event` (a trigger on them) or `inhibit` (at most so many);
 - `transition`: the rule, or its option, the arc belongs to: arcs of one transition fire together;
 - `limit`: once per turn and the like; `zone`: where the card is when the rule works, if not in play;
+- `total`: what the cards chosen together may not pass ("total mana value 4 or less"), as the IR says it;
 - `mana`: the colours an `addMana` row may give ("UB", "WUBRG", "C"), None when the game decides;
 - `condition`: the IR condition the rule or the branch is under;
   The hub `me:targeted` is an event too: a target chosen among my permanents. Its producers have no
@@ -46,12 +47,12 @@ from ..effect_graph.cast_profile import card_colors, parse_cost
 from ..effect_graph.factors import card_factors, filter_label, graveyard_moves
 from ..effect_graph.graph import GraphBuilder
 from ..effect_graph.walker import walk_card
-from .card_rest import mana_colors, paragraphs, rest
+from .card_rest import _walk, mana_colors, paragraphs, rest
 
 Row = dict[str, Any]
 
 FIELDS = ("card", "n", "hub", "direction", "how", "arc", "transition", "filter", "object", "other", "amount", "least",
-          "limit", "zone", "condition", "ability", "rule", "path", "mana")
+          "limit", "zone", "condition", "ability", "rule", "path", "mana", "total")
 SENT = {"destroyPermanent": "graveyard", "sacrificePermanent": "graveyard", "sacrificePermanents": "graveyard", "discardCards": "graveyard",
         "discardCard": "graveyard", "discardHand": "graveyard", "exilePermanent": "exile", "returnToOwnersHand": "hand",
         "returnPermanentToOwnersHand": "hand", "putPermanentOnOwnerLibrary": "library"}
@@ -59,6 +60,8 @@ SENT = {"destroyPermanent": "graveyard", "sacrificePermanent": "graveyard", "sac
 ARCS = {"produces": "put", "consumes": "take", "reads": "test", "triggers on": "event", "answers": "take"}
 BOARD = {"creatures": "Creature", "lands": "Land", "artifacts": "Artifact", "permanents": None}
 """The walker's battlefield resources: one hub here, the type is the filter."""
+BASIC = {"Plains": "W", "Island": "U", "Swamp": "B", "Mountain": "R", "Forest": "G"}
+"""The mana each basic land type gives (CR 305.6)."""
 OPERATORS = {"==": lambda a, b: a == b, ">=": lambda a, b: a >= b, "<=": lambda a, b: a <= b,
              ">": lambda a, b: a > b, "<": lambda a, b: a < b, "!=": lambda a, b: a != b}
 PLAIN = frozenset({"flying", "trample", "haste", "vigilance", "firstStrike", "doubleStrike", "deathtouch", "lifelink", "flash",
@@ -218,9 +221,30 @@ def _ordered(value: Any) -> Any:
     return [_ordered(one) for one in value] if isinstance(value, (list, tuple)) else value
 
 
+def _performed(node: Any, performer: Any = None) -> Any:
+    """The same IR, with the player who does it ("each player may put a card from their hand") written on each
+    choice and move inside what that player does, where the Engine says it once for the whole."""
+    if isinstance(node, list):
+        return [_performed(one, performer) for one in node]
+    if not isinstance(node, Mapping):
+        return node
+    inner = node.get("performer") or performer
+    out = {key: _performed(value, inner) for key, value in node.items()}
+    return {**out, "performer": inner} if inner and node.get("kind") in {"chooseCards", "moveCards"} else out
+
+
+def _together(where: Any, limits: Iterable[Any]) -> Any:
+    """A filter, and what a limit on the whole choice asks of each card: "total mana value 4 or less" takes no
+    card of more than 4. The total itself is in the row's `total`."""
+    each = [{"kind": "compare", "left": {"kind": "manaValueOf", "object": {"kind": "candidate"}}, "operator": "<=", "right": one["value"]}
+            for one in limits if one.get("kind") == "totalAtMost" and one.get("property") == "manaValue"]
+    parts = [*([where] if where else []), *each]
+    return where if not each else parts[0] if len(parts) == 1 else {"kind": "and", "operands": parts}
+
+
 class _Links:
     def __init__(self, card: Mapping[str, Any]) -> None:
-        self.card = card = _ordered(card)
+        self.card = card = _performed(_ordered(card))
         self.name = str(card.get("name"))
         self.rules = [r if isinstance(r, Mapping) else {} for r in card.get("rules") or []]
         self.rows: list[Row] = []
@@ -244,7 +268,10 @@ class _Links:
         option = re.search(r"options\[(\d+)\]", path)
         row["transition"] = (f"r{rule}" + (f".o{option[1]}" if option else "") + (".given" if self.given(path) else "")) if rule >= 0 else how
         if hub == "me:mana" and direction == "produces":
-            row["mana"] = self.basic() if rule < 0 else mana_colors(_at(self.card, path)[0].get("mana"))
+            node = _at(self.card, path)[0]
+            row["mana"] = self.basic() if rule < 0 else BASIC.get(str(node.get("subtype"))) or mana_colors(node.get("mana"))
+        if limits := self.limits(path):
+            row["filter"], row["total"] = _together(row["filter"], limits), limits
         row["arc"] = "inhibit" if how == "atMost" else ARCS[direction]
         limit = body.get("activationLimit") or body.get("triggerLimit") or {}
         row["limit"] = limit.get("kind")
@@ -255,6 +282,17 @@ class _Links:
             self.seen.add(key)
             row["n"] = len(self.rows)
             self.rows.append(row)
+
+    def limits(self, path: str) -> list[Any]:
+        """What the choice behind a move asks of the chosen cards as a whole (a total mana value)."""
+        node = _at(self.card, path)[0]
+        named = {str(c.get(key)) for c in (node.get("cards"), node.get("object"), node.get("permanent"), node.get("objects"))
+                 if isinstance(c, Mapping) for key in ("decisionId", "id", "binding")} - {"None"}
+        found = re.match(r"rules\[(\d+)\]", path)
+        if not named or not found:
+            return []
+        return next((one.get("setConstraints") or [one["selectionConstraint"]] for one in _walk(self.rules[int(found[1])])
+                     if (one.get("setConstraints") or one.get("selectionConstraint")) and str(one.get("id")) in named), [])
 
     def has(self, path: str, rule: int, node: Mapping[str, Any]) -> bool:
         """Whether an effect of a rule is in a row already."""
@@ -288,8 +326,7 @@ class _Links:
 
     def basic(self) -> str | None:
         line = str(self.card.get("typeLine") or "")
-        types = {"Plains": "W", "Island": "U", "Swamp": "B", "Mountain": "R", "Forest": "G"}
-        return "".join(color for name, color in types.items() if name in line) or None
+        return "".join(color for name, color in BASIC.items() if name in line) or None
 
     # what the card is
 
@@ -299,7 +336,8 @@ class _Links:
         spell = "Instant" in front or "Sorcery" in front
         faces = [face.split("—")[0] for face in thing["typeLine"].split(" // ")]
         land = "Land" in faces[0]
-        if not land:
+        halves = any(rule.get("splitFaces") for rule in self.rules) or self.card.get("faces")
+        if not land and (thing["manaCost"] or halves or self.card.get("manaCost") is None):  # no mana cost: never from the hand (CR 118.6)
             self.add("me:stack", "produces", "cast", -1, "card", object=thing, amount=1, other="me:hand")
         if not land and any("Land" in face for face in faces[1:]) and "splitFaces" in str([list(r) for r in self.rules]):
             self.add("me:battlefield", "produces", "landDrop", -1, "card", object=thing, amount=1, other="me:hand")  # its other face
@@ -370,6 +408,8 @@ class _Links:
         def hub(node_id: str) -> tuple[str, Any]:
             resource = node_id.split(":")[2] if node_id.startswith("res:") else ""
             where = edge.get("filter")
+            if resource == "stack":
+                where = where or self.chosen(rule, node)
             if resource in BOARD:
                 where = where or self.chosen(rule, node)
                 if where is None and BOARD[resource]:
@@ -464,7 +504,7 @@ class _Links:
 
     def chosen(self, rule: int, node: Mapping[str, Any]) -> Any:
         """The filter of the permanent a cost or an effect names by its choice ("return a Forest you control")."""
-        for key in ("permanent", "object", "objects"):
+        for key in ("permanent", "object", "objects", "spell"):
             if isinstance(node.get(key), Mapping) and (where := self.sacrificed(rule, {"permanent": node[key]})) is not None:
                 return where
         return None
@@ -570,8 +610,15 @@ class _Links:
                         self.add("opponent:battlefield", "answers", "shrink", i, path, filter=objects.get("where"), amount=power)
                     else:
                         self.add("me:battlefield", "reads", "boost", i, path, filter=objects.get("where"), amount=power)
+                elif kind == "addSubtype" and modifier.get("subtype") in BASIC:  # each land it takes also taps for that colour
+                    self.add("me:battlefield", "reads", str(kind), i, path, filter=objects.get("where"))
+                    self.add("me:mana", "produces", "addMana", i, path, filter=objects.get("where"))
                 elif kind == "grantKeyword":
                     self.add("me:battlefield", "reads", "boost", i, path, filter=objects.get("where"))
+
+        front = str(self.card.get("typeLine") or "").split(" // ")[0]
+        if "Land" in front and self.basic() and not any(row["rule"] < 0 and row["hub"] == "me:mana" for row in self.rows):
+            self.add("me:mana", "produces", "addMana", -1, "typeLine", amount=1)  # its land types, whatever else it says (CR 305.6)
 
     # what it targets, and what waits to be a target
 
@@ -635,7 +682,7 @@ def _links(card: Mapping[str, Any]) -> _Links:
         part = _links({**half, "name": links.name})
         number = int(path[6:path.index("]")])
         for row in part.rows:
-            if row["rule"] >= 0:
+            if row["rule"] >= 0 or row["how"] == "addMana":
                 links.rows.append({**row, "n": len(links.rows), "rule": number, "path": f"{path}.{row['path']}",
                                    "transition": f"r{number}.{mark}.{row['transition']}"})
         links.unread += _unread(part)
