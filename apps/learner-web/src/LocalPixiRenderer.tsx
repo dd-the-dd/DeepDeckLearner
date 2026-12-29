@@ -17,6 +17,7 @@ import * as DeepDeckPixi from "@deepdeck/pixi";
 
 import type { EngineView } from "./LocalPixiTable";
 import type { DeckPresentation, MatchContext } from "./api";
+import type { LiveActivity } from "./liveTable";
 import BroadcastViewControls from "./BroadcastViewControls";
 import {
   broadcastSettingsInput,
@@ -28,7 +29,7 @@ import {
 import SpectatorPerspective, { recordedCardIsHidden } from './SpectatorPerspective';
 import MatchSoundControls, { tableSound, type MatchCue, type SoundSignal } from './MatchSoundControls';
 import { useSoundSettings } from './sound-settings';
-import { ambientLayer, cueAmount, matchCue, type AmbientLayer, type PixiSoundState, type PixiTableSound } from "@deepdeck/pixi";
+import { ambientLayer, cueAmount, matchCue, type AmbientLayer, type PixiActivity, type PixiSoundState, type PixiTableSound } from "@deepdeck/pixi";
 import { useObservedHeight } from './observedHeight';
 import { missingArtworkRequests, resolveMissingArtwork, type ArtworkRequest } from './missingCardArtwork';
 import { PIXI_LABELS } from './pixiLabels';
@@ -79,6 +80,8 @@ type PixiRuntime = {
   PixiGame: any;
   /** The table with the broadcast director and its overlays (spectator modes). */
   PixiBroadcastStage: any;
+  /** Who a live table waits for, from the Engine's field; a neutral wait without it. */
+  pixiActivity: (activity: unknown, lastFrameAt: number) => PixiActivity | null;
   BROADCAST_PRESETS: Readonly<Record<string, Readonly<Record<string, unknown>>>>;
   BROADCAST_SETTING_KEYS: readonly string[];
   gameSessionActionPresentations: (actions: any[]) => any[];
@@ -287,6 +290,8 @@ export function pixiScene(
       life: Number(player.life ?? 0),
       local: isLocal,
       mana: Object.entries(player.zones?.manaPool ?? {}).map(([symbol, amount]) => ({ symbol, amount })),
+      // Untapped / all, for the watched tables.
+      manaSources: player.zones?.manaSources ?? null,
       matchWins: Number(player.matchWins ?? 0),
       name: player.name,
       priority: player.key === projection.priorityPlayer?.key,
@@ -423,6 +428,8 @@ export function mountPixi(
   const currentScene = shallowRef(initialScene);
   // Contract 2, set by the host after mounting: spectators only, a player's table never passes it on.
   const currentMatchContext = shallowRef<MatchContext | null>(null);
+  // Live tables: who the game waits for, a player or the Engine; null says nothing.
+  const currentActivity = shallowRef<PixiActivity | null>(null);
   // Spectator modes render the broadcast stage (the table plus the director); a player's table stays PixiGame.
   // Mounted with the director's frames already there, so the first frame's intro and cold open play.
   const currentStage = shallowRef<BroadcastStageProps>(initialStage);
@@ -435,6 +442,7 @@ export function mountPixi(
       mode,
       scene: currentScene.value,
       matchContext: spectator ? currentMatchContext.value : null,
+      activity: currentActivity.value,
       sound: currentSound.value,
       onSoundState: (state: PixiSoundState) => events.soundState?.current?.(state),
       ...(spectator ? {
@@ -463,7 +471,7 @@ export function mountPixi(
     console.warn("Pixi table runtime error", error);
   };
   vue.mount(host);
-  return { currentScene, currentMatchContext, currentStage, currentSound, vue };
+  return { currentScene, currentActivity, currentMatchContext, currentStage, currentSound, vue };
 }
 
 /** The one place for the current decision: docked in Pixi's side column when
@@ -690,7 +698,13 @@ function abstractResolutionLabel(action: any, projection: Projection) {
   return label;
 }
 
-export default function LocalPixiRenderer({ flags, deckSelections, cardCatalog: replayCardCatalog, matchContext = null, matchup, mode = "play", view, onAction, onActionSequence, actionsBusy = false, onExit, spectatorPerspective, onSpectatorPerspectiveChange, soundEpoch = 0, controlledPlayerId, onHideHand, playbackControls, directorViews, frameIndex = 0, playing = true, onPlaybackRate, onHold }: {
+/** Pixi's `activity` prop, with how far behind the watched table is. */
+function liveNotice(live: LiveActivity | null): PixiActivity | null {
+  const activity = live && pixi.pixiActivity(live.activity, live.lastFrameAt);
+  return activity && live.behind ? { ...activity, behind: live.behind } : activity;
+}
+
+export default function LocalPixiRenderer({ flags, deckSelections, cardCatalog: replayCardCatalog, matchContext = null, matchup, mode = "play", view, onAction, onActionSequence, actionsBusy = false, live = null, onExit, spectatorPerspective, onSpectatorPerspectiveChange, soundEpoch = 0, controlledPlayerId, onHideHand, playbackControls, directorViews, frameIndex = 0, playing = true, onPlaybackRate, onHold }: {
   deckSelections: DeckPresentation[];
   cardCatalog?: Record<string, unknown>;
   /** Spectator views only (`mode="replay"`): decklists, top cards, plans and answers per seat. */
@@ -721,6 +735,8 @@ export default function LocalPixiRenderer({ flags, deckSelections, cardCatalog: 
   onActionSequence?: (actionIds: string[]) => Promise<void> | void;
   /** An action is being submitted: Pixi's attack shortcuts are disabled. */
   actionsBusy?: boolean;
+  /** Live: who the Engine waits for, and how many received actions are not shown yet (`behind`). */
+  live?: LiveActivity | null;
   onExit: () => void;
 }) {
   const isReplay = mode === "replay";
@@ -728,6 +744,7 @@ export default function LocalPixiRenderer({ flags, deckSelections, cardCatalog: 
   const host = useRef<HTMLDivElement>(null);
   const vue = useRef<VueApp<Element> | null>(null);
   const sceneRef = useRef<ShallowRef<Record<string, unknown>> | null>(null);
+  const activityRef = useRef<ShallowRef<PixiActivity | null> | null>(null);
   const matchContextRef = useRef<ShallowRef<MatchContext | null> | null>(null);
   const stageRef = useRef<ShallowRef<BroadcastStageProps> | null>(null);
   const [broadcastView, setBroadcastView] = useState<BroadcastView>(() => loadBroadcastView());
@@ -1390,6 +1407,7 @@ export default function LocalPixiRenderer({ flags, deckSelections, cardCatalog: 
       }, mode, mountStage.current);
       vue.current = mounted.vue;
       sceneRef.current = mounted.currentScene;
+      activityRef.current = mounted.currentActivity;
       matchContextRef.current = mounted.currentMatchContext;
       stageRef.current = mounted.currentStage;
       soundRef.current = mounted.currentSound;
@@ -1400,6 +1418,7 @@ export default function LocalPixiRenderer({ flags, deckSelections, cardCatalog: 
       vue.current?.unmount();
       vue.current = null;
       sceneRef.current = null;
+      activityRef.current = null;
       matchContextRef.current = null;
       stageRef.current = null;
       soundRef.current = null;
@@ -1409,6 +1428,9 @@ export default function LocalPixiRenderer({ flags, deckSelections, cardCatalog: 
   useEffect(() => {
     if (matchContextRef.current) matchContextRef.current.value = matchContext;
   }, [matchContext, mode]);
+  useEffect(() => {
+    if (activityRef.current) activityRef.current.value = liveNotice(live);
+  }, [live, mode]);
   useEffect(() => {
     if (sceneRef.current) sceneRef.current.value = scene;
   }, [scene]);

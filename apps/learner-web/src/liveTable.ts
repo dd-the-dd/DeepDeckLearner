@@ -6,6 +6,10 @@ import type { Job } from "./api";
 
 type Frame = { sequence: number; state?: EngineView["state"]; matchState?: EngineView["matchState"]; calculatedStats?: unknown };
 
+/** Who the Engine waits for, as its spectator stream last said it (`activity`, absent from an older Engine),
+ * and when its newest frame arrived. The table turns it into "… is thinking" or "Engine is computing". */
+export type LiveActivity = { activity: unknown; lastFrameAt: number; behind?: number };
+
 const lastEvent = (state: unknown) => {
   const events = (state as { events?: Array<{ sequence?: number }> } | null | undefined)?.events ?? [];
   return Number(events.at(-1)?.sequence ?? 0);
