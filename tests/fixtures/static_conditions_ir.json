@@ -1,0 +1,850 @@
+{
+ "cards": {
+  "Elvish Reclaimer": {
+   "name": "Elvish Reclaimer",
+   "typeLine": "Creature — Elf Warrior",
+   "manaCost": "{G}",
+   "power": "1",
+   "toughness": "2",
+   "rules": [
+    {
+     "activeWhile": {
+      "kind": "inZone",
+      "object": {
+       "kind": "self"
+      },
+      "zone": {
+       "kind": "battlefield"
+      }
+     },
+     "condition": {
+      "kind": "compare",
+      "left": {
+       "kind": "countCards",
+       "where": {
+        "kind": "cardTypeContains",
+        "value": "Land"
+       },
+       "zone": {
+        "kind": "graveyard",
+        "player": {
+         "kind": "controllerOf",
+         "object": {
+          "kind": "self"
+         }
+        }
+       }
+      },
+      "operator": ">=",
+      "right": {
+       "kind": "integer",
+       "value": 3
+      }
+     },
+     "kind": "staticAbility",
+     "modifiers": [
+      {
+       "kind": "modifyPowerToughness",
+       "objects": {
+        "kind": "self"
+       },
+       "power": {
+        "kind": "integer",
+        "value": 2
+       },
+       "toughness": {
+        "kind": "integer",
+        "value": 2
+       }
+      }
+     ],
+     "source": {
+      "kind": "self"
+     }
+    },
+    {
+     "costs": [
+      {
+       "kind": "payMana",
+       "manaCost": "{2}"
+      },
+      {
+       "kind": "tap",
+       "object": {
+        "kind": "self"
+       }
+      },
+      {
+       "kind": "sacrificePermanent",
+       "permanent": {
+        "id": "activationCostPermanent2",
+        "kind": "chosenObject"
+       }
+      }
+     ],
+     "declaration": {
+      "decisions": [
+       {
+        "candidates": {
+         "controller": {
+          "kind": "controllerOf",
+          "object": {
+           "kind": "self"
+          }
+         },
+         "kind": "permanents",
+         "where": {
+          "kind": "cardTypeContains",
+          "value": "Land"
+         }
+        },
+        "id": "activationCostPermanent2",
+        "kind": "chooseObjects",
+        "quantity": {
+         "kind": "exactly",
+         "value": {
+          "kind": "integer",
+          "value": 1
+         }
+        }
+       }
+      ],
+      "kind": "castingDeclaration"
+     },
+     "effects": [
+      {
+       "candidates": {
+        "kind": "cards",
+        "where": {
+         "kind": "cardTypeContains",
+         "value": "Land"
+        },
+        "zone": {
+         "kind": "library",
+         "player": {
+          "kind": "controllerOf",
+          "object": {
+           "kind": "self"
+          }
+         }
+        }
+       },
+       "id": "searchedCards",
+       "kind": "chooseCards",
+       "maximum": 1,
+       "minimum": 0,
+       "player": {
+        "kind": "controllerOf",
+        "object": {
+         "kind": "self"
+        }
+       }
+      },
+      {
+       "cards": {
+        "decisionId": "searchedCards",
+        "kind": "decisionResult"
+       },
+       "kind": "moveCards",
+       "to": {
+        "kind": "battlefield",
+        "player": {
+         "kind": "controllerOf",
+         "object": {
+          "kind": "self"
+         }
+        },
+        "tapped": true
+       }
+      },
+      {
+       "kind": "shuffleZone",
+       "zone": {
+        "kind": "library",
+        "player": {
+         "kind": "controllerOf",
+         "object": {
+          "kind": "self"
+         }
+        }
+       }
+      },
+      {
+       "cards": {
+        "decisionId": "searchedCards",
+        "kind": "decisionResult"
+       },
+       "kind": "recordLibrarySearch",
+       "player": {
+        "kind": "controllerOf",
+        "object": {
+         "kind": "self"
+        }
+       }
+      }
+     ],
+     "kind": "activatedAbility",
+     "source": {
+      "kind": "self"
+     }
+    }
+   ]
+  },
+  "Bloodghast": {
+   "name": "Bloodghast",
+   "typeLine": "Creature — Vampire Spirit",
+   "manaCost": "{B}{B}",
+   "power": "2",
+   "toughness": "1",
+   "rules": [
+    {
+     "activeWhile": {
+      "kind": "inZone",
+      "object": {
+       "kind": "self"
+      },
+      "zone": {
+       "kind": "battlefield"
+      }
+     },
+     "kind": "staticAbility",
+     "modifiers": [
+      {
+       "keyword": "cantBlock",
+       "kind": "grantKeyword",
+       "objects": {
+        "kind": "self"
+       }
+      }
+     ],
+     "source": {
+      "kind": "self"
+     }
+    },
+    {
+     "activeWhile": {
+      "kind": "inZone",
+      "object": {
+       "kind": "self"
+      },
+      "zone": {
+       "kind": "battlefield"
+      }
+     },
+     "condition": {
+      "condition": {
+       "kind": "compare",
+       "left": {
+        "kind": "lifeTotal",
+        "player": {
+         "kind": "quantifiedPlayer"
+        }
+       },
+       "operator": "<=",
+       "right": {
+        "kind": "integer",
+        "value": 10
+       }
+      },
+      "kind": "playerQuantifier",
+      "players": {
+       "kind": "opponentsOf",
+       "player": {
+        "kind": "controllerOf",
+        "object": {
+         "kind": "self"
+        }
+       }
+      },
+      "quantifier": "some"
+     },
+     "kind": "staticAbility",
+     "modifiers": [
+      {
+       "keyword": "haste",
+       "kind": "grantKeyword",
+       "objects": {
+        "kind": "self"
+       }
+      }
+     ],
+     "source": {
+      "kind": "self"
+     }
+    },
+    {
+     "effects": [
+      {
+       "effects": [
+        {
+         "cards": {
+          "kind": "self"
+         },
+         "from": {
+          "kind": "graveyard",
+          "player": {
+           "kind": "controllerOf",
+           "object": {
+            "kind": "self"
+           }
+          }
+         },
+         "kind": "moveCards",
+         "to": {
+          "kind": "battlefield",
+          "player": {
+           "kind": "controllerOf",
+           "object": {
+            "kind": "self"
+           }
+          },
+          "tapped": false
+         }
+        }
+       ],
+       "kind": "optionalEffects",
+       "player": {
+        "kind": "controllerOf",
+        "object": {
+         "kind": "self"
+        }
+       }
+      }
+     ],
+     "event": {
+      "kind": "permanentEntered",
+      "player": {
+       "kind": "controllerOf",
+       "object": {
+        "kind": "self"
+       }
+      },
+      "where": {
+       "kind": "cardTypeContains",
+       "value": "Land"
+      }
+     },
+     "kind": "triggeredAbility",
+     "source": {
+      "kind": "self"
+     },
+     "triggerZone": "graveyard"
+    }
+   ]
+  },
+  "Tide Shaper": {
+   "name": "Tide Shaper",
+   "typeLine": "Creature — Merfolk Wizard",
+   "manaCost": "{U}",
+   "power": "1",
+   "toughness": "1",
+   "rules": [
+    {
+     "ability": {
+      "cost": {
+       "kind": "payMana",
+       "manaCost": "{1}"
+      },
+      "kind": "kicker",
+      "repeatable": false
+     },
+     "kind": "keywordAbility",
+     "source": {
+      "kind": "self"
+     }
+    },
+    {
+     "condition": {
+      "kind": "objectMatchesFilter",
+      "object": {
+       "kind": "self"
+      },
+      "where": {
+       "designation": "kicked",
+       "kind": "hasDesignation"
+      }
+     },
+     "declaration": {
+      "decisions": [
+       {
+        "candidates": {
+         "kind": "permanents",
+         "where": {
+          "kind": "cardTypeContains",
+          "value": "Land"
+         }
+        },
+        "id": "targetPermanent",
+        "kind": "chooseTargets",
+        "maximum": 1,
+        "minimum": 1
+       }
+      ],
+      "kind": "castingDeclaration"
+     },
+     "effects": [
+      {
+       "duration": {
+        "kind": "whileSourceOnBattlefield"
+       },
+       "kind": "modifySubtypeSet",
+       "mode": "replace",
+       "object": {
+        "id": "targetPermanent",
+        "kind": "chosenTarget"
+       },
+       "subtypeClass": "land",
+       "subtypes": [
+        "Island"
+       ]
+      }
+     ],
+     "event": {
+      "kind": "enterBattlefield",
+      "object": {
+       "kind": "self"
+      }
+     },
+     "kind": "triggeredAbility",
+     "source": {
+      "kind": "self"
+     }
+    },
+    {
+     "activeWhile": {
+      "kind": "inZone",
+      "object": {
+       "kind": "self"
+      },
+      "zone": {
+       "kind": "battlefield"
+      }
+     },
+     "condition": {
+      "condition": {
+       "kind": "compare",
+       "left": {
+        "excludeSource": false,
+        "kind": "countPermanents",
+        "player": {
+         "kind": "quantifiedPlayer"
+        },
+        "where": {
+         "kind": "subtypeContains",
+         "value": "Island"
+        }
+       },
+       "operator": ">=",
+       "right": {
+        "kind": "integer",
+        "value": 1
+       }
+      },
+      "kind": "playerQuantifier",
+      "players": {
+       "kind": "opponentsOf",
+       "player": {
+        "kind": "controllerOf",
+        "object": {
+         "kind": "self"
+        }
+       }
+      },
+      "quantifier": "some"
+     },
+     "kind": "staticAbility",
+     "modifiers": [
+      {
+       "kind": "modifyPowerToughness",
+       "objects": {
+        "kind": "self"
+       },
+       "power": {
+        "kind": "integer",
+        "value": 1
+       },
+       "toughness": {
+        "kind": "integer",
+        "value": 1
+       }
+      }
+     ],
+     "source": {
+      "kind": "self"
+     }
+    }
+   ]
+  },
+  "Wild Nacatl": {
+   "name": "Wild Nacatl",
+   "typeLine": "Creature — Cat Warrior",
+   "manaCost": "{G}",
+   "power": "1",
+   "toughness": "1",
+   "rules": [
+    {
+     "activeWhile": {
+      "kind": "inZone",
+      "object": {
+       "kind": "self"
+      },
+      "zone": {
+       "kind": "battlefield"
+      }
+     },
+     "condition": {
+      "kind": "compare",
+      "left": {
+       "excludeSource": false,
+       "kind": "countPermanents",
+       "player": {
+        "kind": "controllerOf",
+        "object": {
+         "kind": "self"
+        }
+       },
+       "where": {
+        "kind": "subtypeContains",
+        "value": "Mountain"
+       }
+      },
+      "operator": ">=",
+      "right": {
+       "kind": "integer",
+       "value": 1
+      }
+     },
+     "kind": "staticAbility",
+     "modifiers": [
+      {
+       "kind": "modifyPowerToughness",
+       "objects": {
+        "kind": "self"
+       },
+       "power": {
+        "kind": "integer",
+        "value": 1
+       },
+       "toughness": {
+        "kind": "integer",
+        "value": 1
+       }
+      }
+     ],
+     "source": {
+      "kind": "self"
+     }
+    },
+    {
+     "activeWhile": {
+      "kind": "inZone",
+      "object": {
+       "kind": "self"
+      },
+      "zone": {
+       "kind": "battlefield"
+      }
+     },
+     "condition": {
+      "kind": "compare",
+      "left": {
+       "excludeSource": false,
+       "kind": "countPermanents",
+       "player": {
+        "kind": "controllerOf",
+        "object": {
+         "kind": "self"
+        }
+       },
+       "where": {
+        "kind": "subtypeContains",
+        "value": "Plains"
+       }
+      },
+      "operator": ">=",
+      "right": {
+       "kind": "integer",
+       "value": 1
+      }
+     },
+     "kind": "staticAbility",
+     "modifiers": [
+      {
+       "kind": "modifyPowerToughness",
+       "objects": {
+        "kind": "self"
+       },
+       "power": {
+        "kind": "integer",
+        "value": 1
+       },
+       "toughness": {
+        "kind": "integer",
+        "value": 1
+       }
+      }
+     ],
+     "source": {
+      "kind": "self"
+     }
+    }
+   ]
+  },
+  "Grand Abolisher": {
+   "name": "Grand Abolisher",
+   "typeLine": "Creature — Human Cleric",
+   "manaCost": "{W}{W}",
+   "power": "2",
+   "toughness": "2",
+   "rules": [
+    {
+     "activeWhile": {
+      "kind": "inZone",
+      "object": {
+       "kind": "self"
+      },
+      "zone": {
+       "kind": "battlefield"
+      }
+     },
+     "condition": {
+      "kind": "duringControllerTurn",
+      "player": {
+       "kind": "controllerOf",
+       "object": {
+        "kind": "self"
+       }
+      }
+     },
+     "kind": "staticAbility",
+     "modifiers": [
+      {
+       "kind": "prohibitCast",
+       "players": {
+        "kind": "opponentsOf",
+        "player": {
+         "kind": "controllerOf",
+         "object": {
+          "kind": "self"
+         }
+        }
+       }
+      },
+      {
+       "abilities": {
+        "kind": "activatedAbilities",
+        "sources": {
+         "kind": "permanents",
+         "where": {
+          "kind": "or",
+          "operands": [
+           {
+            "kind": "cardTypeContains",
+            "value": "Artifact"
+           },
+           {
+            "kind": "cardTypeContains",
+            "value": "Creature"
+           },
+           {
+            "kind": "cardTypeContains",
+            "value": "Enchantment"
+           }
+          ]
+         }
+        }
+       },
+       "kind": "prohibitActivation",
+       "players": {
+        "kind": "opponentsOf",
+        "player": {
+         "kind": "controllerOf",
+         "object": {
+          "kind": "self"
+         }
+        }
+       }
+      }
+     ],
+     "source": {
+      "kind": "self"
+     }
+    }
+   ]
+  },
+  "Trinisphere": {
+   "name": "Trinisphere",
+   "typeLine": "Artifact",
+   "manaCost": "{3}",
+   "rules": [
+    {
+     "activeWhile": {
+      "kind": "inZone",
+      "object": {
+       "kind": "self"
+      },
+      "zone": {
+       "kind": "battlefield"
+      }
+     },
+     "condition": {
+      "kind": "not",
+      "operand": {
+       "kind": "isTapped",
+       "object": {
+        "kind": "self"
+       }
+      }
+     },
+     "kind": "staticAbility",
+     "modifiers": [
+      {
+       "amount": {
+        "kind": "integer",
+        "value": 3
+       },
+       "kind": "minimumCastingMana",
+       "players": {
+        "kind": "eachPlayer"
+       },
+       "where": null,
+       "whileSourceUntapped": false
+      }
+     ],
+     "source": {
+      "kind": "self"
+     }
+    }
+   ]
+  },
+  "Lightning Bolt": {
+   "name": "Lightning Bolt",
+   "typeLine": "Instant",
+   "manaCost": "{R}",
+   "rules": [
+    {
+     "declaration": {
+      "decisions": [
+       {
+        "candidates": {
+         "kind": "anyTarget"
+        },
+        "id": "targetDamageable",
+        "kind": "chooseTargets",
+        "maximum": 1,
+        "minimum": 1
+       }
+      ],
+      "kind": "castingDeclaration"
+     },
+     "effects": [
+      {
+       "amount": {
+        "kind": "integer",
+        "value": 3
+       },
+       "kind": "dealDamage",
+       "recipient": {
+        "id": "targetDamageable",
+        "kind": "chosenTarget"
+       },
+       "source": {
+        "kind": "self"
+       }
+      }
+     ],
+     "kind": "spellAbility",
+     "source": {
+      "kind": "self"
+     }
+    }
+   ]
+  },
+  "Fireblade Charger": {
+   "name": "Fireblade Charger",
+   "typeLine": "Creature — Goblin Warrior",
+   "manaCost": "{R}",
+   "power": "1",
+   "toughness": "1",
+   "rules": [
+    {
+     "activeWhile": {
+      "kind": "inZone",
+      "object": {
+       "kind": "self"
+      },
+      "zone": {
+       "kind": "battlefield"
+      }
+     },
+     "condition": {
+      "kind": "objectMatchesFilter",
+      "object": {
+       "kind": "self"
+      },
+      "where": {
+       "kind": "isEquipped"
+      }
+     },
+     "kind": "staticAbility",
+     "modifiers": [
+      {
+       "keyword": "haste",
+       "kind": "grantKeyword",
+       "objects": {
+        "kind": "self"
+       }
+      }
+     ],
+     "source": {
+      "kind": "self"
+     }
+    },
+    {
+     "declaration": {
+      "decisions": [
+       {
+        "candidates": {
+         "kind": "anyTarget"
+        },
+        "id": "targetDamageable",
+        "kind": "chooseTargets",
+        "maximum": 1,
+        "minimum": 1
+       }
+      ],
+      "kind": "castingDeclaration"
+     },
+     "effects": [
+      {
+       "amount": {
+        "kind": "powerOf",
+        "object": {
+         "kind": "self"
+        }
+       },
+       "kind": "dealDamage",
+       "recipient": {
+        "id": "targetDamageable",
+        "kind": "chosenTarget"
+       },
+       "source": {
+        "kind": "self"
+       }
+      }
+     ],
+     "event": {
+      "kind": "permanentDied",
+      "object": {
+       "kind": "self"
+      }
+     },
+     "kind": "triggeredAbility",
+     "source": {
+      "kind": "self"
+     }
+    }
+   ]
+  }
+ }
+}
