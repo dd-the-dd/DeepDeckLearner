@@ -1420,7 +1420,7 @@ class StaticsBuilder(NamesBuilder):
         return arcs
 
     def activation_gates(self) -> None:
-        """An ability's `activationCondition` (CR 602.5b) guards every activation of it. The
+        """An ability's `activationCondition` (CR 602.5b) guards every activation of it, a mana ability's too. The
         condition is read as the conjunction of its `and` operands; each one the net can read
         becomes a guard, any other is counted unread and left open:
         - "only if you control N permanents a filter accepts" (`compare` of `countPermanents` with
@@ -1429,20 +1429,22 @@ class StaticsBuilder(NamesBuilder):
         - a timing window ("only during your turn", "only before attackers are declared":
           `duringControllerTurn`, `notYourTurn`, `duringControllerMainPhase`, `duringSteps`, and
           `and` / `or` / `not` of them): the phase token in one of the steps it admits;
-        - `sorceryTiming`: the controller's sorcery window.
+        - `sorceryTiming`: the controller's sorcery window;
+        - what `condition_read` reads.
         Run once every kind is registered."""
         for side, name, index, condition in self.activation_conditions:
             guards: list[Guard] = []
             for part in _conjuncts(condition):
                 guard = self._activation_gate(side, name, index, part)
-                if guard is None:
+                read = [guard] if guard is not None else (self.condition_read(part, side, name, index) or (None,))[0]
+                if read is None:
                     self.net.unclassified[f"activationCondition:{part.get('kind')}"] += 1
                 else:
-                    guards.append(guard)
+                    guards += read
             if not guards:
                 continue
             for t in self.net.transitions.values():
-                if t.kind == "activate" and t.side == side and t.provenance.get("card") == name and \
+                if t.kind in {"activate", "mana"} and t.side == side and t.provenance.get("card") == name and \
                         t.provenance.get("ability") == index:
                     t.guards.extend(guards)
 
