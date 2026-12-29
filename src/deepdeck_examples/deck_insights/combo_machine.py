@@ -2050,7 +2050,7 @@ class Machine:
 
     def triggers_in(self, name: str, loop: Loop) -> bool:
         """A trigger of the card waits for a spell the loop casts each turn."""
-        cast = [n for n in loop.cards if any(s.startswith(f"Cast {n} ") for s in loop.steps)]
+        cast = [n for n in loop.cards if any(s.startswith(f"Cast {n} ") or s.endswith(f"cast a copy of {n}") for s in loop.steps)]
         here = Obj(0, name, BATTLEFIELD)
         try:
             return any(self._matches(World((here,)), self.programs[t].event, ("cast", n, 0), here) is not None

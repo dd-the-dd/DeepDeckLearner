@@ -371,7 +371,7 @@ def _paid(loop: Loop, name: str, kinds: set[str], machine: Machine) -> tuple[dic
     names = [n for n, k in loop.copies for _ in range(k)]
     new = kinds - gains.keys()
     usual, machine.stash, machine.most_objects = (machine.stash, machine.most_objects), *ENDING
-    fuller = machine.loop((*names, name), DEPTHS[1], frozenset(WEIGHT.keys() - new) if new else frozenset(), beside=name)
+    fuller = machine.loop((*names, name), DEPTHS[2], frozenset(WEIGHT.keys() - new) if new else frozenset(), beside=name)
     machine.stash, machine.most_objects = usual
     if fuller is None:
         return None

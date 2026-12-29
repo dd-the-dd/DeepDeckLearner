@@ -370,3 +370,9 @@ def test_a_payoff_that_was_not_played_to_the_end_is_said_to_be_so() -> None:
     assert loop is not None
     [end] = _finishers(loop, CARDS, ["Exhibition Tidecaller", "Llanowar Elves"], machine)
     assert (end["card"], end["proved"], end["gives"]) == ("Exhibition Tidecaller", False, {})
+
+
+def test_a_payoff_is_played_beside_a_loop_that_makes_mana() -> None:
+    names = ("Dramatic Reversal", "Grim Monolith", "Isochron Scepter")
+    items = {tuple(i["cards"]): i["evidence"] for i in combos(deck((*names, "Guttersnipe"), 1))["items"]}
+    assert [(f["card"], f["proved"], f["gives"]) for f in items[names]["finishers"]] == [("Guttersnipe", True, {"damage": 2.0})]
