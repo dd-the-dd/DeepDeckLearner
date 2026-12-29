@@ -91,7 +91,7 @@ from .effect_graph.win_share import OutOfTime, WinShare
 from .forge_reference import sacrificed_as_cost
 from .net_adversary import AdversarialPlannerAgent
 from .net_ahead import Ahead, Job
-from .net_planner import PLANNED, _acting_card, _names, _same_card
+from .net_planner import PLANNED, _acting_card, _names, _same_card, stacked_spells
 
 MODEL = "net-value/v1"
 EVALUATOR = "win-share-v1"
@@ -600,15 +600,23 @@ class NetValueAgent(Agent):
                 if known is None:
                     raise _NoNet
                 self.value_counters["net.stale"] += 1
-                return known
+                return self._with_stack(known, decision)
         if key not in planner._nets:  # (it could not be made: failing again here would only take time)
             known = (self._closest(key) or self._at_hand(decision)) if self.stale else None
             if known is None:
                 raise _NoNet
-            return known
-        return planner._net(decision)[0]
+            return self._with_stack(known, decision)
+        return self._with_stack(planner._net(decision)[0], decision)
 
-    def _at_hand(self, decision: Decision) -> PetriNet | None:
+    def _with_stack(self, known: PetriNet, decision: Decision) -> PetriNet:
+        """`known`, a net made for other cards, when it plays the opponent's spells on the stack; else the net of the cards
+        at hand, which is made with them: a spell the net does not have cannot be weighed, nor can its answers."""
+        names = {str(c.get("name")) for c in stacked_spells(decision.game.raw, decision.player_id)}
+        if not names or names <= {str(t.card) for t in known.transitions.values() if t.side == "opponent" and t.kind == "cast"}:
+            return known
+        return self._at_hand(decision, wide=False) or known
+
+    def _at_hand(self, decision: Decision, wide: bool = True) -> PetriNet | None:
         """While no net of my deck is made yet (it may take minutes): a net of cards that are there. A play made on
         it is weighed as on the whole one, which only adds the moves of cards still to come; with no net at all the
         turn was passed, its land drop lost.
@@ -617,23 +625,24 @@ class NetValueAgent(Agent):
         of their own (`near`): they can take longer than a decision has, and what one began the next goes on with.
         The smallest, what I could play now, is made here when no net made so far has all of it, **however long it
         takes** (a tenth of a second, as a rule; the Engine's deadline is the only limit): a decision always has its
-        own cards to play from. None only when they cannot be read."""
+        own cards to play from. None only when they cannot be read. `wide`: the largest is wanted too."""
         if not self.parts:
             return None
         planner = self.planner
         raw, player_id = decision.game.raw, decision.player_id
-        now, near, wide = (self._there(raw, player_id, size) for size in (_NOW, _NEAR, _WIDE))
-        if wide.key not in planner._nets:
-            job = self._ask_near(near, wide, raw, player_id)
+        now, near = (self._there(raw, player_id, size) for size in (_NOW, _NEAR))
+        most = self._there(raw, player_id, _WIDE) if wide else near
+        if most.key not in planner._nets:
+            job = self._ask_near(near, most, raw, player_id)
             if job is not None and near.key not in planner._nets and self.near.spent(job) <= (left := WAITING * self._left()):
                 with planner.clock.phase("waitNet"):
                     self.near.wait(job, left)
             self._collect_near()
-        key = next((size.key for size in (wide, near) if size.key in planner._nets), None)
+        key = next((size.key for size in (most, near) if size.key in planner._nets), None)
         if key is None:
             made = [k for k in planner._nets if AT_HAND in k]
             key = max(made, key=lambda k: (len(k & now.cards), len(k & near.key), -len(k - near.key)), default=None)
-            if key is None or not now.cards <= key:
+            if key is None or not {k for k in now.key if k in now.cards or k.startswith("seen:")} <= key:
                 key = self._made_now(now, raw, player_id, key)
             if key is None:
                 return None
@@ -671,8 +680,8 @@ class NetValueAgent(Agent):
 
     def _there(self, raw: Mapping[str, Any], player_id: str, size: int) -> _There:
         """The cards that are there, by `size`. `_NOW`: mine in play, and in hand the lands and what the mana in
-        sight could cast. `_NEAR`: all my hand, the opponent's cards in play, and my deck's lands of a basic land
-        type (what a fetch finds). `_WIDE`: every zone I see, and all my deck's lands."""
+        sight could cast (all my hand, to answer with, when the opponent has a spell on the stack). `_NEAR`:
+        all my hand, the opponent's cards in play, and my deck's lands of a basic land type (what a fetch finds). `_WIDE`: every zone I see, and all my deck's lands."""
         planner = self.planner
         me: Mapping[str, Any] = next((p for p in raw.get("players") or [] if str(p.get("id")) == player_id), {})
 
@@ -680,11 +689,13 @@ class NetValueAgent(Agent):
             return {face for zone in zones for c in player.get(zone) or [] for face in _faces(c.get("definition"))}
 
         rows = [c.get("definition") or {} for c in me.get("hand") or []]
+        stacked = stacked_spells(raw, player_id)
         if size == _NOW:
             mana = 1 + len(me.get("battlefield") or []) + sum(
                 "Land" not in str(c.get("typeLine") or "") and _mana_value(c) == 0 for c in rows)
             there = names(me, "battlefield", "command") | {
-                face for c in rows if "Land" in str(c.get("typeLine") or "") or _mana_value(c) <= mana for face in _faces(c)}
+                face for c in rows if stacked or "Land" in str(c.get("typeLine") or "") or _mana_value(c) <= mana
+                for face in _faces(c)}
             shown: set[str] = set()
         else:
             zones = _MY_ZONES if size == _WIDE else ("hand", "battlefield", "command")
@@ -695,6 +706,7 @@ class NetValueAgent(Agent):
                 or size == _NEAR and "Land" in str(c.get("typeLine") or "")
                 and any(kind in str(c.get("typeLine")) for kind in BASIC_LAND_TYPES)]
         _, mine, seen = planner._listed(raw, player_id)
+        shown |= {face for c in stacked for face in _faces(c)}
         seen = [c for c in seen if shown & _faces(c)]
         cards = frozenset(str(c.get("name")) for c in deck) | {f"token:{c.get('name')}" for c in mine}
         return _There(cards | {AT_HAND, *(f"seen:{c.get('name')}" for c in seen), f"knownDepth:{planner._known_depth}"}

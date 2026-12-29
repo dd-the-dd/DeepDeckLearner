@@ -33,6 +33,7 @@ from deepdeck_examples.net_tree import (
     deck_list,
     likely,
 )
+from deepdeck_examples.net_value import AT_HAND
 from deepdeck_examples.programmatic import enable_net_planner
 from deepdeck_learner.play_settings import TREE_VARIANTS, playbook_variant, with_playbook_suffix
 
@@ -132,6 +133,15 @@ def test_a_long_game_keeps_the_last_nets_only(size: int, kept: int) -> None:
     left = [nets[1], *nets[-kept:]]
     assert [built[0] for built in agent.planner._nets.values()] == left
     assert set(agent._trees) == set(agent._searches) == set(agent.planner._andor) == {id(net) for net in left}
+
+
+def test_the_nets_of_spells_to_answer_never_take_the_place_of_the_whole_one() -> None:
+    agent = TurnTreeAgent(Quiet())
+    whole, *small = nets = [SimpleNamespace(transitions=range(10)) for _ in range(8)]
+    for i, net in enumerate(nets):
+        agent.planner._nets[frozenset({str(i), *([AT_HAND] if i else [])})] = (net, None)  # type: ignore[assignment]
+    agent._forget()
+    assert [built[0] for built in agent.planner._nets.values()] == [whole, small[-1]]
 
 
 @pytest.mark.parametrize(("size", "names"), [(LARGE, "abc"), (LARGE + 1, "ab"), (2 * LARGE + 1, "a")])

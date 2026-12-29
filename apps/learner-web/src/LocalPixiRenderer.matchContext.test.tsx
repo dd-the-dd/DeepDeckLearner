@@ -6,7 +6,7 @@ const seen = vi.hoisted(() => ({ props: [] as Array<Record<string, unknown>>, st
 vi.mock("@deepdeck/pixi", () => ({
   PixiGame: defineComponent({
     name: "PixiGame",
-    props: { matchContext: { type: Object, default: null }, scene: Object, mode: String, sound: { type: Object, default: null } },
+    props: { activity: { type: Object, default: null }, matchContext: { type: Object, default: null }, scene: Object, mode: String, sound: { type: Object, default: null } },
     emits: ["sound-state"],
     setup(props, { emit }) {
       seen.game = { emit: (event, value) => emit(event as "sound-state", value) };
@@ -15,7 +15,7 @@ vi.mock("@deepdeck/pixi", () => ({
   }),
   PixiBroadcastStage: defineComponent({
     name: "PixiBroadcastStage",
-    props: { labels: Object, matchContext: { type: Object, default: null }, scene: Object, scenes: Array, frameIndex: Number, playing: Boolean, settings: [String, Object], sound: { type: Object, default: null } },
+    props: { activity: { type: Object, default: null }, labels: Object, matchContext: { type: Object, default: null }, scene: Object, scenes: Array, frameIndex: Number, playing: Boolean, settings: [String, Object], sound: { type: Object, default: null } },
     emits: ["hold", "update:playbackRate", "broadcast-cue"],
     setup(props, { attrs, emit }) {
       seen.stage = { emit: (event, value) => emit(event as "hold", value) };
@@ -47,6 +47,18 @@ test("both tables get the host's sound and report its state; without it they sta
   }
   seen.game?.emit("sound-state", { running: true, needsGesture: false, error: "", theme: "tides" });
   expect(state).toHaveBeenCalledWith({ running: true, needsGesture: false, error: "", theme: "tides" });
+});
+
+test("both tables get who the game waits for, and nothing until the host says so", async () => {
+  const activity = { phase: "computing" as const, startedAtUnixMs: 7, elapsedMs: 900 };
+  for (const mode of ["play", "replay"] as const) {
+    const table = mountPixi(document.createElement("div"), {}, events as never, mode);
+    mounted.push(table.vue);
+    expect(seen.props.at(-1)?.activity).toBeNull();
+    table.currentActivity.value = activity;
+    await nextTick();
+    expect(seen.props.at(-1)?.activity).toEqual(activity);
+  }
 });
 
 test("spectator tables pass the match context to Pixi, player tables never do", async () => {
