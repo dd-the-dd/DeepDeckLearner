@@ -46,7 +46,19 @@ from .petri_ir import (
     _x_in_costs,
 )
 from .petri_kinds import UNKNOWN_KINDS, _present
-from .petri_net import ORDER, Expr, Guard, Lin, Transition, _bind_arcs, _bind_expr, const, tokens
+from .petri_net import (
+    ORDER,
+    Expr,
+    Guard,
+    Least,
+    Lin,
+    Transition,
+    Unless,
+    _bind_arcs,
+    _bind_expr,
+    const,
+    tokens,
+)
 from .petri_turn import life_payable
 from .petri_zones import IDLE_ZONES, PRIORITY_MOVES, instant_window, sorcery_window
 
@@ -139,12 +151,34 @@ def _sacrificed_creature(definition: Mapping[str, Any]) -> tuple[Any, bool] | No
     return None
 
 
-def _with_copies(weight: Expr, players: Iterable[str]) -> Expr:
-    """A storm spell's effect: once for the spell, once per copy (each spell any player cast before it this turn)."""
+def _copies_only(weight: Expr, players: Iterable[str]) -> Expr | None:
+    """What a storm spell's copies alone make of its effect `weight`: once per spell cast before it this turn.
+    None when it cannot be written as a weight. A mill reads what the spell itself leaves in the library; a
+    prevention takes its amount off each copy's damage (CR 615.7), so one worth the whole damage stops them all."""
     value = weight.constant()
-    if value is None:
-        return weight
-    return Lin(value, tuple((value, f"storm:{side}", False) for side in players))
+    if value is not None:
+        return Lin(0.0, tuple((value, f"storm:{side}", False) for side in players))
+    if isinstance(weight, Least) and (each := weight.a.constant()) is not None and isinstance(weight.b, Lin):
+        return Least(Lin(0.0, tuple((each, f"storm:{side}", False) for side in players)),
+                     replace(weight.b, const=weight.b.const - each))
+    if isinstance(weight, Lin) and weight.floor == 0 and all(c < 0 and not harmful and -c >= weight.const
+                                                             for c, _, harmful in weight.terms):
+        out: Expr = Lin(0.0, tuple((weight.const, f"storm:{side}", False) for side in players))
+        for _, place, _ in weight.terms:
+            out = Unless(place, out)
+        return out
+    return None
+
+
+def _both(own: Expr, copies: Expr) -> Expr | None:
+    """The sum of a storm spell's own weight and its copies' (`_copies_only` of it), None when it is no weight."""
+    value = own.constant()
+    if value is not None and isinstance(copies, Lin) and copies.floor <= 0:
+        return replace(copies, const=copies.const + value)
+    if isinstance(own, Least) and isinstance(copies, Least) and (each := own.a.constant()) is not None \
+            and isinstance(copies.a, Lin):
+        return Least(replace(copies.a, const=copies.a.const + each), own.b)
+    return None
 
 
 def _must_target(rules: Sequence[Mapping[str, Any]]) -> set[str]:
@@ -724,7 +758,9 @@ class CastsBuilder(AttachmentsBuilder):
                 acts = acts or bool(ins or outs)
                 t.inputs += ins
                 if storm:
-                    outs = [(place, _with_copies(weight, self.net.players)) for place, weight in outs]
+                    outs = self._stormed(f"ability:{side}:{name}", outs)
+                    library = [arc for arc in ins if arc[0].startswith("lib:")]  # the cards they mill
+                    t.inputs += self._stormed(f"ability:{side}:{name}", library)[len(library):]
                 t.outputs += outs
                 picks += more
         if permanent:
@@ -758,7 +794,7 @@ class CastsBuilder(AttachmentsBuilder):
         x_in_cost = str(definition.get("manaCost") or "").count("{X}") \
             if _spell_x(definition) and not any(_mentions_x(edge.get("quantity")) for edge, _, _ in picks) else 0
         # the mana it adds: one cast per choice of its colours
-        made_mana = [(tag, [(p, _with_copies(w, side)) for p, w in arcs] if storm else arcs, guards)
+        made_mana = [(tag, self._stormed(f"ability:{side}:{name}", arcs) if storm else arcs, guards)
                      for tag, arcs, guards in self.spell_mana_arcs(side, card or name, spell_rules)]
         bases = [replace(t, id=t.id + tag, outputs=[*t.outputs, *arcs], guards=[*t.guards, *guards])
                  for tag, arcs, guards in made_mana]
@@ -780,10 +816,47 @@ class CastsBuilder(AttachmentsBuilder):
                                                if given else self.kicker_sacrifices(paid, side, name, kicker)):
                                     for countered in self._spell_counters(kicked, side, definition):
                                         plain = countered.id == t.id  # no target, no copy, no other choice
-                                        made = self.net.add(countered)
+                                        made = self.net.add(self._copies_joined(countered) if storm else countered)
                                         if aimless and plain:
                                             self.net.aimless.add(made.id)
             self._chosen = {}
+
+    def _stormed(self, ability: str, outs: list[tuple[str, Expr]]) -> list[tuple[str, Expr]]:
+        """A storm spell's outputs with those of its copies, each in an arc of its own. The copies may choose
+        new targets (CR 702.40a): what the spell does to a chosen player, its copies do to the same one
+        (`player_variants` moves both arcs together); when the spell itself is aimed at a creature
+        (`expand_targets` drops its arc), its copies still aim at the player."""
+        groups = [group for key, paths in self._player_arcs.items() if key.rsplit(":", 1)[0] == ability
+                  for group in paths.values()]
+        out = list(outs)
+        for arc in outs:
+            weight = _copies_only(arc[1], self.net.players)
+            if weight is None:
+                self.net.unclassified["storm:copies"] += 1
+                continue
+            copies = (arc[0], weight)
+            out.append(copies)
+            self._copy_arcs.append(copies)
+            for arcs in (arcs for group in groups for arcs in group.values()):
+                if any(arc is known for known in arcs):
+                    arcs.append(copies)
+        return out
+
+    def _copies_joined(self, t: Transition) -> Transition:
+        """The storm spell's own arcs and its copies' (`_stormed`) as one arc each, where one weight says both."""
+        def joined(arcs: list[tuple[str, Expr]]) -> list[tuple[str, Expr]]:
+            out: list[tuple[str, Expr]] = []
+            for arc in arcs:
+                own = next((i for i, (p, _) in enumerate(out) if p == arc[0]), None) \
+                    if any(arc is copies for copies in self._copy_arcs) else None
+                both = _both(out[own][1], arc[1]) if own is not None else None
+                if own is not None and both is not None:
+                    out[own] = (arc[0], both)
+                else:
+                    out.append(arc)
+            return out
+
+        return replace(t, inputs=joined(t.inputs), outputs=joined(t.outputs))
 
     def chosen_variants(self, base: Transition, side: str, rules: Sequence[Mapping[str, Any]],
                         paid_x: bool = False, x_in_cost: int = 0) -> list[tuple[Transition, dict[str, float]]]:
