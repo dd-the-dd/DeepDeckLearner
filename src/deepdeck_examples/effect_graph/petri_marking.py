@@ -345,6 +345,10 @@ def marking_from_decision(net: PetriNet, decision: Mapping[str, Any], *,
                 if last >= _number(observation.get("turnNumber")) > 0:
                     marking[f"playable:{side}:{name}"] += 1
                     marking[f"playableNext:{side}:{name}"] += last > _number(observation.get("turnNumber"))
+                timed = f"suspended:{side}:{name}:{_number((card.get('counters') or {}).get('time')):g}" if short == "exile" and \
+                    (card.get("flags") or {}).get("suspended") and isinstance(card.get("counters"), Mapping) else ""
+                if timed in net.places:
+                    marking[timed] += 1
                 if short == "exile" and f"recast:{side}:{name}" in net.places and \
                         str(card.get("instanceId")) in castable_from_exile:
                     marking[f"recast:{side}:{name}"] += 1  # its owner may cast it from there (`recast_casts`)
