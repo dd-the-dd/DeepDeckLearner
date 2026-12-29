@@ -111,11 +111,21 @@ def _outside_game(candidates: Any) -> bool:
     return any(isinstance(zone, Mapping) and zone.get("kind") == "outsideGame" for zone in zones)
 
 
-def _exiles_itself(rules: Iterable[Any]) -> bool:
-    """A spell that exiles itself as it resolves ("Exile Burning Wish"), whatever else it does."""
-    return any(isinstance(e, Mapping) and e.get("kind") == "moveCards" and (e.get("cards") or {}).get("kind") == "self"
-               and (e.get("to") or {}).get("kind") == "exile" for r in rules
-               if isinstance(r, Mapping) and r.get("kind") == "spellAbility" for e in r.get("effects") or [])
+def _sends_itself(rules: Iterable[Any]) -> str | None:
+    """Where a spell sends itself as it resolves, whatever else it does ("Exile Burning Wish", "Shuffle Green
+    Sun's Zenith into its owner's library"): exile, library or hand. It is never in the graveyard then."""
+    for rule in rules:
+        if not isinstance(rule, Mapping) or rule.get("kind") != "spellAbility":
+            continue
+        for e in rule.get("effects") or []:
+            if not isinstance(e, Mapping):
+                continue
+            own = any(isinstance(e.get(key), Mapping) and e[key].get("kind") == "self" for key in ("cards", "object", "permanent"))
+            zone = (e.get("to") or {}).get("kind") if e.get("kind") == "moveCards" else \
+                {"returnToOwnersHand": "hand", "putPermanentOnOwnerLibrary": "library"}.get(str(e.get("kind")))
+            if own and zone in {"exile", "library", "hand"}:
+                return str(zone)
+    return None
 
 
 def _power(definition: Mapping[str, Any]) -> float:
