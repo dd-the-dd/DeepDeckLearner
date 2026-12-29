@@ -51,7 +51,7 @@ attaches as its equip ability resolves, to the creature the activation targeted)
 PASSES = frozenset({"pass", "resolve"})
 """Plan steps played by passing priority: a pass, or the resolution of an activation the plan
 left waiting on the stack (`held_activations`: the top one resolves once both players pass)."""
-GRAVEYARD_SUFFIXES = ("@flashback", "@escape", "@jumpStart", "@retrace", "@graveyardCastWithDiscard")
+GRAVEYARD_SUFFIXES = ("@flashback", "@escape", "@jumpStart", "@retrace", "@graveyardCastWithDiscard", "@permitted")
 MODEL = "net-astar/v1"
 WISHES_FIT = 28_000
 """The transitions a net with the sideboard's cards may have while it is built; beyond, it is built without them."""
