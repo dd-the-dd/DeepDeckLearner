@@ -219,6 +219,13 @@ def _conjuncts(condition: Mapping[str, Any]) -> list[Mapping[str, Any]]:
             for part in _conjuncts(operand)]
 
 
+def _of_player(condition: Any, players: Any) -> Any:
+    """A condition asked of "an opponent" (`quantifiedPlayer`), said of that player."""
+    if isinstance(condition, Mapping):
+        return players if condition.get("kind") == "quantifiedPlayer" else {k: _of_player(v, players) for k, v in condition.items()}
+    return [_of_player(v, players) for v in condition] if isinstance(condition, list) else condition
+
+
 def _hand_at_most(condition: Any) -> float | None:
     """"As long as you have N or fewer cards in hand": N (no limit without a condition); None for another one."""
     if not condition:
@@ -586,12 +593,16 @@ class StaticsBuilder(NamesBuilder):
         """The sides whose cards go to exile instead of their graveyard while a source stays."""
         for at, (side, name, rule) in enumerate(self.statics):
             gate = self._static_gate(side, rule.get("condition"))
+            if rule.get("condition") and gate is None and _poison_condition(rule["condition"]) is None and \
+                    _hand_at_most(rule["condition"]) is None:
+                self.net.unclassified[f"staticCondition:{rule['condition'].get('kind')}"] += 1
             presence = [] if gate else self.net.cards[f"{side}:{name}"]["presence"]
             if gate:
                 own = tuple(GRANTED.get(str(m.get("keyword")), str(m.get("keyword")))
                             for m in rule.get("modifiers") or [] if _own_grant(m))
                 if own:
                     self.gated_grants.append((side, name, own, gate))
+            own_size: list[tuple[str, Expr]] = []  # what each copy has of its own, not once per copy
             here = f"bf:{side}:{name}"
             for modifier in rule.get("modifiers") or []:
                 if not isinstance(modifier, Mapping):
@@ -781,7 +792,7 @@ class StaticsBuilder(NamesBuilder):
                     # "this gets +N/+N as long as ...": a lasting bonus of its own kind while the
                     # condition holds (`_gated_static`); a kind derived from it reads it (`power_of`)
                     self.net.families["pump:selfConditional"] += 1
-                    presence += [(place, carried_const(_number((modifier.get(key) or {}).get("value"))))
+                    own_size += [(place, carried_const(_number((modifier.get(key) or {}).get("value"))))
                                  for place, key in ((f"boost:{side}:{name}", "power"), (f"tough:{side}:{name}", "toughness"))
                                  if _number((modifier.get(key) or {}).get("value"))]
                 elif kind == "increaseDrawReplacementCount" and (most := _hand_at_most(rule.get("condition"))) is not None:
@@ -838,6 +849,7 @@ class StaticsBuilder(NamesBuilder):
                     self.net.unclassified[f"modifier:{kind}"] += 1
             if gate:
                 self._gated_static(side, name, at, gate, presence)
+                self._own_size(side, name, at, gate, own_size)
 
     def _life_gate(self, side: str, condition: Any) -> tuple[Guard, Guard] | None:
         """A static's own condition on a player's life ("as long as you have at least N life",
@@ -871,24 +883,55 @@ class StaticsBuilder(NamesBuilder):
     def _static_gate(self, side: str, condition: Any) -> tuple[Guard, Guard] | None:
         """A static's own condition the net reads (CR 611.3a: it applies only while that holds),
         as the guards that hold while it does and while it does not: a player's life
-        (`_life_gate`), the life a player lost this turn ("as long as you've lost life this
+        (`_life_gate`), whose turn it is, the cards in a hand or a graveyard, the life a player lost this turn ("as long as you've lost life this
         turn": `lifeLost` less `lostAtTurn`), the card types among the cards in a player's
         graveyard (delirium: `gyTypes`, `graveyard_types`), how many permanents its controller has
-        that a filter accepts ("as long as you control a Mountain", `tally_guard`). None otherwise
-        (the static then always applies)."""
+        that a filter accepts ("as long as you control a Mountain", `tally_guard`). "An opponent" is the other player.
+        None otherwise (the static is then reported, `classify_statics`)."""
         from .graph import other
 
+        asked = condition.get("kind") if isinstance(condition, Mapping) else None
+        if asked == "not":
+            held = self._static_gate(side, condition.get("operand"))
+            return None if held is None else (held[1], held[0])
+        if asked == "playerQuantifier" and (condition.get("players") or {}).get("kind") == "opponentsOf":
+            return self._static_gate(side, _of_player(condition.get("condition"), condition["players"]))
+        if asked in {"duringControllerTurn", "notYourTurn"}:
+            steps = [self.net.place(phase_place(side, step), "phase", side) for step in STEPS]
+            rest = tuple((-1.0, place, False) for place in steps[1:])
+            mine = (Guard(steps[0], ">=", Lin(1.0, rest, floor=-1e9)), Guard(steps[0], "<=", Lin(0.0, rest, floor=-1e9)))
+            return mine if asked == "duringControllerTurn" else (mine[1], mine[0])
         life = self._life_gate(side, condition)
         if life is not None or not isinstance(condition, Mapping) or condition.get("kind") != "compare":
             return life
         left, right, op = condition.get("left") or {}, condition.get("right") or {}, condition.get("operator")
-        if right.get("kind") != "integer" or op not in {">=", ">"}:
+        if right.get("kind") != "integer":
             return None
         n = _number(right.get("value")) + (1 if op == ">" else 0)
         player = (left.get("player") or (left.get("zone") or {}).get("player") or {}).get("kind")
         if player not in {"controllerOf", "you", "opponentsOf", "opponent"}:
             return None
         q = side if player in {"controllerOf", "you"} else other(side)
+        bounds = {">=": (">=", n, "<=", n - 1), ">": (">=", n, "<=", n - 1), "<=": ("<=", n, ">=", n + 1),
+                  "<": ("<=", n - 1, ">=", n)}.get(str(op))
+        zone = left.get("zone") or {}
+        if bounds is not None and left.get("kind") == "countCards" and zone.get("kind") in {"hand", "graveyard"} and \
+                (zone["kind"] == "graveyard" or not left.get("where")):
+            if not left.get("where"):
+                total = f"{'gy' if zone['kind'] == 'graveyard' else 'hand'}:{q}"
+                return Guard(total, bounds[0], const(bounds[1])), Guard(total, bounds[2], const(bounds[3]))
+            named = [self.net.place(f"gy:{q}:{name}", "card", q) for name, d in sorted(self.definitions.get(q, {}).items())
+                     if name not in self.pieces[q] and not d.get("isToken") and self._matches(d, left["where"])]
+            if not named:
+                named = [self.net.place(f"none:{q}", "rule", q, conserved=False)]
+            rest = tuple((-1.0, place, False) for place in named[1:])
+            return (Guard(named[0], bounds[0], Lin(bounds[1], rest, floor=-1e9)),
+                    Guard(named[0], bounds[2], Lin(bounds[3], rest, floor=-1e9)))
+        if bounds is not None and left.get("kind") == "countPermanents" and not left.get("excludeSource"):
+            return (self.tally_guard(q, left.get("where"), bounds[0], bounds[1]),
+                    self.tally_guard(q, left.get("where"), bounds[2], bounds[3]))
+        if op not in {">=", ">"}:
+            return None
         if left.get("kind") == "lifeLostThisTurn" or left.get("kind") == "countEventsThisTurn" and \
                 left.get("event") == "lifeLost" and left.get("measure") == "amount" and not left.get("where"):
             since = ((1.0, f"lostAtTurn:{q}", False),)
@@ -899,8 +942,6 @@ class StaticsBuilder(NamesBuilder):
             self.graveyard_type_counts.add(q)
             count = self.net.place(f"gyTypes:{q}", "rule", q, conserved=False)
             return Guard(count, ">=", const(n)), Guard(count, "<=", const(n - 1))
-        if left.get("kind") == "countPermanents" and q == side and not left.get("excludeSource"):
-            return self.tally_guard(q, left.get("where"), ">=", n), self.tally_guard(q, left.get("where"), "<=", n - 1)
         return None
 
     def _gated_static(self, side: str, name: str, at: int, gate: tuple[Guard, Guard],
@@ -929,6 +970,19 @@ class StaticsBuilder(NamesBuilder):
             f"{on}:fails", "static", side, name, f"{name}'s condition no longer holds", urgent=True,
             guards=[fails], inputs=[(on, const(1)), *arcs],
             provenance={"card": name, "path": "staticAbility.condition"}))
+
+    def _own_size(self, side: str, name: str, at: int, gate: tuple[Guard, Guard], arcs: list[tuple[str, Expr]]) -> None:
+        """"This gets +N/+N as long as ...": the bonus is on the kind, once however many copies there are, and goes as the
+        condition fails (`own:` says it is there)."""
+        if not arcs:
+            return
+        on = self.net.place(f"own:{side}:{name}:{at}", "rule", side, conserved=False)
+        self.net.cards[f"{side}:{name}"].setdefault("ownSize", []).append((on, gate[0], arcs))
+        given = {"card": name, "path": "staticAbility.condition"}
+        self.net.add(Transition(f"{on}:holds", "static", side, name, f"{name}'s condition holds", urgent=True,
+                                guards=[gate[0], Guard(on, "<=", const(0))], outputs=[(on, const(1)), *arcs], provenance=given))
+        self.net.add(Transition(f"{on}:fails", "static", side, name, f"{name}'s condition no longer holds", urgent=True,
+                                guards=[gate[1]], inputs=[(on, const(1)), *arcs], provenance=given))
 
     def protections(self, side: str) -> list[str]:
         """The places that say player `side` has protection from everything, one per side damage comes from, each a
