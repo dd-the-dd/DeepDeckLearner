@@ -304,6 +304,8 @@ class _Teller:
                 found = self.changes(old, new, kind, effect)
                 for change in found:
                     change["by"] = kind
+                    if change["t"] == "mana" and _per_creature(effect):
+                        change["each"] = "Creature"
                 out["changes"] += found
         if do == "resolve":
             if before.stack[-1].kind == "permanent":
@@ -497,6 +499,16 @@ def _mana_needed(steps: Sequence[Fact]) -> dict[str, Any]:
     return {"n": total, "pips": {k: v for k, v in sorted(pips.items()) if v and k != "C"}}
 
 
+def _per_creature(effect: Mapping[str, Any]) -> bool:
+    """Mana for each creature you control."""
+    mana = effect.get("mana")
+    amount = mana.get("amount") if isinstance(mana, Mapping) else None
+    if not isinstance(amount, Mapping) or _kind(amount) != "countPermanents":
+        return False
+    where = amount.get("where") or {}
+    return _kind(where) == "cardTypeContains" and where.get("value") == "Creature" and _kind(amount.get("player")) == "controllerOf"
+
+
 def _place(teller: _Teller, world: World) -> Fact:
     """Where each card has to be."""
     machine = teller.machine
@@ -568,9 +580,12 @@ def account(definitions: Mapping[str, Mapping[str, Any]], names: Sequence[str], 
                     and "Creature" in machine.info(o.card).type_line and "haste" not in machine.info(o.card).keywords})
     waiting = [machine.title(machine.programs[i.program].card) for i in begins.stack if i.program >= 0 and i.kind == "spell"]
     cards = {n: definitions[n] for n in dict.fromkeys(names)}
+    swells = any(c.get("all") for s in first_lap for c in s["changes"])  # my creatures double: no lap gives as little as this one
+    if swells:
+        first_lap = [{**s, "changes": [{**c, "more": True} if c.get("each") else c for c in s["changes"]]} for s in first_lap]
     return {
         "cards": list(loop.cards), "copies": dict(loop.copies), "start": _loose(_place(teller, needs), [*setup, *first_lap], {n: str(c.get("typeLine") or "") for n, c in cards.items()}), "setup": setup, "loop": first_lap, "growth": more,
-        "gain": {k: v / times for k, v in dict(loop.gain).items()}, "hasty": loop.hasty, "waiting": waiting, "lands": loop.lands,
+        "gain": {k: v / times for k, v in dict(loop.gain).items()}, "swells": swells, "hasty": loop.hasty, "waiting": waiting, "lands": loop.lands,
         "awake": awake, "yours": _my_turn(machine, [*setup, *first_lap]), "mana": _mana_needed([*setup, *first_lap]),
         "costs": {n: machine.info(n).mana_value for n in cards if machine.info(n).cost is not None},
         "dungeon": _dungeon(cards) if dict(loop.gain).get("ventures") else None,

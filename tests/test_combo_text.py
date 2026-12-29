@@ -137,3 +137,14 @@ def test_no_loop_gives_no_account() -> None:
 
 def test_french_contractions() -> None:
     assert (NP("Archaeomancer").de, NP("Zaffai").de, NP("le terrain").a) == ("d'Archaeomancer", "de Zaffai", "au terrain")
+
+
+def test_a_loop_that_copies_every_creature_gives_no_fixed_number() -> None:
+    names = ["Archaeomancer", "Battle Hymn", "Face Yourself", "Goblin Electromancer"]
+    facts = proved(CARDS, {"replay": {"names": names, "beyond": [], "stash": 16, "objects": 40}})
+    assert facts is not None
+    words = text(facts)
+    assert words["mana"].startswith("12 mana (5 red) to start.")
+    assert "You get 1 red mana for each of your creatures." in words["loop"][1]
+    assert words["gives"][:2] == ["At least 4 mana", "At least 8 new hasty creatures"]
+    assert "it makes more than the last" in words["after"]

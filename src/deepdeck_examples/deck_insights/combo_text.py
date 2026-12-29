@@ -98,7 +98,8 @@ W: dict[str, tuple[str, str]] = {
     "hurts itself": ("{s} deals {n} damage to itself", "{s} s'inflige {n} {point}"),
     "lose": ("your opponent loses {n} life", "votre adversaire perd {n} {point}"), "gain life": ("you gain {n} life", "vous gagnez {n} {point}"),
     "lose life": ("you lose {n} life", "vous perdez {n} {point}"),
-    "mana": ("you get {n}", "vous obtenez {n}"), "lands": ("you untap {k} lands, for {n}", "vous dégagez {k} terrains, pour {n}"),
+    "mana": ("you get {n}", "vous obtenez {n}"), "mana each": ("you get {n} for each of your creatures", "vous obtenez {n} pour chacune de vos créatures"),
+    "mana by creature": ("you get {n}, one for each of your creatures", "vous obtenez {n}, un pour chacune de vos créatures"), "lands": ("you untap {k} lands, for {n}", "vous dégagez {k} terrains, pour {n}"),
     "lands back": ("your lands come back untapped, for 1 mana each", "vos terrains reviennent dégagés, pour 1 mana chacun"),
     "discards": ("you discard {n}", "vous vous défaussez de {n}"), "discard hand": ("discard your hand", "défaussez-vous de votre main"),
     "prevented": ("{by} stops the {c} counter it asks for", "{by} empêche le marqueur {c} demandé"),
@@ -162,7 +163,7 @@ W: dict[str, tuple[str, str]] = {
     "job no counter": ("Stops the {c} counter that would end the loop", "Empêche le marqueur {c} qui arrêterait la boucle"),
     "job cheaper": ("Makes your spells cost less", "Réduit le coût de vos sorts"),
     # chain
-    "ch free": ("a free spell", "un sort gratuit"), "ch copyall": ("a copy of each creature", "une copie de chaque créature"),
+    "ch free": ("a free spell", "un sort gratuit"), "ch mana each": ("mana for each creature", "du mana pour chaque créature"), "ch copyall": ("a copy of each creature", "une copie de chaque créature"),
     "ch copy": ("a copy of {x}", "une copie {x.de}"), "ch tokens": ("{x}", "{x}"), "ch hand": ("{x} back in hand", "{x} de retour en main"),
     "ch play": ("{x} back in play", "{x} de retour en jeu"), "ch untap": ("{x} untapped", "{x} de nouveau disponible{s}"),
     "ch grave": ("{x} in the graveyard", "{x} au cimetière"), "ch blink": ("{x} out and back", "sortie et retour {x.de}"),
@@ -172,12 +173,13 @@ W: dict[str, tuple[str, str]] = {
     # gains
     "g tokens": ("{at}{n} new {h}creature{s}", "{at}{n} nouvelle{s} créature{s}{h}"), "g casts": ("{n} more spell{s} cast", "{n} sort{s} de plus lancé{s}"),
     "g damage": ("{n} damage to your opponent", "{n} {point} à votre adversaire"), "g lose": ("{n} life lost by your opponent", "{n} {point} en moins pour votre adversaire"),
-    "g life": ("{n} life", "{n} {point}"), "g draws": ("{n} drawn", "{n} piochée{s}"), "g mana": ("{n}", "{n}"), "g mill": ("{n} into their graveyard", "{n} dans son cimetière"),
+    "g life": ("{n} life", "{n} {point}"), "g draws": ("{n} drawn", "{n} piochée{s}"), "g mana": ("{at}{n}", "{at}{n}"), "g mill": ("{n} into their graveyard", "{n} dans son cimetière"),
     "g selfMill": ("{n} into your graveyard", "{n} dans votre cimetière"), "g ventures": ("{n} dungeon room{s}", "{n} salle{s} de donjon"),
     "g turns": ("{n} extra turn{s}", "{n} tour{s} supplémentaire{s}"), "g counters": ("{n} counter{s}", "{n} marqueur{s}"),
     "g power": ("{n} power", "{n} en force"), "g artifacts": ("{n} token{s}", "{n} jeton{s}"),
     # after
     "waiting": ("{x} is still waiting while you loop. It resolves when you stop", "{x} attend pendant toute la boucle. Il se résout quand vous arrêtez"),
+    "swells": ("Each loop copies all your creatures, so it makes more than the last", "Chaque boucle copie toutes vos créatures : elle en fait donc plus que la précédente"),
     "growth": ("The first loop gives {a} creatures and the next one {b}: each loop makes more than the last",
                "La première boucle donne {a} créatures, la suivante {b} : chaque boucle en fait plus que la précédente"),
     "rooms": ("We have not worked out what the dungeon rooms do", "Nous n'avons pas encore calculé l'effet des salles du donjon"),
@@ -512,7 +514,9 @@ class Voice:
                 return self.say("payment", n=f"{-c['n']:g} mana", x=self.np(actor))
             if c.get("lands"):
                 return self.say("lands back") if c["lands"] == "back" else self.say("lands", k=self.word(c["n"]), n=self.mana(c["n"]))
-            return self.say("mana", n=self.mana(c["n"], c["of"]))
+            if c.get("each") and (c.get("job") or c.get("more")):
+                return self.say("mana each", n=self.mana(1, dict.fromkeys(c["of"], 1)))
+            return self.say("mana by creature" if c.get("each") else "mana", n=self.mana(c["n"], c["of"]))
         if kind == "discard" and c["to"]["is"] == "you":
             return self.say("discards", n=self.cards(c["n"]))
         if kind == "counters":
@@ -844,7 +848,7 @@ class Voice:
         if len(steps) > 1 and all([(c["t"], c.get("from"), c.get("to")) for c in s["changes"]] == [("move", "graveyard", "hand")] for s in steps):
             steps = [{**steps[0], "changes": [c for s in steps for c in s["changes"]]}]
         for step in steps:
-            changes = [{**c, **({"ref": {**c["ref"], "which": None}} if "ref" in c else {}), **({"targets": []} if "targets" in c else {})}
+            changes = [{**c, "job": True, **({"ref": {**c["ref"], "which": None}} if "ref" in c else {}), **({"targets": []} if "targets" in c else {})}
                        for c in step["changes"] if c.get("by") != "payment" and c["t"] not in {"attach", "ends"}]
             if not changes:
                 continue
@@ -911,7 +915,7 @@ class Voice:
             elif c["t"] == "copyspell":
                 out.append(self.say("ch copyspell", x=self.np({"is": "card", "card": c["card"]})))
             elif c["t"] == "mana" and n > 0:
-                out.append(self.mana(n))
+                out.append(self.say("ch mana each") if c.get("more") else self.mana(n))
             elif c["t"] in {"blink", "untap"}:
                 out.append(self.say("ch " + c["t"], x=x, s="s" if len(same) > 1 else ""))
             elif c["t"] in {"draw", "mill", "selfmill"}:
@@ -941,10 +945,14 @@ class Voice:
         best = self.main()
         return RESULTS["hasty" if best == "tokens" and self.a["hasty"] else best][self.l]
 
+    def more(self, kind: str) -> bool:
+        """What grows with my creatures, in a loop that copies them all."""
+        return kind == "tokens" or kind == "mana" and any(c.get("each") for s in self.a["loop"] for c in s["changes"])
+
     def gives(self) -> list[str]:
         out = []
         for kind, n in self.a["gain"].items():
-            at = ("at least ", "au moins ")[self.l] if kind == "tokens" and self.a["growth"] else ""
+            at = ("at least ", "au moins ")[self.l] if kind == "tokens" and self.a["growth"] or self.a["swells"] and self.more(kind) else ""
             words = {"s": "s" if n > 1 else "", "at": at, "h": (("hasty ", ", avec la célérité")[self.l] if kind == "tokens" and self.a["hasty"] else ""),
                      "point": self.points(n, kind == "damage"), "n": f"{n:g}"}
             if kind in {"draws", "mill", "selfMill"}:
@@ -966,6 +974,8 @@ class Voice:
         out += [self.say("waiting", x=self.names.get(n, n)) for n in dict.fromkeys(self.a["waiting"])]
         if self.a["growth"]:
             out.append(self.say("growth", a=self.word(self.a["growth"]["first"]), b=self.word(self.a["growth"]["next"])))
+        elif self.a["swells"]:
+            out.append(self.say("swells"))
         if self.a["gain"].get("draws"):
             out.append(self.say("library"))
         if self.a["gain"].get("ventures"):
@@ -1012,7 +1022,8 @@ class Voice:
         made = {k for s in self.a["loop"] for c in s["changes"] if c["t"] == "mana" for k in c["of"]}
         for f in finishers:
             if f.get("by") == "each loop" and f.get("proved"):
-                each = [self.say("f each " + k, n=self.top(n) if k == "mill" else f"{n:g}", point=self.points(n)) for k, n in f["gives"].items()
+                at = ("at least ", "au moins ")[self.l] if self.a["swells"] else ""
+                each = [self.say("f each " + k, n=self.top(n) if k == "mill" else at + f"{n:g}", point=self.points(n)) for k, n in f["gives"].items()
                         if k in {"damage", "mill"} or k == "turns" and n == 1]
                 if each:
                     out.append({"card": f["card"], "status": "proven", "text": self.sentence(self.say("f each", x=self.join(each)))})
