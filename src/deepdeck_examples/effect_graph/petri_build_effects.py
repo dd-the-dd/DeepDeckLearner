@@ -795,8 +795,11 @@ class EffectsBuilder(StaticsBuilder):
                 if source == "library" and target == "graveyard":
                     # mill: cards removed from the library, a counter that only grows
                     taken = Least(amount, tokens(f"lib:{owner}"))
-                    inputs.append((f"lib:{owner}", taken))
-                    outputs += [(f"libOut:{owner}", taken), (f"gy:{owner}", taken)]
+                    left, *there = [(place, taken) for place in (f"lib:{owner}", f"libOut:{owner}", f"gy:{owner}")]
+                    inputs.append(left)
+                    outputs += there
+                    for arc in (left, *there):
+                        self._note_player_arc(ability, side, name, edge, owner, arc)
                 elif source == "sideboard" and target == "hand" and owner == owner_to:
                     if self.wished[owner]:  # a wish; with nothing to take, the spell does the rest
                         picks.append((edge, source, target))
@@ -1145,11 +1148,15 @@ class EffectsBuilder(StaticsBuilder):
             variants = []
             for base in out:
                 there = [f for f in foes if any(arc is f for arc in base.outputs)]
-                if not there:
-                    variants.append(base)  # a variant aimed at a creature dropped the player's arc
+                if all(any(f is copies for copies in self._copy_arcs) for f in there):
+                    # a variant aimed at a creature dropped the player's arc, not its storm copies'
+                    variants.append(base)
                     continue
                 kept = [arc for arc in base.outputs if not any(arc is o for o in owns)]
                 aimed = [arc for arc in base.outputs if not any(arc is f for f in foes)]
+                # a mill also takes the cards from the library of the player it is aimed at
+                kept_in = [arc for arc in base.inputs if not any(arc is o for o in owns)]
+                aimed_in = [arc for arc in base.inputs if not any(arc is f for f in foes)]
                 for foe in there:
                     # the same effect on its controller: the walker's own arc, else the foe's mirrored
                     place = f"{foe[0].rsplit(':', 1)[0]}:{side}"
@@ -1157,13 +1164,13 @@ class EffectsBuilder(StaticsBuilder):
                         aimed.append((place, foe[1]))
                 # a keyword granted to a team (its transfers) and the resets go with each variant
                 variants.append(Transition(
-                    base.id, base.kind, base.side, base.card, base.label, inputs=list(base.inputs),
+                    base.id, base.kind, base.side, base.card, base.label, inputs=kept_in,
                     reads=list(base.reads), guards=list(base.guards), outputs=kept, generic=base.generic,
                     resets=list(base.resets), transfers=list(base.transfers),
                     max_fires=base.max_fires, provenance={**base.provenance, "targetPlayer": "opponent"}))
                 variants.append(Transition(
                     f"{base.id}^self", base.kind, base.side, base.card, f"{base.label}, aimed at its controller",
-                    inputs=list(base.inputs), reads=list(base.reads), guards=list(base.guards), outputs=aimed,
+                    inputs=aimed_in, reads=list(base.reads), guards=list(base.guards), outputs=aimed,
                     resets=list(base.resets), transfers=list(base.transfers),
                     generic=base.generic, max_fires=base.max_fires,
                     provenance={**base.provenance, "targetPlayer": "me"}))

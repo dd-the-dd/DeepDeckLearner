@@ -18,6 +18,7 @@ from zlib import crc32
 from .cast_profile import matches, parse_cost
 from .mover import GENERIC_FIRST
 from .petri import STEPS, Transition, const, phase_place
+from .petri_net import _bind_arcs
 from .petri_zones import BATTLEFIELD_ZONES
 from .relevant_numbers import Watch, order
 from .scenarios import PLAYS
@@ -347,15 +348,20 @@ class _Base:
         return m
     def pioche(s,m,ordre):
         """Les pioches et les capacites declenchees en attente. Chacun choisit la facon qui monte le plus sa note."""
-        for _ in range(40):
+        fois=demandes=0
+        while fois<40+6*demandes:                                   # plus il en est demande a la fois (les copies d'un storm), plus il y en a a faire
+            fois+=1; demandes=max(demandes,sum(v for p,v in m.items() if p.startswith(("giveReq:","drawReq:","exileReq:"))))
             m=s.garde(s.root,m)
             m=s.meule(m,ordre)
             if any(p.startswith("lookReq:") and v>=1 for p,v in m.items()):
                 n=s.regarde(m,ordre)
                 if n is not None: m=n; continue
             n=s.fouille(m,ordre)
-            if n is None and (s.dons or s.offertes): n=s.donne(m,ordre)
+            # les cartes qu'un sort vient de demander arrivent avant que la copie suivante en donne un a lancer
             if n is None and s.exils: n=s.exile(m,ordre)
+            if n is None and s.dons:
+                q=next((q for q in("me","opponent") if m.get(f"drawReq:{q}",0)>=1),None); n=s.tire(m,q,ordre) if q else None
+            if n is None and (s.dons or s.offertes): n=s.donne(m,ordre)
             if n is not None: m=n; continue
             q=next((q for q in("me","opponent") if m.get(f"drawReq:{q}",0)>=1),None)
             if q:
@@ -517,6 +523,9 @@ class TurnTree(_Base):
         a,b=s.coupe(t) 
         try: n=s.net.fire(m,a)
         except Exception: return None,None
+        # les copies d'un sort a storm sont celles des sorts lances avant lui, comptees a son lancement
+        avant={p: const(m.get(p,0)) for p in(f"storm:{q}" for q in s.net.players)}
+        if any(p in avant for _,w in(*b.inputs,*b.outputs) for p in w.places()): b=replace(b,inputs=_bind_arcs(b.inputs,avant),outputs=_bind_arcs(b.outputs,avant))
         return n,("effet",t,b)
     def resout(s,m: Any,obj: Any) -> dict[str, float]:
         if obj[0]=="attend": return s.net.resolve_held(m)

@@ -210,6 +210,9 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         self._colours: list[tuple[str, str]] = []
         """The colours the plan's mana triggers add after its next move (card, colour), in order:
         the "add one mana of any colour" choice each asks as it resolves."""
+        self._spell_colours: tuple[str, str] | None = None
+        """The plan's last spell that adds mana of chosen colours (its card, the colours): the choice it asks as it
+        resolves, after the passes that follow its cast."""
         self._dredge: str | None = None
         """The card the plan dredges in place of the draw its next move makes (`_dredge_after`)."""
         self._trigger_aims: list[tuple[frozenset[str], str, bool, int | None]] = []
@@ -449,6 +452,9 @@ class AdversarialPlannerAgent(NetPlannerAgent):
             return plan[0]  # a tap of the move being paid for
         step = NetPlannerAgent._first_action(net, plan)
         self._colours = _trigger_colours(net, plan, step)
+        if step is not None and (cast := net.transitions[step.transition]).kind == "cast":
+            chosen = cast.provenance.get("colours")
+            self._spell_colours = (_fold(str(cast.card)), str(chosen)) if chosen else None
         self._equip = _equip_aim(net, plan, step)
         self._trigger_aims = _trigger_aims(net, plan, step)
         self._trigger_players = _trigger_players(net, plan, step)
@@ -1935,9 +1941,18 @@ class AdversarialPlannerAgent(NetPlannerAgent):
     def _planned_colour(self, decision: Decision) -> DecisionResponse | None:
         """The colour the plan's mana trigger adds (`_trigger_colours`): the option of the
         trigger's colour choice that adds it."""
-        if not self._colours or decision.kind != "resolutionChoice":
+        if decision.kind != "resolutionChoice":
             return None
         source = ((decision.raw.get("sourceCard") or {}).get("definition") or {}).get("name")
+        if self._spell_colours is not None:
+            card, colours = self._spell_colours
+            for action in decision.actions:
+                added = (action.raw.get("decisions") or {}).get("manaChoice")
+                if isinstance(added, list) and sorted(map(str, added)) == sorted(colours) and \
+                        _same_card(card, getattr(decision.card_for(action), "name", None) or source):
+                    self._spell_colours = None
+                    return self._aimed_choice(decision, action, "planned.spellColours",
+                                              f"{action.label or action.id}: the colours the plan cast it for.")
         for k, (card, colour) in enumerate(self._colours):
             for action in decision.actions:
                 entering = getattr(decision.card_for(action), "name", None) or source
