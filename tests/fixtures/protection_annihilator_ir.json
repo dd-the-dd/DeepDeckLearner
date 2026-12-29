@@ -881,6 +881,90 @@
      }
     }
    ]
+  },
+  "Mother of Runes": {
+   "name": "Mother of Runes",
+   "typeLine": "Creature — Human Cleric",
+   "manaCost": "{W}",
+   "power": "1",
+   "toughness": "1",
+   "rules": [
+    {
+     "costs": [
+      {
+       "kind": "tap",
+       "object": {
+        "kind": "self"
+       }
+      }
+     ],
+     "declaration": {
+      "decisions": [
+       {
+        "candidates": {
+         "controller": {
+          "kind": "controllerOf",
+          "object": {
+           "kind": "self"
+          }
+         },
+         "kind": "permanents",
+         "where": {
+          "kind": "cardTypeContains",
+          "value": "Creature"
+         }
+        },
+        "id": "targetPermanent",
+        "kind": "chooseTargets",
+        "maximum": 1,
+        "minimum": 1
+       }
+      ],
+      "kind": "castingDeclaration"
+     },
+     "effects": [
+      {
+       "id": "resolutionColor",
+       "kind": "chooseColor",
+       "player": {
+        "kind": "controllerOf",
+        "object": {
+         "kind": "self"
+        }
+       }
+      },
+      {
+       "ability": {
+        "ability": {
+         "from": [
+          {
+           "decisionId": "resolutionColor",
+           "kind": "chosenColor"
+          }
+         ],
+         "kind": "protection"
+        },
+        "kind": "keywordAbility",
+        "source": {
+         "kind": "self"
+        }
+       },
+       "duration": {
+        "kind": "untilEndOfCurrentTurn"
+       },
+       "kind": "grantAbility",
+       "object": {
+        "id": "targetPermanent",
+        "kind": "chosenTarget"
+       }
+      }
+     ],
+     "kind": "activatedAbility",
+     "source": {
+      "kind": "self"
+     }
+    }
+   ]
   }
  }
 }

@@ -27,7 +27,7 @@ def aims(net: PetriNet, card: str, target: str, side: str = "me") -> bool:
     """Whether `side`'s `card` has a move that takes the other player's `target`."""
     foe = "opponent" if side == "me" else "me"
     return any(t.side == side and t.card == card and t.provenance.get("target") == target
-               and any(p.split(":")[1:] == [foe, target] for p, _ in t.inputs) for t in net.transitions.values())
+               and any(p.split(":", 2)[1:] == [foe, target] for p, _ in t.inputs) for t in net.transitions.values())
 
 
 @pytest.mark.parametrize("side", ["me", "opponent"])
@@ -121,3 +121,10 @@ def test_fewer_than_six_all_go_and_none_owes_nothing() -> None:
     assert not marking.get("perms:opponent") and marking["gy:opponent:Plains"] == 2 and not marking.get("annihilated:opponent")
     _, empty = attacked({})
     assert not empty.get("annihilated:opponent")
+
+
+def test_a_protection_given_for_the_turn_closes_the_spells_of_that_colour_alone() -> None:
+    net = built(["Swords to Plowshares", "Assassin's Trophy"], ["Mother of Runes"])
+    white, blue = "Bear+protection:W", "Bear+protection:U"
+    assert not aims(net, "Swords to Plowshares", white) and aims(net, "Swords to Plowshares", blue)
+    assert aims(net, "Assassin's Trophy", white)
