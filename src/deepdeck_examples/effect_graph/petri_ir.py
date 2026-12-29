@@ -1138,6 +1138,20 @@ def _own_counter(node: Any) -> str | None:
     return counter
 
 
+def _counters_put_before(rules: Any, path: str) -> dict[str, float]:
+    """The counters an ability has put on its own permanent when the effect at `path` happens (CR 608.2c, in the order
+    written): "put a burden counter on it, then draw a card for each burden counter on it" counts the new one."""
+    at = re.match(r"rules\[(\d+)\]\.effects\[(\d+)\]", path)
+    if at is None or not isinstance(rules, Sequence) or int(at.group(1)) >= len(rules) or not isinstance(rules[int(at.group(1))], Mapping):
+        return {}
+    out: dict[str, float] = {}
+    for effect in (rules[int(at.group(1))].get("effects") or [])[:int(at.group(2))]:
+        counter = _own_counter(effect)
+        if counter is not None and effect["kind"] == "putCounters" and (effect.get("count") or {}).get("kind") == "integer":
+            out[counter] = out.get(counter, 0.0) + _number(effect["count"].get("value"))
+    return out
+
+
 def _mana_value(definition: Mapping[str, Any]) -> float:
     """A card's mana value off the stack (CR 202.3): X is 0, a hybrid or Phyrexian symbol counts in full."""
     given = definition.get("manaValue")

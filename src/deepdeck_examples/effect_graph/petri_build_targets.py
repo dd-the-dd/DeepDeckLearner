@@ -23,6 +23,7 @@ from .petri_ir import (
     Swap,
     _castable_from_exile,
     _counted_value,
+    _counters_put_before,
     _flicker,
     _is_type,
     _keywords,
@@ -825,10 +826,12 @@ class TargetsBuilder(CountersBuilder):
         variable: Lin | None = None
         if effect == "dealDamage":
             self._scope = (side, str(base.card))
+            self._put_before = _counters_put_before((self.definitions.get(side, {}).get(str(base.card)) or {}).get("rules"),
+                                                    str(edge.get("provenance", {}).get("path", "")))
             try:
                 amount = self.quantity(edge.get("quantity"), side) if edge.get("quantity") is not None else const(1)
             finally:
-                self._scope = None
+                self._scope, self._put_before = None, {}
             damage = amount.constant()
             either = self._either_damage(side, str(base.card), str(edge.get("provenance", {}).get("path", "")))
             if either is not None:
