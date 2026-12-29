@@ -180,3 +180,18 @@ def test_the_whole_stack_resolves_on_one_answer_when_the_engine_offers_it() -> N
     later = asked(trigger(ME, DRAIN, n=3), mine=10, theirs=6)
     later.raw["options"].append(whole)
     assert answer(agent(), later) == "pass"
+
+
+def test_a_spell_seen_for_the_first_time_is_weighed_though_the_net_has_only_the_cards_seen(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("deepdeck_examples.net_tree.LARGE", 0)  # (the net with the opponent's whole deck is too large)
+    mine = [{**c, "id": f"m{i}", "quantity": 20, "section": "main"} for i, c in enumerate((COUNTER, ISLAND))]
+    player = TurnTreeAgent(Stub(), seconds=4.0)
+    player.face({ME: mine, THEM: [{**c, "id": f"t{i}", "quantity": 20, "section": "main"} for i, c in enumerate((WURM, ISLAND))]}, [])
+    player.use_deck(mine)
+    wurm = {"id": "s0", "controller": THEM, "targets": {}, "card": card("w0", WURM, THEM)}
+    raw = {**asked([wurm], mine=6, theirs=20, bolts=0, lands=0, their_lands=6).game.raw, "activePlayer": 1}
+    raw["players"][0].update(hand=[card("h0", COUNTER, ME)], battlefield=[card("m0", ISLAND, ME)])
+    answers = [PASS, {"id": "refuse", "kind": "castSpell", "cardInstanceId": "h0", "label": "Cast Refuse from hand",
+                      "targets": {"targetStackObject": {"stackId": "s0"}}}]
+    assert answer(player, Decision("d", ME, {"id": "d", "kind": "priority", "options": answers, "playerId": ME}, Game(raw, ME))) == "refuse"
+    assert player.value_counters["stack.weighed"] == 1 and not player.value_counters["stack.unread"]

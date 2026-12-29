@@ -189,6 +189,16 @@ def _same_face(t: Transition, action: Action) -> bool:
     return decisions.get("castAsAdventure") is not True and not any(casts(face) for face in faces[1:])
 
 
+def stacked_spells(raw: Mapping[str, Any], player_id: str) -> list[Mapping[str, Any]]:
+    """The opponent's spells on the stack (`answered`: those of a position read as if the stack were empty)."""
+    found: dict[str, Mapping[str, Any]] = {}
+    for item in raw.get("stack") or raw.get("answered") or []:
+        definition = (item.get("card") or {}).get("definition")
+        if definition and definition.get("name") and not item.get("abilityKind") and str(item.get("controller")) != player_id:
+            found[str(definition["name"])] = definition
+    return list(found.values())
+
+
 class NetPlannerAgent(Agent):
     """Playbook v3 around a fallback agent (Playbook v2). Every hook the planner does not use is
     the fallback's; attributes it does not have are the fallback's too."""
@@ -404,6 +414,9 @@ class NetPlannerAgent(Agent):
                     if isinstance(definition, Mapping) and definition.get("name"):
                         name = _fold(str(definition["name"]))
                         seen.setdefault(name, self._rules.get(name, definition))
+        for definition in stacked_spells(raw, player_id):  # (cast for the first time, it is in no zone yet: it is what I answer)
+            name = _fold(str(definition["name"]))
+            seen.setdefault(name, self._rules.get(name, definition))
         self._known_depth = max(self._known_depth, known_library_depth(raw))
         key = frozenset(seen) | frozenset(f"token:{name}" for name in mine) | {f"knownDepth:{self._known_depth}"}
         return key, list(mine.values()), list(seen.values())

@@ -1700,7 +1700,7 @@ class TurnTreeAgent(NetValueAgent):
             return None
         raw = decision.game.raw
         bare = Decision(decision.request_id, decision.player_id, decision.raw,
-                        type(decision.game)({**raw, "stack": []}, decision.player_id))
+                        type(decision.game)({**raw, "stack": [], "answered": raw["stack"]}, decision.player_id))
         try:
             seat = self._seat(bare)
             tree = self._tree(seat, decision)
@@ -1796,7 +1796,7 @@ class TurnTreeAgent(NetValueAgent):
                 below is not None and (str(below.get("controller")) != decision.player_id or below.get("abilityKind")):
             return None
         bare = Decision(decision.request_id, decision.player_id, decision.raw,
-                        type(decision.game)({**decision.game.raw, "stack": []}, decision.player_id))
+                        type(decision.game)({**decision.game.raw, "stack": [], "answered": stack}, decision.player_id))
         seat = self._seat(bare)
         tree = self._tree(seat, decision)
         root = dict(seat.marking)
