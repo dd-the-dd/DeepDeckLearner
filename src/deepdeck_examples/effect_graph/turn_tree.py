@@ -80,7 +80,7 @@ class Partie:
         """Joue un tour de plus. Rend si la partie continue."""
         if s.finie: return False
         a=s.arbre; a.root=s.root; a.tient=s.tient and not s.bouts; a.fonce=s.fonce==len(s.bouts)   # `fonce`: le tour ou je joue tout, pour gagner la
-        if a.fonce: a.gout={}; a.passees=set(); a.arret=None
+        if a.fonce: a.gout={}; a.passees=set(); a.arret=None; a.chemin=[]
         a.jouees=set()
         if s.m is None:
             a.base=None; m,ordre=s.ouvre(); base=a.base or a.anonymes(m)
@@ -496,7 +496,7 @@ class _Base:
         F=[]
         for x in B:
             z,_=e.fight(q,x,s.racine(root,x)); F.append(z)
-        return min(F,key=lambda z:s.note(root,z,q))
+        return F[0] if len(F)==1 else min(F,key=lambda z:s.note(root,z,q))
     def depart(s,l): return l.position
     def suite(s,line,root,tirage,tours):
         """De la fin de mon coup (attaque declaree) jusqu'a la fin du dernier tour."""
@@ -546,7 +546,7 @@ class TurnTree(_Base):
     def __init__(s,e: Any,compte: Any,M: Any,O: Any) -> None:
         super().__init__(e,compte); s.cartes={"me":{c["name"]:c for c in M},"opponent":{c["name"]:c for c in O}}
         s.contres={q:{n:x for n,c in D.items() if (x:=contresort(c))} for q,D in s.cartes.items()}; s.coupes={}; s.journal=None
-        s.rapides={}; s.taxes={}; s.lues={}; s.sources={}; s.valeurs={}; s.fonce=False; s.gout={}; s.appris={}; s.essais=[0,0]; s.presse=False; s.arret=None; s.fins=None; s.pas=.2; s.passees=set(); s.ecart=.3; s.sort=Random(0)
+        s.rapides={}; s.taxes={}; s.lues={}; s.sources={}; s.valeurs={}; s.fonce=False; s.gout={}; s.appris={}; s.essais=[0,0]; s.presse=False; s.arret=None; s.chemin=[]; s.fins=None; s.pas=.2; s.passees=set(); s.ecart=.3; s.sort=Random(0)
         for q in("me","opponent"):
             s.rapides[q]=[t for t in s.e.replies(q).choices if t.kind in("cast","activate") and t.id not in s.net.aimless and not any(p==f"window:sorcery:{q}" for p,_ in (*t.inputs,*t.reads))]
         s.lance={}
@@ -947,8 +947,9 @@ class TurnTree(_Base):
             if e.result(m,"me") is not None: return m
             if s.fonce and q=="me" and STEPS[i] in("main1","main2"):
                 x=s.fougue(seat,m,q)
-                if x is None and s.presse: return m
+                if x is None and s.presse and STEPS[i]=="main2": return m
                 if x is not None:
+                    s.chemin.append((marking_key(m),x[0]))          # ou chaque coup a ete joue
                     t=s.net.transitions[x[0]]; s.trace is not None and s.trace.append((q,x[0],round(x[3],1)))
                     m=s.pioche(x[2] if t.kind=="land" else s.sien(q,m,s.annonce(q,m,x[1],root),x[2].get(f"paid:{q}",0)-m.get(f"paid:{q}",0)),ordre); continue
             if STEPS[i] in("main1","main2") and joue:
@@ -972,7 +973,8 @@ class TurnTree(_Base):
                 a=seat.all_out_attack(m)
                 if a: O.append(a[1])
                 if O:
-                    x=max(O,key=lambda x:s.note(root,_Base.combat(s,q,x,root,ordre),q)); m=s.combat(q,x,root,ordre); continue
+                    # (pour gagner ce tour-ci, tout ce qui attaque ajoute: aucun autre partage ne ferait plus)
+                    x=O[-1] if len(O)==1 or s.fonce and q=="me" else max(O,key=lambda x:s.note(root,_Base.combat(s,q,x,root,ordre),q)); m=s.combat(q,x,root,ordre); continue
             elif s.actif and STEPS[i] in("upkeep","draw","end"): m=s.pioche(s.fenetre(r,m,root),ordre)
             n=s.passe(m)
             if n is None: s.c["bloque "+q+" "+STEPS[i]]+=1; s.coince=m; return m

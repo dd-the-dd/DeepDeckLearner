@@ -269,6 +269,15 @@ worth nothing. No rule says to play lands or creatures: the net does. The moves 
 one (`TurnTree.au_fur`), one way to play each card first, so the search may stop at any of them and what it
 read stands. The playouts choose their own turns the same way.
 
+**A turn played to its end** (`TurnTree.fougue`, `TurnTreeAgent._all_in`): the first spells of a long chain
+are worth little by themselves, and no two of them win. Part of the clock plays my whole turn without
+scoring its positions: a move that wins, else the one that leaves the most mana for the rest (the mana kept or
+made, and the mean mana of the cards it draws), then the attack. Each game has its own deal of the library, so
+the share of games won estimates the odds of winning this turn; a random preference per move and per game varies
+the order, and what won is preferred in the next games. The same is played for my next turn. A first move is then
+worth the mean score of its games when that is more than what it does alone, and going now is compared with
+waiting. When no game is won, nothing changes. A turn's other playouts have no cap on the plays they make.
+
 **Playouts and first scores.** How much the first scores weigh against the playouts is read from the
 playouts (`net_playouts.trust`): the chance left in them once what each deal is worth to every move is taken
 out, against what sets the moves apart. Three lucky deals do not undo a clear difference.
