@@ -7,7 +7,14 @@ from typing import Any
 
 from deepdeck_agent import Agent, Decision, Game
 
-from deepdeck_examples.net_mulligan import OpeningHands, Worth, clearly_worse
+from deepdeck_examples.net_mulligan import (
+    HandsAtHand,
+    OpeningHands,
+    Worth,
+    cards_it_finds,
+    clearly_worse,
+    prepare_at_hand,
+)
 from deepdeck_examples.net_tree import TurnTreeAgent
 
 DECK = {"Land": 24, "Bear": 32, "Dud": 4}
@@ -129,3 +136,28 @@ async def test_the_card_the_hand_was_kept_without_is_the_one_sent_down() -> None
 
 async def test_a_free_first_mulligan_is_left_to_playbook_v2() -> None:
     assert (await _agent().make_decision(_asked(["Dud"] * 4 + ["Land"] * 3, 0, mode="commander"))).action_id == "keep"
+
+
+def test_a_deck_too_large_for_one_net_has_a_net_per_hand() -> None:
+    asked: list[frozenset[str]] = []
+
+    def made(cards: frozenset[str]) -> Any:
+        asked.append(cards)
+        return Tree(), {"life:me": 20.0}
+
+    ways = [HandsAtHand(made, DECK, first=starts) for starts in (False, True)]
+    prepare_at_hand(ways, 5.0, Clock())
+    assert asked and all(cards <= set(DECK) for cards in asked)
+    for way in ways:
+        assert 0.5 < way.after[6].mean < 0.61 and 0.4 < way.after[5].mean < 0.51
+    found = ways[0].weigh(["Land"] * 5 + ["Dud"] * 2, 6, seconds=5.0, now=Clock())
+    assert found is not None and found[1] == ["Dud"]
+    assert asked[-1] == {"Land", "Dud"}
+
+
+def test_what_a_card_searches_the_library_for() -> None:
+    where = {"kind": "subtypeContains", "value": "Equipment"}
+    asks = {"candidates": {"kind": "cards", "where": where, "zone": {"kind": "library"}}, "kind": "chooseCards"}
+    mystic = {"name": "Mystic", "typeLine": "Creature", "rules": [{"kind": "triggeredAbility", "effects": [asks]}]}
+    deck = [mystic, {"name": "Sword", "typeLine": "Artifact — Equipment"}, {"name": "Bear", "typeLine": "Creature — Bear"}]
+    assert cards_it_finds(mystic, deck) == {"Sword"} and cards_it_finds(deck[1], deck) == set()

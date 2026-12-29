@@ -26,6 +26,7 @@ from dataclasses import dataclass
 from itertools import combinations
 from typing import Any
 
+from .effect_graph.cast_profile import matches
 from .effect_graph.petri_turn import _set_phase
 
 HAND = 7
@@ -153,3 +154,69 @@ class OpeningHands:
                 values.append(self._play(kept, bottom, len(values)))
             if len(values) >= LEAST:
                 self.after[size] = Worth.of(values)
+
+
+def cards_it_finds(definition: Mapping[str, Any], deck: Sequence[Mapping[str, Any]]) -> set[str]:
+    """The cards of the deck that this card's own rules can search its owner's library for."""
+    asked: list[Any] = []
+
+    def walk(node: Any) -> None:
+        if isinstance(node, Mapping):
+            zone = node.get("zone")
+            if node.get("kind") == "cards" and isinstance(zone, Mapping) and zone.get("kind") == "library":
+                asked.append(node.get("where"))
+            for part in node.values():
+                walk(part)
+        elif isinstance(node, (list, tuple)):
+            for part in node:
+                walk(part)
+
+    walk(definition.get("rules"))
+    return {str(c.get("name")) for c in deck for where in asked if matches(c, where if isinstance(where, Mapping) else None)}
+
+
+class HandsAtHand:
+    """The hands of a deck whose whole net is too large, each on a net of the cards that hand can reach (its own, the
+    deck's lands, what they search for): `made` gives, for the names in a hand, the playouts on that net and the
+    position of a first turn. The other cards of the library are drawn as cards the net does not know. A mulligan is
+    worth what such hands are worth, read the same way: the two sides of the comparison miss the same things."""
+
+    def __init__(self, made: Callable[[frozenset[str]], tuple[Any, Mapping[str, float]]], deck: Mapping[str, int], *,
+                 seed: int = 11, first: bool = False) -> None:
+        self.deck = Counter({name: int(n) for name, n in deck.items() if n > 0})
+        self.after: dict[int, Worth] = {}
+        self._made, self._first, self._seed = made, first, seed
+
+    def of(self, cards: Sequence[str]) -> OpeningHands:
+        tree, position = self._made(frozenset(cards))
+        return OpeningHands(tree, position, self.deck, seed=self._seed, first=self._first)
+
+    def weigh(self, cards: Sequence[str], size: int, *, seconds: float, playouts: int = PLAYOUTS,
+              now: Callable[[], float] = time.perf_counter) -> tuple[Worth, list[str]] | None:
+        """As `OpeningHands.weigh`; the net of the hand is made on the same time, a third of which is left at least."""
+        until = now() + seconds
+        hands = self.of(cards)
+        return hands.weigh(cards, size, seconds=max(until - now(), seconds / 3), playouts=playouts, now=now)
+
+    def splits(self, cards: Sequence[str], size: int, most: int = SHORTLIST) -> list[tuple[list[str], list[str]]]:
+        return self.of(cards).splits(cards, size, most)
+
+
+def prepare_at_hand(ways: Sequence[HandsAtHand], seconds: float, now: Callable[[], float] = time.perf_counter) -> None:
+    """`OpeningHands.prepare` for hands that each need a net: every random hand serves both players' starts (`ways`)
+    and both sizes."""
+    rng, until = random.Random(ways[0]._seed), now() + seconds
+    cards = [name for name, n in sorted(ways[0].deck.items()) for _ in range(n)]
+    values: dict[tuple[int, int], list[float]] = {(i, size): [] for i in range(len(ways)) for size in (HAND - 1, HAND - 2)}
+    n = 0
+    while n < 100 and now() < until:
+        seven = rng.sample(cards, HAND)
+        for i, way in enumerate(ways):
+            hands = way.of(seven)
+            for size in (HAND - 1, HAND - 2):
+                kept, bottom = hands.splits(seven, size, 1)[0]
+                values[i, size].append(hands._play(kept, bottom, n))
+        n += 1
+    for (i, size), found in values.items():
+        if len(found) >= LEAST:
+            ways[i].after[size] = Worth.of(found)

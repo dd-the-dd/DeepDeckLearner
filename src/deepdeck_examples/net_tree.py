@@ -59,7 +59,7 @@ from .card_sets import admits
 from .effect_graph.combat_search import CombatSearch
 from .effect_graph.holdings import Holdings
 from .effect_graph.petri_ir import _dig, _wished
-from .effect_graph.petri_marking import ONCE_PER_TURN_FLAGS
+from .effect_graph.petri_marking import ONCE_PER_TURN_FLAGS, marking_from_decision
 from .effect_graph.petri_net import NAMING, NetTooLarge, PetriNet, Transition
 from .effect_graph.premove import Plan, Point
 from .effect_graph.relevant import postponed
@@ -70,7 +70,15 @@ from .effect_graph.win_share import EPS, OutOfTime
 from .loop_shortcut import LoopMeter, loop_shortcut_response
 from .net_adversary import AdversarialPlannerAgent, _card_name
 from .net_ahead import Job
-from .net_mulligan import HAND, SMALLEST, OpeningHands, clearly_worse
+from .net_mulligan import (
+    HAND,
+    SMALLEST,
+    HandsAtHand,
+    OpeningHands,
+    cards_it_finds,
+    clearly_worse,
+    prepare_at_hand,
+)
 from .net_naming import (
     LOOKED,
     NONE,
@@ -89,7 +97,7 @@ from .net_planner import PASSES, _acting_card, _fold, _names
 from .net_playouts import PRIOR, Score, scores
 from .net_stack import LEAST_GAIN, Act, nothing_new, play_out, read_stack, seen_on, weigh
 from .net_store import NetStore, store_here
-from .net_value import NetValueAgent, _NoNet, _Ready, _Seat
+from .net_value import NetValueAgent, _mana_value, _NoNet, _Ready, _Seat
 from .pending_stack import until_resolved
 
 V5 = "turn-tree-v5"
@@ -125,6 +133,8 @@ has a transition per pair of mine: 70,000 were met, 600 MB, against 7,000 for a 
 FULL = 60_000
 """The transitions a net of the cards seen has at most while it is built: beyond, it takes gigabytes to make and
 minutes to read, and the nets of the cards at hand are played on instead (`NetValueAgent._at_hand`)."""
+HAND_LARGE = 6_000
+"""The transitions of the net of an opening hand and what it reaches, made in the seconds of a mulligan."""
 GUESSES = 2
 SURE = 0.25
 """A deck is guessed from this probability on (the decks that share its list counted with it)."""
@@ -250,8 +260,8 @@ class _TreePlanner(AdversarialPlannerAgent):
         """By assumed decks: how many of them the net has room for, once it was too large with more."""
         self._place: dict[int, int] = {}
         """By card (its id; the decks keep them): 0 it was seen, else the rank of the assumed deck it is from."""
-        self._refused: list[tuple[frozenset[tuple[str, str]], int]] = []
-        """The cards (and the known depth) of the nets that went over `FULL`: with more cards they would again."""
+        self._refused: list[tuple[frozenset[tuple[str, str]], int, int]] = []
+        """The cards of the nets that were too large, the known depth and the size: with more cards they would be again."""
 
     def _built(self, deck: Sequence[Mapping[str, Any]], mine: Sequence[Mapping[str, Any]],
                seen: Sequence[Mapping[str, Any]], depth: int, most: int | None = None) -> Any:
@@ -266,12 +276,13 @@ class _TreePlanner(AdversarialPlannerAgent):
             built = None
             there = frozenset((zone, str(c.get("name"))) for zone, part in (("deck", deck), ("mine", mine), ("seen", cards))
                               for c in part)
-            if not guessed and any(less <= there and known <= depth for less, known in self._refused):
+            if not guessed and any(
+                    less <= there and known <= depth and (most or FULL) <= size for less, known, size in self._refused):
                 raise NetTooLarge(most or FULL)
             with contextlib.suppress(NetTooLarge):
                 built = super()._built(deck, mine, cards, depth, 2 * LARGE if guessed else most or FULL)
             if built is None and not guessed:
-                self._refused.append((there, depth))
+                self._refused.append((there, depth, most or FULL))
                 gc.collect()
                 raise NetTooLarge(most or FULL)  # (a new one: the first holds the unfinished net by its traceback)
             if built is not None and (not guessed or len(built[0].transitions) <= LARGE):
@@ -419,8 +430,8 @@ class TurnTreeAgent(NetValueAgent):
         """The ids of the cards each seat brought: which seat is mine, before the game says so."""
         self._at: tuple[Decision, _Seat, Mapping[str, float]] | None = None
         self._trees: dict[int, tuple[Any, TurnTree]] = {}
-        self.hands: OpeningHands | None = None
-        self.hands_first: OpeningHands | None = None
+        self.hands: OpeningHands | HandsAtHand | None = None
+        self.hands_first: OpeningHands | HandsAtHand | None = None
         """The same when I play first: no draw on my first turn."""
         self._hands_of: Counter[str] = Counter()
         """The deck `hands` was made for."""
@@ -552,9 +563,48 @@ class TurnTreeAgent(NetValueAgent):
                 self.hands, self.hands_first = second, starter
         except _NoNet:
             self.value_counters["mulligan.noNet"] += 1
+            with self.ahead.held(), self.near.held():
+                made = self._hands_at_hand(raw)
+                ways = [HandsAtHand(made, deck, first=starts) for starts in (False, True)]
+                prepare_at_hand(ways, 2 * MULLIGAN_SECONDS)  # (each hand needs its net)
+            self.hands, self.hands_first = ways
         finally:
             self.parts = True
             planner.assumed = assumed
+
+    def _hands_at_hand(self, raw: Mapping[str, Any]) -> Callable[[frozenset[str]], tuple[TurnTree, dict[str, float]]]:
+        """By the cards of a hand, the playouts on a net of what it can reach (`HandsAtHand`), and `raw` on that net.
+        The last one is kept."""
+        planner, lines = self.planner, self._lines
+        cards = [c for c in planner._deck if c.get("name")]
+        kept: list[Any] = [None, None]
+
+        def made(hand: frozenset[str]) -> tuple[TurnTree, dict[str, float]]:
+            if kept[0] != hand:
+                reach = hand | {name for c in cards if str(c["name"]) in hand for name in cards_it_finds(c, cards)}
+                lands = {str(c["name"]) for c in cards if "Land" in str(c.get("typeLine") or "")}
+                mana = 1 + len(hand & lands)
+                soon = {str(c["name"]) for c in cards if str(c["name"]) in hand and _mana_value(c) <= mana}
+                sizes = [reach | lands, hand | lands, soon | lands, soon | hand & lands]  # (the first small enough)
+                for there in sizes:
+                    part = [c for c in cards if str(c["name"]) in there]
+                    with contextlib.suppress(NetTooLarge):
+                        built = planner._built(part, [], [], planner._known_depth, HAND_LARGE if there is not sizes[-1] else None)
+                        break
+                else:
+                    raise _NoNet
+                ready = _Ready(built, lines=lines)
+                marking = marking_from_decision(ready.built[0], {"playerId": "me", "observation": raw}, decks={"me": cards})
+                ready = self._fitted(ready, marking)
+                assert ready.search is not None
+                tree = TurnTree(ready.search.e, Counter(), cards, [])
+                tree.combats = 0
+                kept[:] = hand, (tree, marking)
+                self.value_counters["mulligan.atHand"] += 1
+            found: tuple[TurnTree, dict[str, float]] = kept[1]
+            return found
+
+        return made
 
     async def _answer(self, decision: Decision) -> DecisionResponse:
         if decision.deferred and not self.planner._deck:
@@ -610,7 +660,7 @@ class TurnTreeAgent(NetValueAgent):
                              "netPlan": {"model": "turn-tree-v5"}}
         return decision.choose(pay if planned[1] else keep)
 
-    def _opening(self, decision: Decision, hands: OpeningHands) -> DecisionResponse | None:
+    def _opening(self, decision: Decision, hands: OpeningHands | HandsAtHand) -> DecisionResponse | None:
         """Keep, or take a mulligan; None to leave it to Playbook v2."""
         if self.hands_first is not None and str(decision.game.raw.get("activePlayer")) in self._seat_names(decision):
             hands = self.hands_first
@@ -624,9 +674,12 @@ class TurnTreeAgent(NetValueAgent):
             return None
         self._started, self._budget = time.perf_counter(), self._allowed()
         found = hands.weigh(cards, size, seconds=self._left())
-        if found is None:
+        if found is None:  # (no time to play it out: kept, the cards for the bottom as the net reads them)
             self.value_counters["mulligan.short"] += 1
-            return None
+            self._bottom = hands.splits(cards, size, 1)[0][1]
+            self._explanation = {"kind": decision.kind, "choice": "keepHand", "reason": "Keep: there was no time to play this hand out.",
+                                 "netPlan": {"model": "turn-tree-v5", "bottom": self._bottom}}
+            return decision.choose(keep)
         worth, bottom = found
         other = hands.after.get(size - 1)
         kept = again is None or size <= SMALLEST or other is None or not clearly_worse(worth, other)
