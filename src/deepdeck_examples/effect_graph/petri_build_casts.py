@@ -189,6 +189,27 @@ def _must_target(rules: Sequence[Mapping[str, Any]]) -> set[str]:
             and _number(d.get("minimum", 1)) >= 1}
 
 
+def _with_bound(quantity: Any, bound: Mapping[str, Any]) -> Any:
+    """A quantity with what the effects before it named ("where X is ...") in place of the names."""
+    if isinstance(quantity, Mapping):
+        if quantity.get("kind") == "boundValue" and str(quantity.get("id")) in bound:
+            return _with_bound(bound[str(quantity.get("id"))], {})
+        return {k: _with_bound(v, bound) for k, v in quantity.items()}
+    return [_with_bound(v, bound) for v in quantity] if isinstance(quantity, list) else quantity
+
+
+def _as_cast(condition: Mapping[str, Any], kicked: bool) -> bool | None:
+    """Whether a condition on how the spell was cast holds: an optional cost only on the cast that paid it, a mode
+    chosen once. None for any other condition."""
+    kind, selection = condition.get("kind"), condition.get("selection") or {}
+    if kind == "castChoiceMade" or selection.get("decisionId") == "additionalCostMode":
+        return kicked
+    if kind in {"selectionContains", "selectionCountAtLeast"} and selection.get("decisionId") == "chosenModes":
+        least = (condition.get("minimum") or {}).get("value", 1)
+        return isinstance(least, int) and least <= 1
+    return None
+
+
 def _entry_copy(definition: Mapping[str, Any]) -> Any:
     """The filter of the creature a permanent may enter as a copy of, among its controller's:
     a replacement of its own entering that copies a chosen permanent. None otherwise."""
@@ -554,14 +575,21 @@ class CastsBuilder(AttachmentsBuilder):
         """Flashback and kin: cast from the graveyard for the keyword's cost; the spell is exiled
         after (back to the graveyard with retrace). Escape's "exile N other cards" and a discard
         are extra inputs on the graveyard or hand counts; a creature it sacrifices has a variant per
-        creature (`_cost_sacrifice`). A cost of several sacrifices is not read: no cast then,
-        rather than one that pays nothing."""
+        creature (`_cost_sacrifice`). A cost of several sacrifices alike, and nothing else, is given up
+        one by one before the cast (`offered_sacrifices`); another cost of several is not read: no
+        cast then, rather than one that pays nothing."""
         single = ability.get("cost")
         costs: list[Mapping[str, Any]] = [single] if isinstance(single, Mapping) else []
         costs += [c for c in ability.get("costs") or [] if isinstance(c, Mapping)]
         costs = [part for c in costs for part in (c.get("costs") or [] if c.get("kind") == "compositeCost" else [c])]
         given = [c for c in costs if c.get("kind") == "sacrificePermanent"]
         if len(given) > 1:
+            if len(given) == len(costs) and all(c.get("where") == given[0].get("where") for c in given):
+                offered = self.net.place(f"offered:{side}:{name}", "rule", side)
+                self.offered[offered] = (side, name, given[0].get("where"), len(given))
+                self.cast(side, name, definition, f"@{kind}", [(window, const(1))], [(offered, const(len(given)))], "{0}",
+                          zone="gy", after=GRAVEYARD_CASTS[kind])
+                return
             self.net.unclassified[f"{kind}:sacrifices"] += 1
             return
         mana_cost: Any = definition.get("manaCost")
@@ -805,6 +833,7 @@ class CastsBuilder(AttachmentsBuilder):
         for chosen, numbers in [case for base in bases
                                 for case in self.chosen_variants(base, side, spell_rules, x_in_cost=x_in_cost)]:
             self._chosen = numbers  # the targets' damage reads the chosen number too
+            asked = self.asked_to_pay(side, spell_rules, storm)
             cases = [c for x_case in self.x_variants(chosen, side, name, definition)
                      for copy_case in self.copy_variants(x_case, side, name, definition)
                      for c in self.conditioned(copy_case, side, name, picks if copy_case is x_case else [], permanent)]
@@ -820,9 +849,60 @@ class CastsBuilder(AttachmentsBuilder):
                                     for countered in self._spell_counters(kicked, side, definition):
                                         plain = countered.id == t.id  # no target, no copy, no other choice
                                         made = self.net.add(self._copies_joined(countered) if storm else countered)
+                                        if asked:
+                                            self.net.asks[made.id] = asked
                                         if aimless and plain:
                                             self.net.aimless.add(made.id)
             self._chosen = {}
+
+    def asked_to_pay(self, side: str, rules: Sequence[Mapping[str, Any]], storm: bool = False) -> list[
+            tuple[list[tuple[Expr, str, Expr, bool]], Expr | None, Expr]]:
+        """What a spell that counters asks the other player to pay ("unless its controller pays {X}"), for the
+        number chosen as it is cast: `PetriNet.asks`. With storm, each spell cast before it this turn brings a copy
+        that asks for its own payment (CR 702.40a), all of them on the same spell. An amount or a condition the net does not read is said on it."""
+        if not any(e.get("kind") in {"counterSpell", "counterStackObject"} for r in rules for e in _walk_effects(r.get("effects"))):
+            return []
+        out: list[tuple[list[tuple[Expr, str, Expr, bool]], Expr | None, Expr]] = []
+        times = Lin(1.0, tuple((1.0, f"storm:{q}", False) for q in self.net.players)) if storm else const(1)
+        bound: dict[str, Any] = {}
+
+        def read(quantity: Any) -> Expr | None:
+            before = self.net.unclassified.copy()
+            found = self.quantity(_with_bound(quantity, bound), side)
+            if self.net.unclassified == before:
+                return found
+            self.net.unclassified["counter:amountAsked"] += 1
+            return None
+
+        def walk(effects: Any, under: list[tuple[Expr, str, Expr, bool]], known: bool) -> None:
+            for effect in effects if isinstance(effects, list) else []:
+                kind = effect.get("kind") if isinstance(effect, Mapping) else None
+                if kind == "bind":
+                    bound[str(effect.get("id"))] = effect.get("value")
+                elif kind == "tryPayCost" and (effect.get("cost") or {}).get("kind") == "payMana":
+                    cost = effect["cost"]
+                    printed = _mana_value(cost) if cost.get("manaCost") else None
+                    amount = const(printed) if printed is not None else read(cost.get("genericAmount"))
+                    out.append((under, amount if known else None, times))
+                elif kind == "conditional":
+                    condition = effect.get("condition") or {}
+                    if condition.get("kind") == "costWasPaid":
+                        continue  # (what paying, or not, brings)
+                    if (chosen := _as_cast(condition, bool(self._kicked))) is not None:
+                        walk(effect.get("then") if chosen else effect.get("else"), under, known)
+                        continue
+                    left, right = (read(condition.get(k)) for k in ("left", "right")) \
+                        if condition.get("kind") == "compare" else (None, None)
+                    if left is None or right is None:
+                        walk(effect.get("then"), under, False)
+                        walk(effect.get("else"), under, False)
+                        continue
+                    for branch, holds in (("then", True), ("else", False)):
+                        walk(effect.get(branch), [*under, (left, str(condition.get("operator")), right, holds)], known)
+
+        for rule in rules:
+            walk(rule.get("effects"), [], True)
+        return out
 
     def _stormed(self, ability: str, outs: list[tuple[str, Expr]]) -> list[tuple[str, Expr]]:
         """A storm spell's outputs with those of its copies, each in an arc of its own. The copies may choose

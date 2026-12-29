@@ -486,8 +486,7 @@ class TurnTreeAgent(NetValueAgent):
             deck = planner._deck
             planner._set_deck(known_deck)
             if planner._deck is not deck:
-                self.ahead.clear()
-                self._failed.clear()
+                self._forget_ahead()
             self._find_lines()
         ids = {str(c.get("id")) for c in known_deck}
         mine = next((p for p, cards in self._ids.items() if ids and ids <= cards), "")
@@ -528,7 +527,7 @@ class TurnTreeAgent(NetValueAgent):
         assumed, planner.assumed = planner.assumed, []  # (the net of my deck alone)
         self.parts = False  # (and all of it: the draws are weighed)
         try:
-            with self.ahead.held():
+            with self.ahead.held(), self.near.held():
                 seat = self._seat(asked)
                 mine = [c for c in planner._deck if c.get("name")]
                 tree = TurnTree(self._search(seat.net, seat.andor).e, Counter(), mine, [])
@@ -1183,7 +1182,7 @@ class TurnTreeAgent(NetValueAgent):
             names.setdefault(key, name)
         moves = self._best_naming(tree, seat, decision, root, moves)
         # of a move's numbers (an X), those that change nothing in kind come after every other move
-        later = self._postponed(tree, seat, list(moves.values()))
+        later = self._postponed(tree, seat, list(moves.values()), root)
         moves = {k: moves[k] for k in sorted(moves, key=lambda k: id(moves[k]) in later)}
         most = max(2, min(CANDIDATES, int(self._left() / self._cost / LEAST)))
         kept = list(moves)[:most]
@@ -1343,9 +1342,9 @@ class TurnTreeAgent(NetValueAgent):
         """The ids of the lines that play a land."""
         return {id(li) for li in lines if any(net.transitions[x.transition].kind == "land" for x in li.steps)}
 
-    def _postponed(self, tree: TurnTree, seat: _Seat, lines: list[Line]) -> set[int]:
+    def _postponed(self, tree: TurnTree, seat: _Seat, lines: list[Line], root: Mapping[str, float]) -> set[int]:
         """The ids of the lines whose chosen number only sits between two that matter (`relevant`)."""
-        taxes = {int(x["taxe"]) for x in tree.contres["opponent"].values() if x["taxe"]}
+        taxes = tree.demandes(tree.e.seat("me"), root)
         plays = [(tuple(s.transition for s in li.steps if seat.net.transitions[s.transition].kind in PLAYS), li.position)
                  for li in lines]
         found = postponed(tree.e.seat("me").all_my_moves, plays, taxes, [li.value for li in lines])
@@ -1776,14 +1775,18 @@ class TurnTreeAgent(NetValueAgent):
 
     async def _counters(self, decision: Decision, tree: TurnTree, root: Mapping[str, float], turn: int, card: str,
                         top: Mapping[str, Any]) -> list[Action]:
-        """The Engine's casts of this counterspell on the stack's top object."""
+        """The Engine's casts of this counterspell on the stack's top object, for the X the search announces."""
+        paid, _, cast = tree.contrer(root, "me", card, turn)
+        said = _announced(cast) if cast is not None else {}
         if decision.deferred:
             held = next((c for c in decision.game.me.hand if _front(c.name) == _front(card)), None)
-            if held is None or tree.facon(root, "me", card, turn) is None or \
-                    not await decision.open(held.id, {"targetIds": [str(top.get("id"))]}):
+            if held is None or paid is None or \
+                    not await decision.open(held.id, {"targetIds": [str(top.get("id"))],
+                                                      **({"decisions": said} if said else {})}):
                 return []
-        return [a for a in decision.actions if a.kind == "castSpell"
+        found = [a for a in decision.actions if a.kind == "castSpell"
                 and (a.label or "").startswith(f"Cast {_front(card)} from hand") and _aims(a, top)]
+        return [a for a in found if said and all((a.raw.get("decisions") or {}).get(k, 0) == n for k, n in said.items())] or found
 
     async def _answered(self, decision: Decision, stack: Sequence[Mapping[str, Any]]) -> DecisionResponse | None:
         """Counter the spell on top, or not, by playouts; None when that is not the question (Playbook v2 has it)."""
@@ -1822,9 +1825,8 @@ class TurnTreeAgent(NetValueAgent):
             if key == "pass":
                 m = tree.contre(m, mine) if mine is not None else tree.resout(m, spell)
             else:
-                paid = tree.facon(m, "me", key, turn)
-                tax = tree.contres["me"][key]["taxe"]
-                payer = tree.taxe(paid, "opponent", tax) if tax else None
+                paid, tax, _ = tree.contrer(m, "me", key, turn)
+                payer = tree.taxe(paid, "opponent", tax) if tax is not None else None
                 if payer is not None:
                     m = tree.contre(payer, mine) if mine is not None else tree.resout(payer, spell)
                 elif mine is not None:
@@ -1902,6 +1904,12 @@ def _stated(move: Transition, card: Mapping[str, Any]) -> dict[str, Any]:
     if move.kind == "cast" and isinstance(modes, list) and modes:
         out["modes"] = [str(mode) for mode in modes]
     return out
+
+
+def _announced(cast: Transition) -> dict[str, int]:
+    """The numbers this cast of a counterspell was read with, as the Engine names them: X, the copies replicate pays for."""
+    named = {"xValue": cast.provenance.get("x"), "replicateCount:0": cast.provenance.get("replicate")}
+    return {name: int(n) for name, n in named.items() if isinstance(n, int | float)}
 
 
 def _in_sight(marking: Mapping[str, float], name: str) -> bool:
