@@ -208,6 +208,7 @@ def marking_from_decision(net: PetriNet, decision: Mapping[str, Any], *,
         if f"startTotal:{side}" in net.places:
             marking[f"startTotal:{side}"] = _number(player.get("startingLife", player.get("startingLifeTotal", 20)))
     turn_events = [e for e in observation.get("events") or [] if isinstance(e, Mapping) and e.get("turnNumber") == turn]
+    declared = {str(e.get("cardInstanceId")) for e in turn_events if e.get("kind") == "attackerDeclared"}
     if "exiledThisTurn" in net.places:
         marking["exiledThisTurn"] = float(sum(e.get("kind") == "cardEnteredExile" for e in turn_events))
     for side in net.players:
@@ -375,6 +376,8 @@ def marking_from_decision(net: PetriNet, decision: Mapping[str, Any], *,
                 continue
             name = faces.get(_card_name(card), _card_name(card))
             seen[name] += 1
+            if str(card.get("instanceId")) in declared and f"attackedThisTurn:{side}:{name}" in net.places:
+                marking[f"attackedThisTurn:{side}:{name}"] += 1  # it is still there (`own_attacks_counted`)
             definition = _definition(card)
             creature = "Creature" in str(definition.get("typeLine") or "")
             if creature and f"bf:{side}:{name}{RETURNED_AS}" in net.places and _types_set(definition, "Creature"):

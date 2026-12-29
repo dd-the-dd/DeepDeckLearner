@@ -384,6 +384,11 @@ class StaticsBuilder(NamesBuilder):
         if (found := self._controller_condition(condition, side)) is not None:
             return found
         where = condition.get("where") or {}
+        if condition.get("kind") == "objectMatchesFilter" and (condition.get("object") or {}).get("kind") == "self" and \
+                where == {"kind": "attackedThisTurn"}:
+            # "only if this creature attacked this turn" (boast): counted by card (`own_attacks_counted`)
+            place = self.net.place(f"attackedThisTurn:{side}:{name}", "counter", side, conserved=False)
+            return _threshold_guards(place, ">=", 1.0)
         left, right = condition.get("left") or {}, condition.get("right") or {}
         if condition.get("kind") == "compare" and left.get("kind") == "countCounters" and right.get("kind") == "integer" and \
                 (left.get("object") or {}).get("kind") == "self" and left.get("counter") not in OWN_COUNTERS_ELSEWHERE:

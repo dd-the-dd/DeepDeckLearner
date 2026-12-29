@@ -600,6 +600,17 @@ class FlagsBuilder(StackBuilder):
                 one = Lin(more * (here.const + arriving), tuple((more * c, p, h) for c, p, h in here.terms))
                 t.outputs.append((request, Least(Least(one, small), _wherever(asked[0]))))
 
+    def own_attacks_counted(self) -> None:
+        """How many creatures of a card attacked this turn (`attackedThisTurn:`), for a condition that asks it of its
+        own source: each declared attack counts, from a turn's start. Its copies are not told apart: after one attacked, one
+        that stayed home passes for it. Run once every move is built."""
+        asked = [p for p in self.net.places if p.startswith("attackedThisTurn:")]
+        for t in self.net.transitions.values() if asked else ():
+            if t.kind == "attack" and (place := f"attackedThisTurn:{t.side}:{t.card}") in self.net.places:
+                t.outputs.append((place, const(1)))
+            elif any(p.startswith("attacked:") for p in t.resets):
+                t.resets.extend(asked)
+
     def exiles_counted(self) -> None:
         """"If a card was put into exile this turn" (`cardEnteredExile`): every move that puts
         cards into exile counts them (`exiledThisTurn`, reset as a turn starts), one that returns

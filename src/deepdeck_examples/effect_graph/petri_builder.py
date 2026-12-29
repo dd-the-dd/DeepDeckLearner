@@ -368,6 +368,7 @@ class NetBuilder(LocksBuilder, LegendsBuilder):
                 self.net.place(f"{own}:{side}", "rule", side)
         self.graveyards_exiled()
         self.exiles_counted()
+        self.own_attacks_counted()
         self.combat_is_over()
         self.whole_zones_left()
         merge_duplicates(self.net)
