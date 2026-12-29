@@ -225,7 +225,7 @@ class ManaBuilder(EffectsBuilder):
         generic = None
         zone = str(rule.get("activationZone") or "battlefield")
         here = {"hand": "hand", "graveyard": "gy"}.get(zone, "bf")
-        tapped = sacrificed = discarded = False
+        tapped = sacrificed = discarded = exiled = False
         for cost in rule.get("costs") or []:
             if not isinstance(cost, Mapping):
                 continue
@@ -235,6 +235,7 @@ class ManaBuilder(EffectsBuilder):
                 tapped = True
             elif kind in {"sacrificePermanent", "exileSource"} and own:
                 sacrificed = True
+                exiled = exiled or kind == "exileSource"
             elif kind == "payMana":
                 arcs, generic = self.mana_cost_arcs(side, cost.get("manaCost"))
                 inputs += arcs
@@ -269,6 +270,7 @@ class ManaBuilder(EffectsBuilder):
             once = self.net.place(f"once:{side}:{name}", "rule", side)
             if not any(place == once for place, _ in inputs):  # a loyalty cost is once per turn already
                 inputs.append((once, const(1)))
+        gone = [(f"exile:{side}", const(1))] if exiled else [(f"gy:{side}:{name}", const(1)), (f"gy:{side}", const(1))]
         if here == "bf":
             if tapped:
                 inputs.append((f"bf:{side}:{name}", const(1)))
@@ -279,7 +281,7 @@ class ManaBuilder(EffectsBuilder):
                 else:
                     outputs.remove((f"tapped:{side}:{name}", const(1)))
                 if name not in self.pieces[side]:  # a token ceases to exist (CR 111.7)
-                    outputs += [(f"gy:{side}:{name}", const(1)), (f"gy:{side}", const(1))]
+                    outputs += gone
                 inputs.append((f"perms:{side}", const(1)))
                 if name in self.pieces[side] and _is_type(self.definitions[side][name], "Artifact"):
                     inputs.append((f"artifacts:{side}", const(1)))
@@ -288,8 +290,7 @@ class ManaBuilder(EffectsBuilder):
         else:
             if sacrificed:
                 inputs += [(f"{here}:{side}:{name}", const(1)), (f"{here}:{side}", const(1))]
-                outputs += [(f"gy:{side}:{name}", const(1)), (f"gy:{side}", const(1))] if here == "hand" else \
-                    [(f"exile:{side}", const(1))]
+                outputs += gone if here == "hand" else [(f"exile:{side}", const(1))]
                 if discarded:
                     outputs.append((f"discarded:{side}", const(1)))  # cycling discards the card itself
             else:
