@@ -496,6 +496,12 @@ def marking_from_decision(net: PetriNet, decision: Mapping[str, Any], *,
                 marking[on] += 1
                 for target, weight in arcs:
                     marking[target] += weight.value(marking)
+        for name in {str(key.split(":", 1)[1]) for key, card in net.cards.items() if key.startswith(f"{side}:") and card.get("ownSize")}:
+            for on, holds, arcs in net.cards[f"{side}:{name}"]["ownSize"]:
+                if holds.holds(marking):  # (on the kind, not once per copy)
+                    marking[on] = 1
+                    for target, weight in arcs:
+                        marking[target] += weight.value(marking)
         for kind, values in boosts.items():
             # one kind, one power: the creatures' live power differs from the kind's by its average;
             # the side's anthem, which the net adds itself, is out of a live power
