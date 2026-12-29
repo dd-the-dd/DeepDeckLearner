@@ -4,17 +4,22 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import threading
 from dataclasses import replace
 from typing import Any
 
 import pytest
 from deepdeck_agent import Decision
-from test_net_adversary import BOLT, ME, MOUNTAIN, Stub
-from test_net_tree import tree_agent
+from test_net_adversary import BOLT, ME, MOUNTAIN, THEM, Stub
+from test_net_stack import SELF as YOU
+from test_net_stack import loses, trigger
+from test_net_tree import net_ready, tree_agent
 from test_net_value import PASS, facing_the_wurm
 
+from deepdeck_examples import net_value
 from deepdeck_examples.effect_graph.petri_builder import build_petri_net
 from deepdeck_examples.effect_graph.petri_net import const
+from deepdeck_examples.effect_graph.win_share import OutOfTime
 from deepdeck_examples.net_tree import _sources, pays
 
 SELF = {"kind": "self"}
@@ -77,6 +82,57 @@ def test_the_guide_is_exiled_then_the_spell_is_cast(submits: bool, monkeypatch: 
     then = Engine(floating=True) if submits else None
     assert asyncio.run(agent.make_decision(position(then, floating=True))).action_id == "cast"
     assert then is None or then.asked == ["h1"]
+
+
+@pytest.mark.parametrize("submits", [True, False])
+@pytest.mark.parametrize("late", ["net", "plan"])
+def test_what_the_guide_was_exiled_for_is_cast_on_a_slow_machine(late: str, submits: bool, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The whole net arrives between the two decisions, or no time was left to keep the plan: nothing is thought again."""
+    agent = tree_agent(Stub(), BLAST, GUIDE, MOUNTAIN)
+    here = threading.Event()
+    ask = agent.ahead.ask
+    if late == "net":
+        monkeypatch.setattr(agent.ahead, "ask", lambda name, make, *rest: ask(name, lambda: (here.wait(60), make())[1], *rest))
+    else:
+        def cut(*args: Any, **more: Any) -> Any:
+            raise OutOfTime
+        monkeypatch.setattr(net_value, "make_plan", cut)
+    first = position(Engine(floating=False) if submits else None, floating=False)
+    assert asyncio.run(agent.make_decision(first)).action_id == "exile"
+    here.set()
+    net_ready(agent, first)
+    assert (agent.value_counters["net.stale"] > 0) is (late == "net") and (agent._plan is None) is (late == "plan")
+    monkeypatch.setattr(agent, "_weigh", lambda *a, **k: pytest.fail("searched"))
+    then = position(Engine(floating=True) if submits else None, floating=True)
+    assert asyncio.run(agent.make_decision(then)).action_id == "cast"
+    assert agent.value_counters["mana.used"] == 1
+
+
+def test_the_mana_made_is_weighed_again_once_something_else_happened() -> None:
+    agent = tree_agent(Stub(), BLAST, GUIDE, MOUNTAIN)
+    assert asyncio.run(agent.make_decision(position(None, floating=False))).action_id == "exile"
+    then = position(None, floating=True)
+    then.game.raw["step"] = "postcombatMain"
+    asyncio.run(agent.make_decision(then))
+    assert agent.value_counters["mana.used"] == 0
+
+
+def test_a_guide_exiled_in_answer_to_the_stack_pays_for_the_answer(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No plan is kept while the stack waits."""
+    agent = tree_agent(Stub(), {**BLAST, "typeLine": "Instant"}, GUIDE, MOUNTAIN)
+
+    def answering(floating: bool) -> Decision:
+        asked = position(None, floating=floating)
+        asked.game.raw["players"][0]["hand"][0]["definition"]["typeLine"] = "Instant"
+        asked.game.raw["players"][0]["life"] = 3
+        asked.game.raw["stack"] = trigger(THEM, loses(4, {"kind": "opponentsOf", "player": YOU}))  # (dead once it resolves)
+        return asked
+
+    net_ready(agent, answering(False))
+    assert asyncio.run(agent.make_decision(answering(False))).action_id == "exile"
+    assert agent._plan is None
+    monkeypatch.setattr(agent, "_explore", lambda *a, **k: pytest.fail("searched"))
+    assert asyncio.run(agent.make_decision(answering(True))).action_id == "cast"
 
 
 def test_a_move_the_engine_refuses_is_told_with_its_reason() -> None:
