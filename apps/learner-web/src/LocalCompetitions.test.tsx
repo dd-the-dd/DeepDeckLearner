@@ -965,7 +965,7 @@ test('a failed match can be retried from scratch', async () => {
   vi.mocked(api.retryCompetitionMatch).mockImplementation(answers({...failed, matches: [{...failed.matches[0], status: 'ready', attempts: []}]} as unknown as LocalCompetition));
   render(<CompetitionHistory initialId="c1" onCreate={vi.fn()} onWatch={vi.fn()} onReplays={vi.fn()} />);
   // In "Needs attention", and in the bracket.
-  expect(await screen.findAllByRole('button', {name: 'Retry match'})).toHaveLength(2);
+  await waitFor(() => expect(screen.getAllByRole('button', {name: 'Retry match'})).toHaveLength(2));
   fireEvent.click(within(screen.getByRole('region', {name: 'Needs attention'})).getByRole('button', {name: 'Retry match'}));
   expect(api.retryCompetitionMatch).toHaveBeenCalledWith('c1', 'm1');
   await waitFor(() => expect(screen.queryByRole('button', {name: 'Retry match'})).not.toBeInTheDocument());
