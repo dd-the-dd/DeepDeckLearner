@@ -911,6 +911,12 @@ button { color: inherit; }
 .pixi-extension-controls .match-sound-controls { margin:0;padding:0;border:0;background:none;color:#e8dcc4;display:flex;align-items:center;gap:.5rem;min-width:0; }
 .pixi-extension-controls label { display:flex;align-items:center;gap:.35rem;font-size:12px; }
 .pixi-extension-controls select { min-height:36px;max-width:220px;width:auto;padding:5px; }
+/* The table's settings keep their own size and colour: with a page form's, the menu outgrows the screen. */
+.pixi-visual-preferences label,
+.pixi-in-settings label { margin:0;color:inherit; }
+.pixi-visual-preferences input:is([type=checkbox],[type=radio]),
+.pixi-extension-controls .pixi-in-settings input[type=checkbox] { flex:none;width:18px;height:18px;min-height:0;margin:0;padding:0; }
+@media(pointer:coarse) { .pixi-visual-preferences label { min-height:32px; } }
 .pixi-extension-controls .match-sound-controls input { width:84px;min-width:0; }
 .pixi-extension-controls .spectator-perspective small { flex:1 1 100%;max-width:250px;font-size:10px; }
 .pixi-extension-controls .pixi-playback-controls { display:flex;align-items:center;gap:.35rem;flex:1 1 auto;min-width:0;flex-wrap:wrap; }
