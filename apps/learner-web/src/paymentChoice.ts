@@ -9,6 +9,8 @@ export type PaymentSource = { actionId: string; cardInstanceId: string; label: s
 export type OpenPayment = {
   actionId: string;
   cost?: string;
+  /** What is still to pay of it, once something is paid. */
+  costLeft?: string;
   paid: string[];
   steps: PaymentSource[];
   sources: PaymentSource[];

@@ -1038,7 +1038,8 @@ export default function LocalPixiRenderer({ flags, deckSelections, cardCatalog: 
         payment.paid.length ? PIXI_LABELS.tableChoice.payPaid.replace("{mana}", payment.paid.map((symbol) => `{${symbol}}`).join("")) : "",
         ...payTexts.automatic,
       ].filter(Boolean).join(" · "),
-      prompt: payment.cost ? PIXI_LABELS.tableChoice.payPrompt.replace("{cost}", payment.cost) : PIXI_LABELS.tableChoice.payPromptAny,
+      prompt: payment.costLeft ? PIXI_LABELS.tableChoice.payPromptLeft.replace("{cost}", payment.costLeft)
+        : payment.cost ? PIXI_LABELS.tableChoice.payPrompt.replace("{cost}", payment.cost) : PIXI_LABELS.tableChoice.payPromptAny,
       step: `${view.decision?.id}:pay:${payment.actionId}`,
     } : activeTargetPlan ? {
       ...targetPlanStep(activeTargetPlan),
