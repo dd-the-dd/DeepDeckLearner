@@ -961,6 +961,11 @@ export default function LocalPixiRenderer({ flags, deckSelections, cardCatalog: 
   const bottomIds = useMemo(() => projection.decision?.kind === "mulliganBottom" && mulliganActions.length
     ? new Set<string>((projection.decision.options ?? []).map((option: any) => String(option.cardInstanceId)))
     : null, [mulliganActions, projection]);
+  // Asked in the bar, so that nothing covers the cards.
+  const payingWays = useMemo(
+    () => payment?.sources.filter((source) => source.cardInstanceId === payingCardId) ?? [],
+    [payment, payingCardId],
+  );
   const interaction = useMemo<Interaction>(() => isReplay ? { targeting: true } : bottomIds ? { targetableIds: bottomIds, targeting: true } : damageChoice && damagePlan ? ({
     badges: new Map(Object.entries(damagePlan.amounts)),
     prompt: `Click a blocker to deal it lethal damage from ${damageChoice.attackerName}.`,
@@ -970,7 +975,14 @@ export default function LocalPixiRenderer({ flags, deckSelections, cardCatalog: 
     ),
     targeting: true,
   }) : ({
-    choice: payment ? {
+    choice: payment && payingWays.length ? {
+      actions: payingWays.map((way) => ({ id: way.actionId, label: paymentWayLabel(way, PIXI_LABELS.tableChoice) })),
+      cancel: true,
+      chosen: 0,
+      confirm: false,
+      prompt: PIXI_LABELS.tableChoice.payWay,
+      step: `${view.decision?.id}:pay:${payment.actionId}:${payingCardId}`,
+    } : payment ? {
       actions: [{ id: "automatic", label: PIXI_LABELS.tableChoice.payAutomatically }],
       cancel: true,
       chosen: payment.steps.length,
@@ -1008,7 +1020,7 @@ export default function LocalPixiRenderer({ flags, deckSelections, cardCatalog: 
     selectedIds,
     targetableIds,
     targeting: Boolean(payment || activeTargetPlan || cardChoice || cardNameChoice),
-  }), [activeTargetPlan, bottomIds, cardChoice, cardNameChoice, cardSelectionValid, chosenIds, damageBlockerIds, damageChoice, damagePlan, isReplay, orderLegend, payment, selectedCardIds, selectedIds, tableChoiceCards.length, targetPlan, targetableIds, view.decision?.id]);
+  }), [activeTargetPlan, bottomIds, cardChoice, cardNameChoice, cardSelectionValid, chosenIds, damageBlockerIds, damageChoice, damagePlan, isReplay, orderLegend, payingCardId, payingWays, payment, selectedCardIds, selectedIds, tableChoiceCards.length, targetPlan, targetableIds, view.decision?.id]);
   const localPlayerKey = useMemo(
     () => (projection.players ?? []).find((player: any) => player.role === "human")?.key as string | undefined,
     [projection.players],
@@ -1159,7 +1171,6 @@ export default function LocalPixiRenderer({ flags, deckSelections, cardCatalog: 
   // The Engine names the cards that can be used; one is opened to learn how, and put back without effect.
   const objectIds = useMemo(() => tableChoiceCardIds(projection, true), [projection]);
   const openedChoices = useMemo(() => openedCardChoices(opened, (id) => objectIds.has(id)), [objectIds, opened]);
-  const payingWays = payment?.sources.filter((source) => source.cardInstanceId === payingCardId) ?? [];
   const openedNumber = (openedChoices.length === 1 ? openedChoices : openedChoices.filter((choice) => choice.action.id === announcing))
     .find((choice) => choice.number);
   // The card clicked here, until what it offers is on screen: a lone choice is then taken at once.
@@ -1251,7 +1262,10 @@ export default function LocalPixiRenderer({ flags, deckSelections, cardCatalog: 
   const chooseOnTable = useCallback((payload: { id?: string }) => {
     if (payment) {
       if (actionsBusy) return;
-      if (payload.id === "undo") pay(payWith(payment, payment.steps.slice(0, -1)));
+      const way = payingWays.find((source) => source.actionId === payload.id);
+      if (way) pay(payWith(payment, [...payment.steps, way]));
+      else if (payingWays.length && payload.id === "cancel") setPayingCardId(null);
+      else if (payload.id === "undo") pay(payWith(payment, payment.steps.slice(0, -1)));
       else if (payload.id === "automatic") pay(payWith(payment, payment.steps, true));
       else if (payload.id === "cancel") closeCard();
       return;
@@ -1266,7 +1280,7 @@ export default function LocalPixiRenderer({ flags, deckSelections, cardCatalog: 
       if (result?.actionId) submit(result.actionId);
       else if (result?.plan) setTargetPlan(result.plan);
     }
-  }, [actionsBusy, activeTargetPlan, cancelTargets, cardChoice, closeCard, pay, payment, selectedCardIds, submit]);
+  }, [actionsBusy, activeTargetPlan, cancelTargets, cardChoice, closeCard, pay, payingWays, payment, selectedCardIds, submit]);
 
   const handleCard = useCallback((payload: any) => {
     const card = payload?.card ?? payload;
@@ -1648,11 +1662,6 @@ export default function LocalPixiRenderer({ flags, deckSelections, cardCatalog: 
       <strong>Choose how to use this card</strong>
       <div>{sourceChoices.map((action) => <button key={action.id} type="button" onClick={() => beginAction(action)}>{paidActionLabel(action, view.state)}</button>)}</div>
       <button type="button" className="subtle" onClick={() => setSourceChoices([])}>Cancel</button>
-    </div>}
-    {payment && payingWays.length > 0 && <div className="pixi-action-palette">
-      <strong>Choose how it pays</strong>
-      <div>{payingWays.map((way) => <button key={way.actionId} type="button" disabled={actionsBusy} onClick={() => pay(payWith(payment, [...payment.steps, way]))}>{paymentWayLabel(way, PIXI_LABELS.tableChoice)}</button>)}</div>
-      <button type="button" className="subtle" onClick={() => setPayingCardId(null)}>Cancel</button>
     </div>}
     {!activeTargetPlan && !payment && opened && openedNumber && <div className="pixi-action-palette">
       <strong>{openedNumber.label}</strong>
