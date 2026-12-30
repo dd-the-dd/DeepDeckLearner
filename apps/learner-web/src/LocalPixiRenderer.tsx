@@ -1695,7 +1695,8 @@ export default function LocalPixiRenderer({ flags, deckSelections, cardCatalog: 
       {isReplay && control && <span className="replay-player-control" role="status">{control.decider} decides for {control.other}</span>}
       {isReplay && onSpectatorPerspectiveChange && <SpectatorPerspective view={view} value={spectatorPerspective ?? 'global'} onChange={onSpectatorPerspectiveChange} compact />}
       {isReplay && <BroadcastViewControls value={broadcastView} onChange={chooseBroadcastView} presets={pixi.BROADCAST_PRESETS ?? {}} settingKeys={pixi.BROADCAST_SETTING_KEYS ?? []} />}
-      <MatchSoundControls state={soundState} />
+      {/* Open over the table, it hides cards to click: in a game it waits behind the settings button. */}
+      {isReplay ? <MatchSoundControls state={soundState} /> : <div className="pixi-in-settings"><MatchSoundControls state={soundState} /></div>}
       {onHideHand && <button type="button" className="local-hide-hand" onClick={onHideHand}>Hide hand / pass screen</button>}
     </>, controlsHost)}
     <div className={`local-pixi-vue-host${isReplay ? " replay-pixi-vue-host" : ""}`} ref={host} />
