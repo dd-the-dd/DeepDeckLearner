@@ -38,6 +38,7 @@ from .agent_studio import (
 from .agent_studio import (
     update_agent as update_programmatic_agent,
 )
+from .blank_cards import with_known_facts
 from .card_images import etag, prefetch_in_background
 from .catalogs import (
     CatalogAuthenticationError,
@@ -90,12 +91,16 @@ from .deck_workshop import (
     list_decks as list_workshop_decks,
 )
 from .deck_workshop import (
+    shown_deck as shown_workshop_deck,
+)
+from .deck_workshop import (
     update_deck as update_workshop_deck,
 )
 from .experience import experience_settings, save_experience_settings
 from .format_pilots import (
     PlaybookPrecompiler,
     deck_deleted,
+    deck_downloaded,
     deck_imported,
     is_format_pilot,
     library_deck_ids,
@@ -1658,7 +1663,7 @@ def create_app(root: Path | None = None) -> FastAPI:
     @app.get("/api/v1/deck-workshop/decks/{deck_id}")
     def workshop_deck(deck_id: str) -> dict[str, Any]:
         try:
-            return find_workshop_deck(resolved_root, deck_id)
+            return shown_workshop_deck(resolved_root, deck_id)
         except ValueError as error:
             raise HTTPException(status_code=404, detail=str(error)) from error
 
@@ -1702,7 +1707,7 @@ def create_app(root: Path | None = None) -> FastAPI:
         except (OSError, ValueError) as error:
             raise HTTPException(status_code=422, detail=str(error)) from error
         adopt(deck_id)  # A deck created empty and filled by import joins its pilot here, once.
-        return updated
+        return {**updated, "cards": with_known_facts(resolved_root, updated["cards"])}
 
     def deck_deletion_blocker(deck_id: str) -> str | None:
         """Why a local deck cannot be deleted yet: an agent masters it, or an unfinished
@@ -1784,7 +1789,7 @@ def create_app(root: Path | None = None) -> FastAPI:
             raise HTTPException(status_code=401, detail=str(error)) from error
         except CatalogError as error:
             raise HTTPException(status_code=502, detail=str(error)) from error
-        adopt(downloaded.get("versionId"))
+        deck_downloaded(resolved_root, downloaded.get("versionId"))
         return downloaded
 
     @app.get("/api/v1/catalog/decks/{version_id}/cover")

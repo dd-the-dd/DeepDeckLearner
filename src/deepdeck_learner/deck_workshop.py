@@ -14,6 +14,7 @@ from urllib.parse import quote, unquote
 import httpx
 
 from . import deck_legality
+from .blank_cards import deck_colors, with_known_facts
 from .card_kinds import auxiliary_flags, playable_card_count
 from .deck_edits import check_deck_version, deck_transaction
 from .deck_visuals import deck_cover
@@ -242,22 +243,13 @@ def _cards(value: Any, current: list[dict[str, Any]] | None = None) -> list[dict
     return result
 
 
-def _colors(cards: list[dict[str, Any]]) -> list[str]:
-    values: set[str] = set()
-    for card in cards:
-        raw = card.get("colorIdentity", [])
-        if isinstance(raw, list):
-            values.update(str(color) for color in raw if str(color) in {"W", "U", "B", "R", "G"})
-    return [color for color in ("W", "U", "B", "R", "G") if color in values]
-
-
 def _materialize(root: Path, deck: dict[str, Any]) -> None:
     snapshot = dict(deck)
     snapshot.pop("schemaVersion", None)
     snapshot["id"] = deck["id"]
     snapshot["deckId"] = deck["id"]
     snapshot["creator"] = "You · local"
-    snapshot["colors"] = _colors(deck.get("cards", []))
+    snapshot["colors"] = deck_colors(root, {"cards": deck.get("cards", [])})
     snapshot["cardCount"] = playable_card_count(deck.get("cards", []))
     _write_json(_snapshot_path(root, str(deck["id"])), snapshot)
 
@@ -275,7 +267,7 @@ def key_cards(value: Any) -> list[str]:
     return names
 
 
-def _summary(deck: dict[str, Any]) -> dict[str, Any]:
+def _summary(root: Path, deck: dict[str, Any]) -> dict[str, Any]:
     from .deck_sync import sync_summary
 
     cards = deck.get("cards", []) if isinstance(deck.get("cards"), list) else []
@@ -299,7 +291,7 @@ def _summary(deck: dict[str, Any]) -> dict[str, Any]:
         "keyCards": deck.get("keyCards", []),
         "format": deck["format"],
         "version": int(deck.get("version", 1)),
-        "colors": _colors(cards),
+        "colors": deck_colors(root, {"cards": cards}),
         "coverCard": deck_cover(deck),
         "playableCardCount": playable_count,
         "sectionCounts": counts,
@@ -320,7 +312,7 @@ def list_decks(root: Path) -> list[dict[str, Any]]:
             deck = _load(path)
             # Cached legality only: a listing must not wait on Scryfall.
             legality = deck_legality.check(root, deck, fetch=False)
-            result.append({**_summary(deck), "legality": legality})
+            result.append({**_summary(root, deck), "legality": legality})
         except ValueError:
             continue
     return sorted(result, key=lambda item: str(item.get("updatedAt", "")), reverse=True)
@@ -345,6 +337,13 @@ def find_deck(root: Path, deck_id: str) -> dict[str, Any]:
 
 
 @deck_transaction
+def shown_deck(root: Path, deck_id: str) -> dict[str, Any]:
+    """The deck as its page shows it: cards saved bare come with the facts already known.
+    The saved deck, and what a sync sends, stay as they are."""
+    deck = find_deck(root, deck_id)
+    return {**deck, "cards": with_known_facts(root, deck["cards"])}
+
+
 def store_workspace(root: Path, deck: dict[str, Any], *, backup: bool = False) -> dict[str, Any]:
     """Persist a synchronized workspace without treating sync metadata as a deck edit."""
     path = _deck_path(root, str(deck.get("id", "")))

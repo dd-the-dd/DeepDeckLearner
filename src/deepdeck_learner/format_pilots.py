@@ -145,11 +145,14 @@ def _offer_key(deck_id: str, game_format: str) -> str:
 
 
 def _remember(root: Path, deck_ids: Iterable[str]) -> None:
-    offered = sorted(_offered(root) | set(deck_ids))
+    _write_offered(root, _offered(root) | set(deck_ids))
+
+
+def _write_offered(root: Path, offered: set[str]) -> None:
     path = _registry_path(root)
     path.parent.mkdir(parents=True, exist_ok=True)
     pending = path.with_suffix(".pending")
-    pending.write_text(json.dumps({"offered": offered}, indent=1) + "\n", "utf-8")
+    pending.write_text(json.dumps({"offered": sorted(offered)}, indent=1) + "\n", "utf-8")
     pending.replace(path)
 
 
@@ -230,6 +233,16 @@ def detach_deck(root: Path, deck_id: str) -> None:
                         "revisionReason": "Deleted deck removed from the format pilot.",
                     },
                 )
+
+
+def deck_downloaded(root: Path, deck_id: Any) -> list[str]:
+    """After a deck came (back) to this computer. Its copy was gone, so an earlier offer no longer
+    counts: the pilot dropped the deck with its copy, not because the player removed it."""
+    if isinstance(deck_id, str):
+        with _lock:
+            offered = _offered(root)
+            _write_offered(root, offered - {deck_id, _offer_key(deck_id, OPEN)})
+    return deck_imported(root, [deck_id])
 
 
 def deck_imported(root: Path, deck_ids: Iterable[Any]) -> list[str]:

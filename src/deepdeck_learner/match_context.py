@@ -47,6 +47,7 @@ from typing import Any
 from deepdeck_examples.effect_graph.lethal import EARLY_TURNS
 from deepdeck_examples.effect_graph.matchup_report import score
 
+from .blank_cards import deck_colors
 from .jobs import JobValidationError
 from .statistics_store import iter_rows
 
@@ -160,6 +161,7 @@ class MatchContexts:
                 return {"status": "unavailable", "decks": {}, "favourite": None, "event": event,
                         "reason": "A deck of this match is not downloaded on this computer."}
             game_format = game_format or str(snapshot.get("format") or "legacy")
+            snapshot = {**snapshot, "colors": deck_colors(self.root, snapshot)}
             decks[deck_id] = decklist(snapshot, deck_id, _images(self.root, deck_id))
             plain[deck_id] = plain_lands(snapshot)
         game_format = (game_format or "legacy").casefold()

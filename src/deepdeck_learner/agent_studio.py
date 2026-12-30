@@ -180,6 +180,7 @@ def _deck_summary(root: Path, version_id: str, expected_format: str) -> dict[str
         or str(snapshot.get("format", "")).casefold() != expected_format
     ):
         raise ValueError(f"Deck {version_id} must be a downloaded {expected_format} deck.")
+    from .blank_cards import deck_colors
     from .card_kinds import playable_card_count
     from .deck_visuals import deck_cover
 
@@ -192,7 +193,7 @@ def _deck_summary(root: Path, version_id: str, expected_format: str) -> dict[str
         "creator": snapshot.get("creator"),
         "version": int(snapshot.get("version", 1) or 1),
         "format": expected_format,
-        "colors": snapshot.get("colors", []),
+        "colors": deck_colors(root, snapshot),
         "coverCard": deck_cover(snapshot),
         "playableCardCount": playable_card_count(snapshot["cards"])
         if isinstance(snapshot.get("cards"), list)
