@@ -42,6 +42,25 @@ test('only this viewer’s explicit known cards, current choices and public reve
   expect(JSON.stringify(viewForLocalSeat(raw,'a').state!.players![3].hand)).not.toContain('Private');
 });
 
+test('a library shows its top card to its player, or to everyone when it is revealed, and no other card',()=>{
+  const raw=fixture();
+  const seat=raw.state!.players![1];
+  seat.library=[card('b-under'),card('b-top')];
+  const seen=(viewer:string)=>JSON.stringify(viewForLocalSeat(raw,viewer).state!.players![1].library);
+  expect(seen('b')).not.toContain('Private');
+  raw.libraryTops={b:'owner'};
+  expect(seen('b')).toContain('Private b-top');
+  expect(seen('b')).not.toContain('Private b-under');
+  expect(seen('a')).not.toContain('Private');
+  raw.libraryTops={b:'everyone'};
+  expect(seen('a')).toContain('Private b-top');
+  expect(seen('a')).not.toContain('Private b-under');
+  raw.libraryTops=undefined;
+  raw.state!.ruleModifiers=[{kind:'knownLibraryCards',viewerId:'a',playerId:'b',cardInstanceIds:['b-under']}];
+  expect(seen('a')).toContain('Private b-under');
+  expect(seen('b')).not.toContain('Private');
+});
+
 test('a search grant shows this viewer the searched zone, and nobody else',()=>{
   const raw=fixture();
   raw.state!.ruleModifiers=[

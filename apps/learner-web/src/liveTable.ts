@@ -4,7 +4,7 @@ import type { EngineView } from "./LocalPixiTable";
 import { flagImage } from "./PlayerPortrait";
 import type { Job } from "./api";
 
-type Frame = { sequence: number; state?: EngineView["state"]; matchState?: EngineView["matchState"]; calculatedStats?: unknown };
+type Frame = { sequence: number; state?: EngineView["state"]; matchState?: EngineView["matchState"]; calculatedStats?: unknown; libraryTops?: EngineView["libraryTops"] };
 
 /** Who the Engine waits for, as its spectator stream last said it (`activity`, absent from an older Engine),
  * and when its newest frame arrived. The table turns it into "… is thinking" or "Engine is computing". */
@@ -22,7 +22,8 @@ export function progressView(shown: EngineView, frame: Frame): EngineView | null
   if (!frame.state) return null;
   const game = gameNumber(frame.matchState) - gameNumber(shown.matchState);
   if (game < 0 || game === 0 && lastEvent(frame.state) <= lastEvent(shown.state)) return null;
-  return { ...shown, state: frame.state, matchState: frame.matchState ?? shown.matchState, decision: null, ...(frame.calculatedStats ? { calculatedStats: frame.calculatedStats } : {}) } as EngineView;
+  // The frame says whose library shows its top card now: not what the last answer said.
+  return { ...shown, libraryTops: frame.libraryTops, state: frame.state, matchState: frame.matchState ?? shown.matchState, decision: null, ...(frame.calculatedStats ? { calculatedStats: frame.calculatedStats } : {}) } as EngineView;
 }
 
 /**
