@@ -10,6 +10,7 @@ from typing import Any
 import httpx
 
 from . import card_images, deck_legality, scryfall
+from .blank_cards import deck_colors
 from .card_kinds import playable_card_count
 from .deck_visuals import deck_cover
 from .formats import FORMAT_ERROR, FORMATS, engine_mode
@@ -109,7 +110,7 @@ def _snapshot_items(
             "creator": deck.get("creator"),
             "version": int(deck.get("version", 1) or 1),
             "format": game_format,
-            "colors": deck.get("colors", []),
+            "colors": deck_colors(root, deck),
             "playableCardCount": _playable_card_count(cards) if isinstance(cards, list) else 0,
             "cached": True,
             "coverCard": deck_cover(deck),

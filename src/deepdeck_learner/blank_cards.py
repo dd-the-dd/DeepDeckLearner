@@ -13,9 +13,12 @@ from typing import Any
 import httpx
 
 from . import scryfall
+from .card_kinds import auxiliary_flags
 
 _FACTS = ("typeLine", "manaCost", "oracleText", "power", "toughness", "loyalty")
 LOOKED_UP = (*_FACTS, "name", "layout", "manaValue", "colors", "colorIdentity", "faces", "isToken", "isGamePiece")
+
+_memory: dict[Path, tuple[int, dict[str, dict[str, Any]]]] = {}
 
 
 def is_blank(card: dict[str, Any]) -> bool:
@@ -89,6 +92,55 @@ def _lookup(names: list[str]) -> dict[str, dict[str, Any]]:
             if isinstance(card, dict) and card.get("type_line"):
                 found[_key(card)] = _facts(card)
     return found
+
+
+def _remembered(root: Path) -> dict[str, dict[str, Any]]:
+    """The facts already looked up on this computer, read again only when the file changes."""
+    path = root / ".deepdeck" / "blank-card-facts.json"
+    try:
+        stamp = path.stat().st_mtime_ns
+        if _memory.get(path, (None,))[0] != stamp:
+            known = json.loads(path.read_text(encoding="utf-8"))
+            _memory[path] = (stamp, known if isinstance(known, dict) else {})
+        return _memory[path][1]
+    except (OSError, ValueError):
+        return {}
+
+
+def with_known_facts(root: Path, cards: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The cards with the facts this computer already knows, under the name they were saved with.
+    Never waits on Scryfall."""
+    if not any(isinstance(card, dict) and is_blank(card) for card in cards):
+        return cards
+    known = _remembered(root)
+    return [
+        {**card, **known[_key(card)], "name": card["name"]}
+        if isinstance(card, dict) and is_blank(card) and _key(card) in known
+        else card
+        for card in cards
+    ]
+
+
+def deck_colors(root: Path, deck: dict[str, Any]) -> list[str]:
+    """A deck's colors, as the League counts them: the printed colors of the cards it plays,
+    sideboard included. Its saved colors when the cards tell nothing."""
+    cards = deck.get("cards")
+    values: set[Any] = set()
+    for card in with_known_facts(root, cards) if isinstance(cards, list) else []:
+        if (
+            not isinstance(card, dict)
+            or card.get("section") == "considering"
+            or any(auxiliary_flags(card))
+        ):
+            continue
+        printed = card.get("colors")
+        # Decks saved by older versions only hold the color identity.
+        printed = printed if isinstance(printed, list) else card.get("colorIdentity")
+        values.update(printed if isinstance(printed, list) else [])
+    saved = deck.get("colors")
+    return [color for color in "WUBRG" if color in values] or (
+        saved if isinstance(saved, list) else []
+    )
 
 
 def complete_blank_cards(root: Path, cards: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[str]]:

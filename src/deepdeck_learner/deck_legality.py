@@ -20,6 +20,7 @@ from typing import Any
 import httpx
 
 from . import scryfall
+from .blank_cards import with_known_facts
 from .card_kinds import auxiliary_flags
 from .formats import OPEN
 
@@ -376,6 +377,8 @@ def enforce(
     ``fetch=False`` uses the cached list only (see ``card_legalities``); the
     report then names the cards whose legality is not known yet in ``unchecked``.
     """
+    if game_format == "commander":  # A bare commander would look colorless and cut colored cards.
+        cards = with_known_facts(root, cards)
     if game_format == OPEN:  # Every card is allowed: nothing to look up.
         trimmed, report = apply_rules(cards, game_format, {})
         return trimmed, {**report, "unchecked": []}

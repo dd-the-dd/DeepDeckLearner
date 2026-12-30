@@ -7,6 +7,8 @@ from contextlib import suppress
 from pathlib import Path
 from typing import Any
 
+from .blank_cards import deck_colors
+
 METRIC_WINDOWS = frozenset({"50", "200", "1000", "5000", "all"})
 MAX_METRIC_POINTS = 500
 _DIRECTORY_SIZE_CACHE_SECONDS = 300.0
@@ -101,7 +103,7 @@ def _model_decks(root: Path, run: Path, metadata: dict[str, Any]) -> list[dict[s
                 "creator": deck.get("creator"),
                 "version": int(deck.get("version") or 1),
                 "format": str(deck.get("format", metadata.get("format", "legacy"))),
-                "colors": deck.get("colors", []),
+                "colors": deck_colors(root, deck),
                 "playableCardCount": int(
                     deck.get("playableCardCount", deck.get("cardCount", 0)) or 0
                 ),

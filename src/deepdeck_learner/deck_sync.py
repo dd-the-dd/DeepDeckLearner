@@ -12,6 +12,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from .blank_cards import complete_blank_cards
 from .deck_edits import check_deck_version
 from .deck_workshop import SCHEMA_VERSION, find_deck, list_decks, store_workspace
 from .formats import FORMATS
@@ -433,6 +434,9 @@ def import_server_workspace(
         }
         if not remote.get("hasUnpublishedChanges") and remote.get("latestVersionId"):
             deck["sync"]["publishedFingerprint"] = fingerprint
+        # The site can hold a card by name and picture only: learn its colors now, for the lists.
+        # The saved cards stay as the site sent them.
+        complete_blank_cards(root, cards)
         return store_workspace(root, deck, backup=bool(current))
 
 
