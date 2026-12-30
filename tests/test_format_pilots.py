@@ -16,6 +16,7 @@ from deepdeck_learner.app import create_app
 from deepdeck_learner.format_pilots import (
     PlaybookPrecompiler,
     attach_decks,
+    deck_downloaded,
     deck_imported,
     find_format_pilot,
 )
@@ -331,3 +332,19 @@ def test_a_legacy_deck_changed_to_open_joins_the_open_pilot(tmp_path: Path) -> N
     pilot = find_format_pilot(tmp_path, "open")
     assert pilot is not None
     assert (pilot["name"], pilot["deckVersionIds"]) == ("Open pilot", ["casual"])
+
+
+def test_a_deck_downloaded_again_after_its_copy_was_gone_joins_the_pilot_again(
+    tmp_path: Path,
+) -> None:
+    _snapshot(tmp_path, "sefris", "commander", 100)
+    _snapshot(tmp_path, "toph", "commander", 100)
+    deck_imported(tmp_path, ["sefris", "toph"])
+    pilot = find_format_pilot(tmp_path, "commander")
+    assert pilot is not None
+    (tmp_path / ".deepdeck" / "decks" / "sefris.json").unlink()
+    update_agent(tmp_path, pilot["id"], {"deckVersionIds": ["toph"]})
+
+    _snapshot(tmp_path, "sefris", "commander", 100)
+    assert deck_downloaded(tmp_path, "sefris") == ["sefris"]
+    assert find_agent(tmp_path, pilot["id"])[1]["deckVersionIds"] == ["toph", "sefris"]

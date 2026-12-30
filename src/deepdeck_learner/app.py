@@ -100,6 +100,7 @@ from .experience import experience_settings, save_experience_settings
 from .format_pilots import (
     PlaybookPrecompiler,
     deck_deleted,
+    deck_downloaded,
     deck_imported,
     is_format_pilot,
     library_deck_ids,
@@ -1788,7 +1789,7 @@ def create_app(root: Path | None = None) -> FastAPI:
             raise HTTPException(status_code=401, detail=str(error)) from error
         except CatalogError as error:
             raise HTTPException(status_code=502, detail=str(error)) from error
-        adopt(downloaded.get("versionId"))
+        deck_downloaded(resolved_root, downloaded.get("versionId"))
         return downloaded
 
     @app.get("/api/v1/catalog/decks/{version_id}/cover")
