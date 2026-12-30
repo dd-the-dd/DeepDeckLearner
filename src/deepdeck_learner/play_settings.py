@@ -75,6 +75,15 @@ DEFAULT_MATCH_TIMEOUT_SECONDS = 1_200
 """For a match between agents only: two that think 10 s per decision need about 10 minutes."""
 
 
+TURNS_PER_PLAYER = 30
+"""The Engine counts the turn of each player: 30 rounds of a table of four are 120 turns."""
+
+
+def turn_limit(value: Any, seats: int) -> int:
+    turns = _integer(value, "Turn limit", 20, 2_000)
+    return max(turns, TURNS_PER_PLAYER * seats) if seats > 2 else turns
+
+
 def match_timeout(value: Any) -> int:
     return _integer(value, "Match safety limit in seconds", 30, 43_200)
 
@@ -108,7 +117,7 @@ def local_play_settings(payload: dict[str, Any], *, seats: int, has_human: bool)
         "seedSource": "random" if payload.get("seed") is None else "explicit",
         "startingSeat": starting,
         "aiSpeed": ai_speed,
-        "maxTurns": _integer(payload.get("max_turns", 60), "Turn limit", 20, 2_000),
+        "maxTurns": turn_limit(payload.get("max_turns", 60), seats),
         "humanDecisionTimeoutSeconds": idle,
         "matchTimeoutSeconds": limit,
     }
