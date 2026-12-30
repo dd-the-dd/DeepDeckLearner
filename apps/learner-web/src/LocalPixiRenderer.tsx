@@ -56,6 +56,7 @@ import {
 } from "./pixiInteraction";
 import { announcedChoices, openedCardChoices, type CardChoices, type OpenedCard, type OpenedChoice } from './openedCard';
 import PixiNumberField from './PixiNumberField';
+import { ManaCost } from './DeckVisuals';
 import { singleFlight } from "./actionSequence";
 import {
   adjustBlocker,
@@ -93,6 +94,10 @@ type PixiRuntime = {
     selections: DeckPresentation[],
   ) => Record<string, unknown>;
   pixiCombatLinks: (combat: Record<string, unknown>) => any[];
+  /** Whether the cards chosen answer a card choice of the Engine, and the totals it asks for. */
+  pixiCardSelectionStatus: typeof DeepDeckPixi.pixiCardSelectionStatus;
+  pixiCardSelectionTotals: typeof DeepDeckPixi.pixiCardSelectionTotals;
+  pixiManaDistributionText: typeof DeepDeckPixi.pixiManaDistributionText;
   projectGameSessionView: (view: EngineView, options: Record<string, unknown>) => Projection;
   /** A Scryfall image URL routed through the host's image cache (PixiImageUrl.mjs). */
   pixiImageUrl: (url: string) => string;
@@ -509,6 +514,13 @@ function paidActionLabel(action: any, state: unknown) {
   return warning ? `${actionLabel(action)} — ${warning}` : actionLabel(action);
 }
 
+// A sentence with its mana symbols drawn: "How much {U}?".
+function manaText(text: string): ReactNode[] {
+  return text.split(/((?:\{[^{}]+\})+)/u).filter(Boolean).map((part, index) => part.startsWith("{")
+    ? <ManaCost key={index} value={part} />
+    : part);
+}
+
 const ZONE_LABELS: Record<string, string> = {
   exile: "Exile",
   graveyard: "Graveyard",
@@ -874,11 +886,12 @@ export default function LocalPixiRenderer({ flags, deckSelections, cardCatalog: 
     ? sideboardDecision(view.decision, projection.resolutionCardChoice?.initialSelectedCardIds)
     : null;
   const cardChoice = sideboarding ? null : projection.resolutionCardChoice;
-  const cardSelectionValid = Boolean(
-    cardChoice &&
-    selectedCardIds.length >= Number(cardChoice.minimum) &&
-    selectedCardIds.length <= Number(cardChoice.maximum),
+  // How many, and what the Engine asks of the set as a whole (total power 12 or more).
+  const cardSelection = useMemo(
+    () => pixi.pixiCardSelectionStatus(cardChoice, selectedCardIds),
+    [cardChoice, selectedCardIds],
   );
+  const cardSelectionValid: boolean = cardSelection.complete;
   const orderLegend = cardOrderLegend(cardChoice);
   // Several blockers: the player clicks them on the table instead of answering one blocker at a time.
   const damageChoice = useMemo(() => {
@@ -935,6 +948,13 @@ export default function LocalPixiRenderer({ flags, deckSelections, cardCatalog: 
     () => new Set<string>(tableChoiceCards.map((card: any) => String(card.id))),
     [tableChoiceCards],
   );
+  // A permanent that asks as it enters (devour) is not on the table yet: it is named.
+  const enteringName = projection.decision?.kind === "replacementChoice" ? projection.decisionSourceCard?.name ?? "" : "";
+  // Every card at once, when they may all be chosen.
+  const everyCardIds = useMemo<string[]>(() => cardChoice?.kind === "cardSelection"
+    && cardChoice.cards.length <= Number(cardChoice.maximum)
+    ? cardChoice.cards.map((card: any) => String(card.id))
+    : [], [cardChoice]);
   const opened = (isReplay ? null : projection.opened) as OpenedCard | null;
   const payment = opened?.payment ?? null;
   const payableActionIds = useMemo(() => offeredActionIds(opened?.actions ?? []), [opened]);
@@ -999,14 +1019,17 @@ export default function LocalPixiRenderer({ flags, deckSelections, cardCatalog: 
       prompt: activeTargetPlan.prompt,
       step: `${view.decision?.id}:${activeTargetPlan.actions[0]?.id}:${activeTargetPlan.index}`,
     } : cardChoice && tableChoiceCards.length ? {
+      actions: everyCardIds.length > 2
+        ? [{ id: "all", label: PIXI_LABELS.tableChoice.chooseAll.replace("{count}", String(everyCardIds.length)), disabled: selectedCardIds.length === everyCardIds.length }]
+        : [],
       chosen: selectedCardIds.length,
       complete: cardSelectionValid,
       // Ordering cards is confirmed even when only one is left.
-      confirm: cardChoice.kind === "cardOrder",
-      detail: orderLegend,
+      confirm: cardChoice.kind === "cardOrder" || undefined,
+      detail: [orderLegend, pixi.pixiCardSelectionTotals(cardSelection, PIXI_LABELS.tableChoice)].filter(Boolean).join(" · "),
       maximum: Number(cardChoice.maximum ?? 0),
       minimum: Number(cardChoice.minimum ?? 0),
-      prompt: cardChoice.prompt,
+      prompt: enteringName ? `${enteringName}: ${cardChoice.prompt}` : cardChoice.prompt,
       step: `${view.decision?.id}`,
     } : null,
     orderedIds: chosenIds,
@@ -1020,7 +1043,7 @@ export default function LocalPixiRenderer({ flags, deckSelections, cardCatalog: 
     selectedIds,
     targetableIds,
     targeting: Boolean(payment || activeTargetPlan || cardChoice || cardNameChoice),
-  }), [activeTargetPlan, bottomIds, cardChoice, cardNameChoice, cardSelectionValid, chosenIds, damageBlockerIds, damageChoice, damagePlan, isReplay, orderLegend, payingCardId, payingWays, payment, selectedCardIds, selectedIds, tableChoiceCards.length, targetPlan, targetableIds, view.decision?.id]);
+  }), [activeTargetPlan, bottomIds, cardChoice, cardNameChoice, cardSelection, cardSelectionValid, chosenIds, damageBlockerIds, damageChoice, damagePlan, enteringName, everyCardIds, isReplay, orderLegend, payingCardId, payingWays, payment, selectedCardIds, selectedIds, tableChoiceCards.length, targetPlan, targetableIds, view.decision?.id]);
   const localPlayerKey = useMemo(
     () => (projection.players ?? []).find((player: any) => player.role === "human")?.key as string | undefined,
     [projection.players],
@@ -1150,6 +1173,8 @@ export default function LocalPixiRenderer({ flags, deckSelections, cardCatalog: 
     initialCardSelection(projection.resolutionCardChoice),
   );
   const loopNumber = loopNumberPrompt(projection.numberChoice);
+  // How much of one color, of mana to share between several.
+  const sharedMana = projection.numberChoice?.manaDistribution ?? null;
   // Loop counts default to the maximum (accept / ask for everything); others to the minimum.
   const defaultNumber = loopNumber ? loopNumber.defaultValue : Number(projection.numberChoice?.minimum ?? 0);
   const loopProposal = isReplay ? null : loopShortcutProposal(view.decision);
@@ -1272,6 +1297,7 @@ export default function LocalPixiRenderer({ flags, deckSelections, cardCatalog: 
     }
     if (!activeTargetPlan) {
       if (payload.id === "undo") setSelectedCardIds((current) => current.slice(0, -1));
+      else if (payload.id === "all") setSelectedCardIds(everyCardIds);
       else if (payload.id === "confirm" && cardChoice) submit(cardChoice.options[0].actionId, { cardInstanceIds: selectedCardIds });
     } else if (payload.id === "undo") setTargetPlan({ ...activeTargetPlan, chosen: activeTargetPlan.chosen.slice(0, -1) });
     else if (payload.id === "cancel") cancelTargets();
@@ -1280,7 +1306,7 @@ export default function LocalPixiRenderer({ flags, deckSelections, cardCatalog: 
       if (result?.actionId) submit(result.actionId);
       else if (result?.plan) setTargetPlan(result.plan);
     }
-  }, [actionsBusy, activeTargetPlan, cancelTargets, cardChoice, closeCard, pay, payingWays, payment, selectedCardIds, submit]);
+  }, [actionsBusy, activeTargetPlan, cancelTargets, cardChoice, closeCard, everyCardIds, pay, payingWays, payment, selectedCardIds, submit]);
 
   const handleCard = useCallback((payload: any) => {
     const card = payload?.card ?? payload;
@@ -1645,6 +1671,21 @@ export default function LocalPixiRenderer({ flags, deckSelections, cardCatalog: 
         >{name}</button>)}
       </div>}
     </form>}
+    {projection.numberChoice && <div className="pixi-action-palette">
+      <strong>{loopNumber?.label ?? (sharedMana
+        ? manaText(PIXI_LABELS.tableChoice.manaOf.replace("{mana}", `{${sharedMana.symbol}}`))
+        : projection.numberChoice.prompt)}</strong>
+      {sharedMana && <span>{manaText(pixi.pixiManaDistributionText(sharedMana, PIXI_LABELS.tableChoice))}</span>}
+      <PixiNumberField
+        key={view.decision?.id}
+        action="Confirm"
+        minimum={projection.numberChoice.minimum}
+        maximum={projection.numberChoice.maximum}
+        value={numberValue}
+        onChange={setNumberValue}
+        onConfirm={(value) => submit(projection.actions[0].id, { numberValue: value })}
+      />
+    </div>}
     {!activeTargetPlan && sourceXChoice && <div className="pixi-action-palette">
       <strong>Choose X</strong>
       <PixiNumberField
@@ -1894,17 +1935,6 @@ export default function LocalPixiRenderer({ flags, deckSelections, cardCatalog: 
       </div>}
       {(tableChoiceCards.length === 0 || cardChoice.revealedCards?.length > 0) && <button type="button" disabled={!cardSelectionValid} onClick={() => submit(cardChoice.options[0].actionId, { cardInstanceIds: selectedCardIds })}>Confirm selection ({selectedCardIds.length})</button>}
     </div>}
-    {projection.numberChoice && <div className="pixi-action-palette">
-      <strong>{loopNumber?.label ?? projection.numberChoice.prompt}</strong>
-      <PixiNumberField
-        key={view.decision?.id}
-        action="Confirm"
-        minimum={projection.numberChoice.minimum}
-        maximum={projection.numberChoice.maximum}
-        value={numberValue}
-        onChange={setNumberValue}
-        onConfirm={(value) => submit(projection.actions[0].id, { numberValue: value })}
-      />
-    </div>}</>}
+    </>}
   </div>;
 }
