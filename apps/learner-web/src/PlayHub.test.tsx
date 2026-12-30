@@ -46,7 +46,7 @@ test('local play exposes the requested fast rhythms, match durations and turn pr
   expect(within(rhythm).getAllByRole('option').map(option=>option.getAttribute('value'))).toEqual(['1ms','10ms','100ms']);
   const turns=screen.getByLabelText('Turn limit per game');
   expect(turns).toHaveValue('60');
-  expect(within(turns).getAllByRole('option').map(option=>option.getAttribute('value'))).toEqual(['20','30','40','60','100']);
+  expect(within(turns).getAllByRole('option').map(option=>option.getAttribute('value'))).toEqual(['20','30','40','60','100','120','160','200']);
   const durations=within(screen.getByLabelText('Match safety limit')).getAllByRole('option').map(option=>option.getAttribute('value'));
   expect(durations.filter(Boolean)).toEqual(['60','180','600','1200','1800','3600']);
 });

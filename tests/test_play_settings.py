@@ -38,6 +38,15 @@ def test_turn_limit_presets_are_preserved(turns):
     assert local_play_settings({"max_turns": turns}, seats=2, has_human=False)["maxTurns"] == turns
 
 
+@pytest.mark.parametrize(("seats", "turns"), [(2, 60), (3, 90), (4, 120)])
+def test_a_table_has_at_least_thirty_turns_per_player(seats, turns):
+    assert local_play_settings({}, seats=seats, has_human=False)["maxTurns"] == turns
+    asked = local_play_settings({"max_turns": 60}, seats=seats, has_human=False)
+    assert asked["maxTurns"] == turns
+    more = local_play_settings({"max_turns": 200}, seats=seats, has_human=False)
+    assert more["maxTurns"] == 200
+
+
 def test_blank_seed_draws_fresh_entropy_and_explicit_seed_never_uses_it(monkeypatch):
     from deepdeck_learner import play_settings
 
