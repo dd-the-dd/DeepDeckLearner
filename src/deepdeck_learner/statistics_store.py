@@ -198,8 +198,9 @@ def save_settings(root: Path, payload: dict[str, Any]) -> dict[str, Any]:
 def tracking_targets(
     root: Path, seats: list[dict[str, Any]], decks: list[dict[str, Any]]
 ) -> list[dict[str, Any]]:
-    with replay_storage_lock(root, namespace="statistics"):
-        rules = _settings(root)["rules"]
+    # Read without the lock: the settings file is replaced whole, and a game must not
+    # fail to start because another one is saving its statistics.
+    rules = _settings(root)["rules"]
     result = []
     for index, (seat, deck) in enumerate(zip(seats, decks, strict=True), 1):
         human = seat.get("kind") == "human"
