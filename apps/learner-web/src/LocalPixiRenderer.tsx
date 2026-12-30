@@ -29,7 +29,7 @@ import {
 import SpectatorPerspective, { recordedCardIsHidden } from './SpectatorPerspective';
 import MatchSoundControls, { tableSound, type MatchCue, type SoundSignal } from './MatchSoundControls';
 import { useSoundSettings } from './sound-settings';
-import { clickedPayment, offeredActionIds, paymentWayLabel, payWith, useAutomaticPayment, type PaymentProposal } from './paymentChoice';
+import { clickedPayment, clickedTap, offeredActionIds, paymentWayLabel, payWith, useAutomaticPayment, type PaymentProposal, type PaymentSource } from './paymentChoice';
 import { ambientLayer, cueAmount, matchCue, type AmbientLayer, type PixiActivity, type PixiSoundState, type PixiTableSound } from "@deepdeck/pixi";
 import { useObservedHeight } from './observedHeight';
 import { missingArtworkRequests, resolveMissingArtwork, type ArtworkRequest } from './missingCardArtwork';
@@ -118,7 +118,7 @@ type QuickPlayStep =
   | { kind: "stop"; reason: string };
 
 type Interaction = {
-  /** A number shown on a card instead of its selection order (damage assigned to a blocker). */
+  /** Shown on a card instead of its selection order (damage assigned to a blocker). */
   badges?: Map<string, number>;
   /** What the table's own bar asks to be clicked (Pixi `scene.tableChoice`). */
   choice?: Record<string, unknown> | null;
@@ -795,6 +795,8 @@ export default function LocalPixiRenderer({ flags, deckSelections, cardCatalog: 
   const [automaticPayment, setAutomaticPayment] = useAutomaticPayment();
   // The permanent clicked to pay that makes mana in different ways.
   const [payingCardId, setPayingCardId] = useState<string | null>(null);
+  // The ability that taps other permanents to pay, and the ones clicked for it.
+  const [tapping, setTapping] = useState<{ wayId: string; chosen: string[] } | null>(null);
   const [soundState, setSoundState] = useState<PixiSoundState | null>(null);
   const soundStateRef = useRef<((state: PixiSoundState) => void) | undefined>(setSoundState);
   const soundRef = useRef<ShallowRef<PixiTableSound | null> | null>(null);
@@ -958,20 +960,21 @@ export default function LocalPixiRenderer({ flags, deckSelections, cardCatalog: 
   const opened = (isReplay ? null : projection.opened) as OpenedCard | null;
   const payment = opened?.payment ?? null;
   const payableActionIds = useMemo(() => offeredActionIds(opened?.actions ?? []), [opened]);
+  const tapWay = tapping ? payment?.sources.find((source) => source.actionId === tapping.wayId) ?? null : null;
   const chosenIds = useMemo(
-    () => payment ? payment.steps.map((step) => step.cardInstanceId) : activeTargetPlan ? activeTargetPlan.chosen : selectedCardIds,
-    [activeTargetPlan, payment, selectedCardIds],
+    () => payment ? tapWay && tapping ? tapping.chosen : payment.steps.flatMap((step) => step.tapped?.length ? step.tapped : [step.cardInstanceId]) : activeTargetPlan ? activeTargetPlan.chosen : selectedCardIds,
+    [activeTargetPlan, payment, selectedCardIds, tapWay, tapping],
   );
   const selectedIds = useMemo(() => new Set(chosenIds), [chosenIds]);
   const targetableIds = useMemo(() => {
-    if (payment) return new Set(payment.sources.map((source) => source.cardInstanceId));
+    if (payment) return new Set(tapWay ? tapWay.tappable : payment.sources.map((source) => source.cardInstanceId));
     if (activeTargetPlan) return candidateTargetIds(activeTargetPlan);
     if (cardNameChoice) return visibleNameCardIds;
     const maximumReached = selectedCardIds.length >= Number(cardChoice?.maximum ?? 0);
     return new Set<string>([...tableChoiceIds].filter(
       (id) => !maximumReached || selectedIds.has(id),
     ));
-  }, [activeTargetPlan, cardChoice?.maximum, cardNameChoice, selectedCardIds.length, selectedIds, tableChoiceIds, visibleNameCardIds]);
+  }, [activeTargetPlan, cardChoice?.maximum, cardNameChoice, selectedCardIds.length, selectedIds, tableChoiceIds, payment, tapWay, visibleNameCardIds]);
   // Keep or mulligan, then the cards for the bottom: the table's own dock, as in the playtest.
   const mulliganActions = useMemo(() => isReplay || projection.decision?.playerId !== seatPlayerId ? []
     : pixi.pixiMulliganDecisionActions(projection.decision, {
@@ -986,6 +989,21 @@ export default function LocalPixiRenderer({ flags, deckSelections, cardCatalog: 
     () => payment?.sources.filter((source) => source.cardInstanceId === payingCardId) ?? [],
     [payment, payingCardId],
   );
+  // What the payment asks to tap for an ability, and whom the automatic one would.
+  const payTexts = useMemo(() => {
+    const names = new Map<string, string>(view.state.players.flatMap((player: any) => player.battlefield)
+      .map((card: any) => [String(card.instanceId), String(card.definition?.name ?? "")]));
+    const mana = (step: PaymentSource) => step.mana.map((symbol) => `{${symbol}}`).join("");
+    const labels = PIXI_LABELS.tableChoice;
+    return {
+      prompt: tapWay ? labels.payTap.replace("{name}", names.get(tapWay.cardInstanceId) ?? "")
+        .replace("{count}", String(tapWay.taps)).replace("{mana}", mana(tapWay)) : "",
+      automatic: (payment?.automaticSteps ?? []).filter((step) => step.tapped?.length).map((step) => labels.payTapAutomatic
+        .replace("{name}", names.get(step.cardInstanceId) ?? "")
+        .replace("{cards}", (step.tapped ?? []).map((id) => names.get(id) ?? "").join(", "))
+        .replace("{mana}", mana(step))),
+    };
+  }, [payment, tapWay, view.state]);
   const interaction = useMemo<Interaction>(() => isReplay ? { targeting: true } : bottomIds ? { targetableIds: bottomIds, targeting: true } : damageChoice && damagePlan ? ({
     badges: new Map(Object.entries(damagePlan.amounts)),
     prompt: `Click a blocker to deal it lethal damage from ${damageChoice.attackerName}.`,
@@ -995,7 +1013,15 @@ export default function LocalPixiRenderer({ flags, deckSelections, cardCatalog: 
     ),
     targeting: true,
   }) : ({
-    choice: payment && payingWays.length ? {
+    choice: payment && tapWay && tapping ? {
+      cancel: true,
+      chosen: tapping.chosen.length,
+      confirm: false,
+      maximum: tapWay.taps,
+      minimum: tapWay.taps,
+      prompt: payTexts.prompt,
+      step: `${view.decision?.id}:pay:${payment.actionId}:${tapWay.actionId}`,
+    } : payment && payingWays.length ? {
       actions: payingWays.map((way) => ({ id: way.actionId, label: paymentWayLabel(way, PIXI_LABELS.tableChoice) })),
       cancel: true,
       chosen: 0,
@@ -1008,7 +1034,10 @@ export default function LocalPixiRenderer({ flags, deckSelections, cardCatalog: 
       chosen: payment.steps.length,
       // The Engine takes the action by itself once nothing is left to pay.
       confirm: false,
-      detail: payment.paid.length ? PIXI_LABELS.tableChoice.payPaid.replace("{mana}", payment.paid.map((symbol) => `{${symbol}}`).join("")) : "",
+      detail: [
+        payment.paid.length ? PIXI_LABELS.tableChoice.payPaid.replace("{mana}", payment.paid.map((symbol) => `{${symbol}}`).join("")) : "",
+        ...payTexts.automatic,
+      ].filter(Boolean).join(" · "),
       prompt: payment.cost ? PIXI_LABELS.tableChoice.payPrompt.replace("{cost}", payment.cost) : PIXI_LABELS.tableChoice.payPromptAny,
       step: `${view.decision?.id}:pay:${payment.actionId}`,
     } : activeTargetPlan ? {
@@ -1043,7 +1072,7 @@ export default function LocalPixiRenderer({ flags, deckSelections, cardCatalog: 
     selectedIds,
     targetableIds,
     targeting: Boolean(payment || activeTargetPlan || cardChoice || cardNameChoice),
-  }), [activeTargetPlan, bottomIds, cardChoice, cardNameChoice, cardSelection, cardSelectionValid, chosenIds, damageBlockerIds, damageChoice, damagePlan, enteringName, everyCardIds, isReplay, orderLegend, payingCardId, payingWays, payment, selectedCardIds, selectedIds, tableChoiceCards.length, targetPlan, targetableIds, view.decision?.id]);
+  }), [activeTargetPlan, bottomIds, cardChoice, cardNameChoice, cardSelection, cardSelectionValid, chosenIds, damageBlockerIds, damageChoice, damagePlan, enteringName, everyCardIds, isReplay, orderLegend, payTexts, payingCardId, payingWays, payment, selectedCardIds, selectedIds, tableChoiceCards.length, tapWay, tapping, targetPlan, targetableIds, view.decision?.id]);
   const localPlayerKey = useMemo(
     () => (projection.players ?? []).find((player: any) => player.role === "human")?.key as string | undefined,
     [projection.players],
@@ -1188,6 +1217,7 @@ export default function LocalPixiRenderer({ flags, deckSelections, cardCatalog: 
     setTargetPlan(null);
     setSourceChoices([]);
     setPayingCardId(null);
+    setTapping(null);
     // The Engine then asks how the opened card's action is paid, only when it matters.
     if (!extra && !automaticPayment && payableActionIds.has(actionId)) onAction("", { pay: { actionId } });
     else onAction(actionId, extra);
@@ -1288,7 +1318,13 @@ export default function LocalPixiRenderer({ flags, deckSelections, cardCatalog: 
     if (payment) {
       if (actionsBusy) return;
       const way = payingWays.find((source) => source.actionId === payload.id);
-      if (way) pay(payWith(payment, [...payment.steps, way]));
+      if (tapWay && tapping) {
+        if (payload.id === "undo") setTapping({ ...tapping, chosen: tapping.chosen.slice(0, -1) });
+        else if (payload.id === "cancel") setTapping(null);
+        return;
+      }
+      if (way?.taps) { setPayingCardId(null); setTapping({ wayId: way.actionId, chosen: [] }); }
+      else if (way) pay(payWith(payment, [...payment.steps, way]));
       else if (payingWays.length && payload.id === "cancel") setPayingCardId(null);
       else if (payload.id === "undo") pay(payWith(payment, payment.steps.slice(0, -1)));
       else if (payload.id === "automatic") pay(payWith(payment, payment.steps, true));
@@ -1306,7 +1342,7 @@ export default function LocalPixiRenderer({ flags, deckSelections, cardCatalog: 
       if (result?.actionId) submit(result.actionId);
       else if (result?.plan) setTargetPlan(result.plan);
     }
-  }, [actionsBusy, activeTargetPlan, cancelTargets, cardChoice, closeCard, everyCardIds, pay, payingWays, payment, selectedCardIds, submit]);
+  }, [actionsBusy, activeTargetPlan, cancelTargets, cardChoice, closeCard, everyCardIds, pay, payingWays, payment, selectedCardIds, submit, tapWay, tapping]);
 
   const handleCard = useCallback((payload: any) => {
     const card = payload?.card ?? payload;
@@ -1319,8 +1355,15 @@ export default function LocalPixiRenderer({ flags, deckSelections, cardCatalog: 
     }
     if (payment) {
       const paidId = String(card?.id ?? card?.instanceId ?? "");
+      if (tapWay && tapping) {
+        const tapped = actionsBusy ? null : clickedTap(payment, tapWay, tapping.chosen, paidId);
+        if (tapped) setTapping({ ...tapping, chosen: tapped.chosen });
+        if (tapped?.proposal) pay(tapped.proposal);
+        return;
+      }
       const clicked = actionsBusy ? null : clickedPayment(payment, paidId);
       if (clicked?.proposal) pay(clicked.proposal);
+      else if (clicked?.ways?.length === 1) setTapping({ wayId: clicked.ways[0].actionId, chosen: [] });
       else if (clicked?.ways) setPayingCardId(paidId);
       return;
     }
@@ -1356,7 +1399,7 @@ export default function LocalPixiRenderer({ flags, deckSelections, cardCatalog: 
       if (xChoice) setNumberValue(xChoice.minimum);
       setSourceChoices(choices);
     }
-  }, [actionsBusy, activeTargetPlan, beginAction, beginOpened, cardChoice, cardNameChoice, chooseCard, chooseEntity, damageBlockerIds, damageChoice, objectIds, openCard, opened, openedChoices, pay, payment, submit, tableChoiceIds, view.state, visibleNameCardIds]);
+  }, [actionsBusy, activeTargetPlan, beginAction, beginOpened, cardChoice, cardNameChoice, chooseCard, chooseEntity, damageBlockerIds, damageChoice, objectIds, openCard, opened, openedChoices, pay, payment, submit, tableChoiceIds, tapWay, tapping, view.state, visibleNameCardIds]);
 
   const cardRef = useRef(handleCard);
   // The Pixi table shows its own large preview for table hovers; the React
