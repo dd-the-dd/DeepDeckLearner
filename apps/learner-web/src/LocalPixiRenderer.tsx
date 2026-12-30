@@ -45,9 +45,11 @@ import {
   castingXNumberChoice,
   decisionPanelActions,
   paymentLifeWarning,
+  confirmPlanStep,
   selectPlanTarget,
   selectOnlyAttackDefender,
   tableChoiceCardIds,
+  targetPlanStep,
   targetPlanFromAction,
   type TargetPlan,
 } from "./pixiInteraction";
@@ -112,6 +114,8 @@ type QuickPlayStep =
 type Interaction = {
   /** A number shown on a card instead of its selection order (damage assigned to a blocker). */
   badges?: Map<string, number>;
+  /** What the table's own bar asks to be clicked (Pixi `scene.tableChoice`). */
+  choice?: Record<string, unknown> | null;
   orderedIds?: string[];
   selectedIds?: Set<string>;
   targetableIds?: Set<string>;
@@ -361,6 +365,7 @@ export function pixiScene(
       ),
       type: item.type,
     })),
+    tableChoice: interaction.choice ?? null,
     // The top bar names the turn and the dock the prompt; the hint only reports the end.
     status: outcome ? winner ? `GG, ${winner.name}!` : "Game over: draw" : "",
     turn: { number: projection.step?.turn ?? 1, playerName: projection.step?.playerName ?? "" },
@@ -383,6 +388,8 @@ type PixiEventRefs = {
   leave: RefObject<() => void>;
   pass: RefObject<() => void>;
   passTurn: RefObject<() => void>;
+  // The bar of the objects chosen on the table: confirm, undo or cancel.
+  choice?: RefObject<(payload: { id?: string }) => void>;
   player: RefObject<(player: any) => void>;
   stack: RefObject<(item: any) => void>;
   // Pixi "Attack all" / "Clear attackers": `{ actionIds }` to declare or withdraw.
@@ -463,6 +470,7 @@ export function mountPixi(
       onTogglePassTurn: () => events.passTurn.current(),
       onPlayerClick: (player: any) => events.player.current(player),
       onStackClick: (item: any) => events.stack.current(item),
+      onTableChoice: (payload: { id?: string }) => events.choice?.current(payload),
       onAttackAll: (payload: any) => events.sequence.current(payload),
       onClearAttackers: (payload: any) => events.sequence.current(payload),
       onBroadcastCue: (cue: unknown) => events.broadcast?.current?.(cue),
@@ -862,6 +870,12 @@ export default function LocalPixiRenderer({ flags, deckSelections, cardCatalog: 
     ? sideboardDecision(view.decision, projection.resolutionCardChoice?.initialSelectedCardIds)
     : null;
   const cardChoice = sideboarding ? null : projection.resolutionCardChoice;
+  const cardSelectionValid = Boolean(
+    cardChoice &&
+    selectedCardIds.length >= Number(cardChoice.minimum) &&
+    selectedCardIds.length <= Number(cardChoice.maximum),
+  );
+  const orderLegend = cardOrderLegend(cardChoice);
   // Several blockers: the player clicks them on the table instead of answering one blocker at a time.
   const damageChoice = useMemo(() => {
     if (isReplay) return null;
@@ -892,7 +906,12 @@ export default function LocalPixiRenderer({ flags, deckSelections, cardCatalog: 
     () => new Set<string>(visibleNameCards.map((card: any) => String(card.id))),
     [visibleNameCards],
   );
-  const tableCardIds = useMemo(() => tableChoiceCardIds(projection), [projection]);
+  // A search shows every card it found in its own window; any other choice of
+  // a graveyard's or exile's cards is made in that pile's viewer.
+  const tableCardIds = useMemo(
+    () => tableChoiceCardIds(projection, !cardChoice?.revealedCards?.length),
+    [cardChoice?.revealedCards?.length, projection],
+  );
   const tableChoiceCards = useMemo(
     () => (cardChoice?.cards ?? []).filter((card: any) => tableCardIds.has(String(card.id))),
     [cardChoice, tableCardIds],
@@ -912,7 +931,8 @@ export default function LocalPixiRenderer({ flags, deckSelections, cardCatalog: 
     () => new Set<string>(tableChoiceCards.map((card: any) => String(card.id))),
     [tableChoiceCards],
   );
-  const selectedIds = useMemo(() => new Set(selectedCardIds), [selectedCardIds]);
+  const chosenIds = activeTargetPlan ? activeTargetPlan.chosen : selectedCardIds;
+  const selectedIds = useMemo(() => new Set(chosenIds), [chosenIds]);
   const targetableIds = useMemo(() => {
     if (activeTargetPlan) return candidateTargetIds(activeTargetPlan);
     if (cardNameChoice) return visibleNameCardIds;
@@ -939,9 +959,27 @@ export default function LocalPixiRenderer({ flags, deckSelections, cardCatalog: 
     ),
     targeting: true,
   }) : ({
-    orderedIds: selectedCardIds,
+    choice: activeTargetPlan ? {
+      ...targetPlanStep(activeTargetPlan),
+      cancel: Boolean(targetPlan),
+      chosen: activeTargetPlan.chosen.length,
+      detail: activeTargetPlan.keys.length > 1 ? `Step ${activeTargetPlan.index + 1} of ${activeTargetPlan.keys.length}` : "",
+      prompt: activeTargetPlan.prompt,
+      step: `${view.decision?.id}:${activeTargetPlan.actions[0]?.id}:${activeTargetPlan.index}`,
+    } : cardChoice && tableChoiceCards.length ? {
+      chosen: selectedCardIds.length,
+      complete: cardSelectionValid,
+      // Ordering cards is confirmed even when only one is left.
+      confirm: cardChoice.kind === "cardOrder",
+      detail: orderLegend,
+      maximum: Number(cardChoice.maximum ?? 0),
+      minimum: Number(cardChoice.minimum ?? 0),
+      prompt: cardChoice.prompt,
+      step: `${view.decision?.id}`,
+    } : null,
+    orderedIds: chosenIds,
     prompt: activeTargetPlan
-      ? `${activeTargetPlan.prompt} (${activeTargetPlan.index + 1}/${activeTargetPlan.keys.length})`
+      ? activeTargetPlan.prompt
       : cardChoice && tableChoiceCards.length
         ? cardChoice.prompt
       : cardNameChoice
@@ -950,7 +988,7 @@ export default function LocalPixiRenderer({ flags, deckSelections, cardCatalog: 
     selectedIds,
     targetableIds,
     targeting: Boolean(activeTargetPlan || cardChoice || cardNameChoice),
-  }), [activeTargetPlan, bottomIds, cardChoice, cardNameChoice, damageBlockerIds, damageChoice, damagePlan, isReplay, selectedCardIds, selectedIds, tableChoiceCards.length, targetableIds]);
+  }), [activeTargetPlan, bottomIds, cardChoice, cardNameChoice, cardSelectionValid, chosenIds, damageBlockerIds, damageChoice, damagePlan, isReplay, orderLegend, selectedCardIds, selectedIds, tableChoiceCards.length, targetPlan, targetableIds, view.decision?.id]);
   const localPlayerKey = useMemo(
     () => (projection.players ?? []).find((player: any) => player.role === "human")?.key as string | undefined,
     [projection.players],
@@ -1096,7 +1134,8 @@ export default function LocalPixiRenderer({ flags, deckSelections, cardCatalog: 
   }, [onAction]);
   // The Engine names the cards that can be used; one is opened to learn how, and put back without effect.
   const opened = (isReplay ? null : projection.opened) as OpenedCard | null;
-  const openedChoices = useMemo(() => openedCardChoices(opened), [opened]);
+  const objectIds = useMemo(() => tableChoiceCardIds(projection, true), [projection]);
+  const openedChoices = useMemo(() => openedCardChoices(opened, (id) => objectIds.has(id)), [objectIds, opened]);
   const openedNumber = (openedChoices.length === 1 ? openedChoices : openedChoices.filter((choice) => choice.action.id === announcing))
     .find((choice) => choice.number);
   // The card clicked here, until what it offers is on screen: a lone choice is then taken at once.
@@ -1185,6 +1224,19 @@ export default function LocalPixiRenderer({ flags, deckSelections, cardCatalog: 
     else if (result.plan) setTargetPlan(result.plan);
   }, [activeTargetPlan, submit]);
 
+  const chooseOnTable = useCallback((payload: { id?: string }) => {
+    if (!activeTargetPlan) {
+      if (payload.id === "undo") setSelectedCardIds((current) => current.slice(0, -1));
+      else if (payload.id === "confirm" && cardChoice) submit(cardChoice.options[0].actionId, { cardInstanceIds: selectedCardIds });
+    } else if (payload.id === "undo") setTargetPlan({ ...activeTargetPlan, chosen: activeTargetPlan.chosen.slice(0, -1) });
+    else if (payload.id === "cancel") cancelTargets();
+    else if (payload.id === "confirm") {
+      const result = confirmPlanStep(activeTargetPlan);
+      if (result?.actionId) submit(result.actionId);
+      else if (result?.plan) setTargetPlan(result.plan);
+    }
+  }, [activeTargetPlan, cancelTargets, cardChoice, selectedCardIds, submit]);
+
   const handleCard = useCallback((payload: any) => {
     const card = payload?.card ?? payload;
     if (damageChoice) {
@@ -1218,7 +1270,7 @@ export default function LocalPixiRenderer({ flags, deckSelections, cardCatalog: 
     // While a card grid is open, its own resolution options are chosen there, not in a second palette.
     const choices = castingPaymentPresentations((card?.actionState?.options ?? []).filter(
       (option: any) => !(cardChoice && option?.kind === "chooseResolution"),
-    ));
+    ), (id) => objectIds.has(id));
     // A lone choice whose payment costs life is confirmed in the palette, never taken on one click.
     if (choices.length === 1 && !paymentLifeWarning(choices[0], view.state)) beginAction(choices[0]);
     else if (choices.length > 0) {
@@ -1226,7 +1278,7 @@ export default function LocalPixiRenderer({ flags, deckSelections, cardCatalog: 
       if (xChoice) setNumberValue(xChoice.minimum);
       setSourceChoices(choices);
     }
-  }, [activeTargetPlan, beginAction, beginOpened, cardChoice, cardNameChoice, chooseCard, chooseEntity, damageBlockerIds, damageChoice, openCard, opened, openedChoices, submit, tableChoiceIds, view.state, visibleNameCardIds]);
+  }, [activeTargetPlan, beginAction, beginOpened, cardChoice, cardNameChoice, chooseCard, chooseEntity, damageBlockerIds, damageChoice, objectIds, openCard, opened, openedChoices, submit, tableChoiceIds, view.state, visibleNameCardIds]);
 
   const cardRef = useRef(handleCard);
   // The Pixi table shows its own large preview for table hovers; the React
@@ -1239,7 +1291,9 @@ export default function LocalPixiRenderer({ flags, deckSelections, cardCatalog: 
   const passTurnRef = useRef<() => void>(() => undefined);
   const dockActionRef = useRef<(payload: { id?: string }) => void>(() => undefined);
   const exitRef = useRef(onExit);
+  const choiceRef = useRef<(payload: { id?: string }) => void>(() => undefined);
   useEffect(() => { cardRef.current = handleCard; }, [handleCard]);
+  useEffect(() => { choiceRef.current = chooseOnTable; }, [chooseOnTable]);
   useEffect(() => {
     playerRef.current = (player: any) => {
       const id = player?.key ?? player?.id;
@@ -1403,6 +1457,7 @@ export default function LocalPixiRenderer({ flags, deckSelections, cardCatalog: 
         player: playerRef,
         sequence: sequenceRef,
         dockAction: dockActionRef,
+        choice: choiceRef,
         stack: stackRef,
         soundState: soundStateRef,
         playbackRate: playbackRateRef,
@@ -1453,12 +1508,6 @@ export default function LocalPixiRenderer({ flags, deckSelections, cardCatalog: 
   // The breakpoint choice shows four checkboxes instead of its 16 subset options.
   const abstractActions = breakpointChoice || mulliganActions.length ? [] : decisionPanels.abstract;
   const breakpointActionId = breakpointChoice?.actionFor(loopBreakpoints) ?? null;
-  const cardSelectionValid = Boolean(
-    cardChoice &&
-    selectedCardIds.length >= Number(cardChoice.minimum) &&
-    selectedCardIds.length <= Number(cardChoice.maximum),
-  );
-  const orderLegend = cardOrderLegend(cardChoice);
   const zoneChoicePanelWidth = Math.min(
     54,
     Math.max(16, Math.min(choiceWindowCards.length, 6) * 8.25 + 1.6),
@@ -1544,21 +1593,6 @@ export default function LocalPixiRenderer({ flags, deckSelections, cardCatalog: 
         >{name}</button>)}
       </div>}
     </form>}
-    {activeTargetPlan && <div className="pixi-target-prompt" role="status">
-      <strong>{activeTargetPlan.prompt}</strong>
-      {activeTargetPlan.keys.length > 1 && <span>Step {activeTargetPlan.index + 1}/{activeTargetPlan.keys.length}</span>}
-      {targetPlan && <button type="button" onClick={cancelTargets}>Cancel</button>}
-    </div>}
-    {!activeTargetPlan && cardChoice && tableChoiceCards.length > 0 && <div className="pixi-target-prompt" role="status">
-      <strong>{cardChoice.prompt}</strong>
-      <span>Choose the highlighted cards directly on the table · selected {selectedCardIds.length}/{cardChoice.minimum}–{cardChoice.maximum}</span>
-      {orderLegend && <span className="pixi-order-legend">{orderLegend}</span>}
-      <button
-        type="button"
-        disabled={!cardSelectionValid}
-        onClick={() => submit(cardChoice.options[0].actionId, { cardInstanceIds: selectedCardIds })}
-      >Confirm</button>
-    </div>}
     {!activeTargetPlan && sourceXChoice && <div className="pixi-action-palette">
       <strong>Choose X</strong>
       <PixiNumberField

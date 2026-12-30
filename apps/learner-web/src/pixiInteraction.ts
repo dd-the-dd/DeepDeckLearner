@@ -1,4 +1,6 @@
 /* eslint-disable @typescript-eslint/no-explicit-any -- Engine actions are versioned JSON protocol values. */
+// From source, like the labels: test files mock the "@deepdeck/pixi" package.
+import { pixiSetChoice } from "../../../external/deepdeck-pixi/src/helpers/PixiTableChoice.mjs";
 
 /** Engine view `targetPrompts`: by action id, then target key, what the target is chosen for. */
 export type TargetPrompts = Record<string, Record<string, string>>;
@@ -6,7 +8,10 @@ export type TargetPrompts = Record<string, Record<string, string>>;
 export type TargetPlan = {
   actions: any[];
   index: number;
+  /** What each step chooses: a target, or the objects of one cost (`cost` for `cost:0`, `cost:1`…). */
   keys: string[];
+  /** The objects clicked so far for this step, in any order. */
+  chosen: string[];
   prompt: string;
   /** The action's own label ("Cast Glaring Aegis from hand"), shown before each Engine prompt. */
   label?: string;
@@ -32,6 +37,26 @@ function exactEngineActions(actions: any[]): any[] {
     : [action]);
 }
 
+/** The choice a target key belongs to: `cost` for `cost:0`, `cost:1`… */
+function choiceKey(key: string): string {
+  return key.replace(/:\d+$/u, "");
+}
+
+/** The objects one action takes for a choice, each by the ids a click may give. */
+function chosenObjects(action: any, key: string): string[][] {
+  const targets = Object.entries(action?.targets ?? {})
+    .filter(([target]) => choiceKey(target) === choiceKey(key))
+    .map(([, target]) => target);
+  const mirrored = action?.decisions?.[key];
+  const objects = targets.length ? targets : Array.isArray(mirrored) ? mirrored : [];
+  return objects.flatMap((object: unknown) => {
+    if (typeof object === "string") return [[object]];
+    const ids = new Set<string>();
+    collectProtocolIds(object, ids);
+    return ids.size ? [[...ids]] : [];
+  });
+}
+
 function targetKeysForActions(actions: any[]): string[] {
   return [...new Set(actions.flatMap((action) => [
     ...(action?.targetOrder ?? []),
@@ -52,20 +77,33 @@ function paymentLabel(action: any): string {
 // target's key) and records its identity under `__deepdeck…IdentitiesV1`.
 const TARGET_IDENTITY_DECISION = /^__deepdeck\w*IdentitiesV\d+$/u;
 
-function decisionsExceptTargets(action: any): Record<string, unknown> | null {
+function decisionsExceptTargets(action: any, setKeys: string[]): Record<string, unknown> | null {
   if (!action?.decisions) return null;
-  const targetKeys = new Set(targetKeysForActions([action]));
+  const targetKeys = new Set([...targetKeysForActions([action]).flatMap((key) => [key, choiceKey(key)]), ...setKeys]);
   return Object.fromEntries(Object.entries(action.decisions).filter(
     ([key]) => !targetKeys.has(key) && !TARGET_IDENTITY_DECISION.test(key),
   ));
 }
 
-function sameChoiceExceptTargets(action: any): string {
+function sameChoiceExceptTargets(action: any, setKeys: string[]): string {
   return JSON.stringify([
     action?.kind ?? null,
     action?.cardInstanceId ?? null,
-    decisionsExceptTargets(action),
+    decisionsExceptTargets(action, setKeys),
   ]);
+}
+
+/**
+ * The decisions of these actions that hold objects without declaring them as
+ * targets: the creatures that crew (`["id", …]`), and "up to two targets" when
+ * none is chosen (`[]`, where another action declares targets).
+ */
+function objectSetKeys(actions: any[], isObject: (id: string) => boolean): string[] {
+  const declared = new Set(targetKeysForActions(actions).map(choiceKey));
+  return [...new Set(actions.flatMap((action) => Object.entries(action?.decisions ?? {}).flatMap(([key, value]) =>
+    Array.isArray(value) && (value.length
+      ? value.every((id) => typeof id === "string" && isObject(id))
+      : declared.has(key)) ? [key] : [])))];
 }
 
 /**
@@ -74,17 +112,25 @@ function sameChoiceExceptTargets(action: any): string {
  * same choice apart from their targets become one presentation whose targets
  * are picked on the table, instead of a list of identical labels.
  */
-export function targetAlternativePresentations(actions: any[]): any[] {
+export function targetAlternativePresentations(actions: any[], isObject: (id: string) => boolean = () => false): any[] {
   const groups = new Map<string, any[]>();
+  const setKeys = objectSetKeys(actions, isObject);
   for (const action of actions) {
-    const key = sameChoiceExceptTargets(action);
+    const key = sameChoiceExceptTargets(action, setKeys);
     groups.set(key, [...(groups.get(key) ?? []), action]);
   }
   return [...groups.values()].flatMap((group) => {
+    const keys = [...new Set([
+      ...targetKeysForActions(group).map(choiceKey),
+      ...setKeys.filter((key) => group.some((action) => action?.decisions?.[key]?.length)),
+    ])];
     if (
       group.length < 2 ||
       group.some((action) => action?.engineTargetActions?.length) ||
-      group.some((action) => !targetKeysForActions([action]).length)
+      !keys.length ||
+      // Without a target, only the choice of none ("up to two") belongs with the others.
+      group.some((action) => !keys.some((key) => targetKeysForActions([action]).map(choiceKey).includes(key)
+        || Array.isArray(action?.decisions?.[key])))
     ) {
       return group;
     }
@@ -92,7 +138,7 @@ export function targetAlternativePresentations(actions: any[]): any[] {
       ...group[0],
       id: `targets:${group[0].id}`,
       engineTargetActions: group,
-      engineTargetKeys: targetKeysForActions(group),
+      engineTargetKeys: keys,
       targets: {},
     }];
   });
@@ -124,7 +170,7 @@ function exilePaymentLabel(action: any): string {
  * Turns the Engine's exact alternative-cost actions into a two-stage visual
  * choice. The submitted action ID remains one of the untouched Engine actions.
  */
-export function castingPaymentPresentations(actions: any[]): any[] {
+export function castingPaymentPresentations(actions: any[], isObject?: (id: string) => boolean): any[] {
   const exactActions = exactEngineActions(actions);
   const manaActions = exactActions.filter(
     (action) => action?.decisions?.useAlternativeCost === false,
@@ -148,7 +194,7 @@ export function castingPaymentPresentations(actions: any[]): any[] {
     !exileActions.length ||
     manaActions.length + exileActions.length !== exactActions.length
   ) {
-    return targetAlternativePresentations(actions);
+    return targetAlternativePresentations(actions, isObject);
   }
 
   const manaTargetKeys = targetKeysForActions(manaActions);
@@ -301,7 +347,8 @@ export function sameLabelCardPresentations(actions: any[]): any[] {
   });
 }
 
-export function tableChoiceCardIds(projection: any): Set<string> {
+/** The cards chosen by clicking them on the table; `piles`: in a graveyard or in exile too, whose viewer opens. */
+export function tableChoiceCardIds(projection: any, piles = false): Set<string> {
   const ids = new Set<string>();
   const addCard = (card: any) => {
     const id = card?.id ?? card?.instanceId;
@@ -314,6 +361,10 @@ export function tableChoiceCardIds(projection: any): Set<string> {
     (battlefield.creatures ?? []).forEach(addCard);
     (battlefield.nonCreaturePermanents ?? []).forEach(addCard);
     (player.zones?.commandZone?.cards ?? []).forEach(addCard);
+    if (piles) {
+      (player.zones?.graveyard?.cards ?? []).forEach(addCard);
+      (player.zones?.exile?.cards ?? []).forEach(addCard);
+    }
   }
   for (const item of projection?.stack ?? []) addCard(item?.card);
   return ids;
@@ -363,7 +414,7 @@ function targetPrompt(key: string, fallback: string): string {
  */
 function engineTargetPrompt(actions: any[], key: string, label: string | undefined, prompts?: TargetPrompts): string {
   const prompt = actions
-    .map((action) => prompts?.[String(action?.id)]?.[key])
+    .map((action) => prompts?.[String(action?.id)]?.[key] ?? prompts?.[String(action?.id)]?.[`${key}:0`])
     .find((text) => typeof text === "string" && text.length > 0);
   if (!prompt) return "";
   return label ? `${label} · ${prompt}` : prompt;
@@ -373,11 +424,12 @@ export function targetPlanFromAction(action: any, prompt?: string, targetPrompts
   const actions = action?.engineTargetActions?.length
     ? action.engineTargetActions
     : [action];
-  const keys = actionTargetKeys(action);
+  const keys = [...new Set(actionTargetKeys(action).map(choiceKey))];
   if (!keys.length) return null;
   const label = typeof action?.label === "string" ? action.label : undefined;
   return {
     actions,
+    chosen: [],
     index: 0,
     keys,
     label,
@@ -388,40 +440,58 @@ export function targetPlanFromAction(action: any, prompt?: string, targetPrompts
   };
 }
 
-export function candidateTargetIds(plan: TargetPlan | null): Set<string> {
-  const ids = new Set<string>();
-  if (!plan) return ids;
-  const key = plan.keys[plan.index];
-  for (const action of plan.actions) {
-    collectProtocolIds(action?.targets?.[key], ids);
-  }
-  return ids;
+/** Each action's objects for the current step, named by their first id. */
+function stepOptions(plan: TargetPlan): string[][] {
+  return plan.actions.map((action) => chosenObjects(action, plan.keys[plan.index]).map(([id]) => id));
 }
 
+/** How far the current step is: what may still be chosen, how many, and whether that is enough. */
+export function targetPlanStep(plan: TargetPlan): { complete: boolean; legal: string[]; maximum: number; minimum: number } {
+  const { complete, ...step } = pixiSetChoice(stepOptions(plan), plan.chosen);
+  return { ...step, complete: complete.length > 0 };
+}
+
+export function candidateTargetIds(plan: TargetPlan | null): Set<string> {
+  if (!plan) return new Set();
+  const legal = new Set(targetPlanStep(plan).legal);
+  return new Set(plan.actions.flatMap((action) => chosenObjects(action, plan.keys[plan.index]))
+    .filter(([id]) => legal.has(id))
+    .flat());
+}
+
+/** Clicks an object of the current step: chosen, or put back. A step of exactly one is then done. */
 export function selectPlanTarget(
   plan: TargetPlan,
   entityIds: Iterable<string>,
 ): { actionId?: string; plan?: TargetPlan } | null {
-  const selected = new Set(entityIds);
-  const key = plan.keys[plan.index];
-  const matching = plan.actions.filter((action) => {
-    const candidateIds = new Set<string>();
-    collectProtocolIds(action?.targets?.[key], candidateIds);
-    return [...candidateIds].some((id) => selected.has(id));
-  });
+  const clicked = new Set(entityIds);
+  const objects = plan.actions.flatMap((action) => chosenObjects(action, plan.keys[plan.index]))
+    .filter((ids) => ids.some((id) => clicked.has(id)))
+    .map(([id]) => id);
+  const back = objects.find((id) => plan.chosen.includes(id));
+  if (back) return { plan: { ...plan, chosen: plan.chosen.filter((id) => id !== back) } };
+  const step = targetPlanStep(plan);
+  const legal = objects.find((id) => step.legal.includes(id));
+  if (!legal) return null;
+  const chosen = { ...plan, chosen: [...plan.chosen, legal] };
+  return step.maximum === 1 ? confirmPlanStep(chosen) : { plan: chosen };
+}
+
+/** Ends the current step with what is chosen, when the Engine offers exactly that set. */
+export function confirmPlanStep(plan: TargetPlan): { actionId?: string; plan?: TargetPlan } | null {
+  const matching = pixiSetChoice(stepOptions(plan), plan.chosen).complete.map((index) => plan.actions[index]);
   if (!matching.length) return null;
-  if (plan.index === plan.keys.length - 1) {
-    return { actionId: matching[0].id };
-  }
-  return {
-    plan: {
-      ...plan,
-      actions: matching,
-      index: plan.index + 1,
-      prompt: engineTargetPrompt(matching, plan.keys[plan.index + 1], plan.label, plan.targetPrompts)
-        || targetPrompt(plan.keys[plan.index + 1], plan.prompt),
-    },
+  if (plan.index === plan.keys.length - 1) return { actionId: matching[0].id };
+  const next: TargetPlan = {
+    ...plan,
+    actions: matching,
+    chosen: [],
+    index: plan.index + 1,
+    prompt: engineTargetPrompt(matching, plan.keys[plan.index + 1], plan.label, plan.targetPrompts)
+      || targetPrompt(plan.keys[plan.index + 1], plan.prompt),
   };
+  // Nothing to choose there with what was chosen before.
+  return targetPlanStep(next).maximum === 0 ? confirmPlanStep(next) : { plan: next };
 }
 
 export function castingXNumberChoice(actions: any[]): {
