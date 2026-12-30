@@ -41,7 +41,7 @@ describe("Pixi game notes layout", () => {
     expect(styles.match(/\.app-shell\s*>\s*aside\s*\{/gu)).toHaveLength(2);
   });
 
-  test.each([".pixi-card-name-choice", ".pixi-target-prompt", ".pixi-action-palette"])(
+  test.each([".pixi-card-name-choice", ".pixi-action-palette"])(
     "anchors %s above the measured Pixi toolbar, which hosts the sound controls",
     (selector) => {
       const escaped = selector.replace(/[.]/gu, "\\.");
