@@ -1001,8 +1001,9 @@ export default function LocalPixiRenderer({ flags, deckSelections, cardCatalog: 
     } : cardChoice && tableChoiceCards.length ? {
       chosen: selectedCardIds.length,
       complete: cardSelectionValid,
-      // Ordering cards is confirmed even when only one is left.
-      confirm: cardChoice.kind === "cardOrder",
+      // Ordering cards is confirmed even when only one is left; otherwise the bar
+      // decides: a set is confirmed, one card among others is its own answer.
+      confirm: cardChoice.kind === "cardOrder" || undefined,
       detail: orderLegend,
       maximum: Number(cardChoice.maximum ?? 0),
       minimum: Number(cardChoice.minimum ?? 0),
