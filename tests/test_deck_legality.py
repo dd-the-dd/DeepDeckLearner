@@ -112,6 +112,20 @@ def test_commander_cuts_extras_but_cannot_invent_a_commander():
     assert report["status"] == "illegal"
 
 
+def test_basic_lands_without_card_data_are_not_copies_over_the_limit():
+    # A deck downloaded before its cards were known: every type line is blank.
+    blank = {"typeLine": "", "colorIdentity": []}
+    leader = {**entry("Leader", 1, "commander"), **blank}
+    spells = [{**entry(f"Card {index}", 1), **blank} for index in range(58)]
+    lands = [{**mountains(40), **blank}, {**entry("Snow-Covered Forest", 1), **blank}]
+    _, report = deck_legality.apply_rules([leader, *spells, *lands], "commander", {})
+    assert report == {"status": "ok", "problems": [], "changes": []}
+
+    twice = [{**entry("Sol Ring", 2), **blank}, *spells[1:]]
+    _, report = deck_legality.apply_rules([leader, *twice, *lands], "commander", {})
+    assert [change["name"] for change in report["changes"]] == ["Sol Ring"]
+
+
 def test_banned_list_is_fetched_once_and_cached(tmp_path, monkeypatch):
     requests = []
 

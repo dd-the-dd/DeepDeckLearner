@@ -30,6 +30,8 @@ COPY_LIMIT = 4
 COMMANDER_SIZE = 100
 ILLEGAL_STATUSES = frozenset({"banned", "not_legal"})
 CACHE_SECONDS = 7 * 24 * 3600
+_BASIC_NAMES = ("plains", "island", "swamp", "mountain", "forest", "wastes")
+BASIC_LANDS = frozenset(prefix + name for name in _BASIC_NAMES for prefix in ("", "snow-covered "))
 
 
 def _key(name: Any) -> str:
@@ -211,6 +213,10 @@ def _is_ignored(card: dict[str, Any]) -> bool:
 
 
 def _is_basic_land(card: Mapping[str, Any]) -> bool:
+    """By its name too: a deck saved without its card data has blank type lines, and its 41 Mountains
+    are no copies over the limit."""
+    if str(card.get("name", "")).strip().casefold() in BASIC_LANDS:
+        return True
     type_line = str(card.get("typeLine", "")).casefold()
     return "basic land" in type_line or "basic snow land" in type_line
 
