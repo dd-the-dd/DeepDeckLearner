@@ -109,6 +109,54 @@ def test_ending_the_failed_match_clears_the_error_of_a_paused_event(tmp_path: Pa
     assert c["error"] is None and c["status"] == "paused"
 
 
+def failed_match(store: Any, manager: Any, c: dict[str, Any]) -> dict[str, Any]:
+    """The running match fails, as it does at its time limit."""
+    m, job = running(store, manager, c)
+    manager.jobs[job].update(status="failed", logs=["The table reached its limit."])
+    store.tick(c)
+    return m
+
+
+@pytest.mark.parametrize("decision", ["end", "disqualify"])
+def test_the_event_goes_on_once_its_failed_match_is_settled(tmp_path: Path, decision: str) -> None:
+    store, manager = service(tmp_path)
+    c = event("single", 8, parallel_matches=1)
+    m = failed_match(store, manager, c)
+    assert store.get(c["id"])["status"] == "paused"
+    if decision == "end":
+        after = store.end_match(c["id"], m["id"], m["players"][0])
+    else:
+        after = store.disqualify(c["id"], m["players"][1])
+    assert (after["status"], after["error"]) == ("running", None)
+    store.tick(after)
+    assert [x["status"] for x in after["matches"][:2]] == ["done", "playing"]
+
+
+def test_a_second_failed_match_keeps_the_event_paused(tmp_path: Path) -> None:
+    store, manager = service(tmp_path)
+    c = event("single", 8, parallel_matches=2)
+    c["status"] = "running"
+    store._save(c)
+    store.tick(c)
+    first, second = [m for m in c["matches"] if m["status"] == "playing"]
+    for m in (first, second):
+        manager.jobs[m["jobId"]].update(status="failed", logs=["The table reached its limit."])
+        store.tick(c)
+    after = store.end_match(c["id"], first["id"], first["players"][0])
+    assert after["status"] == "paused" and after["error"]
+    assert store.end_match(c["id"], second["id"], second["players"][0])["status"] == "running"
+
+
+def test_a_pause_the_organizer_asked_for_stays_after_a_failure(tmp_path: Path) -> None:
+    store, manager = service(tmp_path)
+    c = event("single", 8, parallel_matches=1)
+    m, job = running(store, manager, c)
+    c = store.control(c["id"], "pause")
+    manager.jobs[job].update(status="failed", logs=["The table reached its limit."])
+    store.tick(c)
+    assert store.end_match(c["id"], m["id"], m["players"][0])["status"] == "paused"
+
+
 def test_commander_and_finished_events_refuse_a_disqualification(tmp_path: Path) -> None:
     store, _ = service(tmp_path)
     commander = event("single", 4, format="commander")
