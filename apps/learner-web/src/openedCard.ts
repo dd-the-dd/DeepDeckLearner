@@ -1,4 +1,5 @@
 /* eslint-disable @typescript-eslint/no-explicit-any -- Engine actions are versioned JSON protocol values. */
+import type { OpenPayment } from './paymentChoice';
 import { castingPaymentPresentations } from './pixiInteraction';
 
 /** A number the Engine still waits for, and the opened card's actions that ask for it. */
@@ -14,6 +15,8 @@ export type OpenedCard = {
   choices: CardChoices;
   numbers: OpenNumber[];
   refusal: string | null;
+  /** How the action taken is paid, while the Engine asks it. */
+  payment?: OpenPayment | null;
 };
 
 /** One way to use the opened card; one with a `number` asks for it before the rest is listed. */
