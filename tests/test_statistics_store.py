@@ -2,11 +2,13 @@ from __future__ import annotations
 
 import json
 import os
+import threading
 from pathlib import Path
 
 import pytest
 
 from deepdeck_learner.local_statistics import local_statistics
+from deepdeck_learner.replay_lock import replay_storage_lock
 from deepdeck_learner.statistics_metrics import ProfileCollector, _snapshot, collect_profiles
 from deepdeck_learner.statistics_store import (
     MIN_LIMIT,
@@ -295,3 +297,22 @@ def test_settings_routes_are_protected_and_reject_unknown_metrics(tmp_path):
         ).status_code
         == 422
     )
+
+
+def test_a_game_starts_while_another_one_saves_its_statistics(tmp_path: Path):
+    held, started = threading.Event(), threading.Event()
+
+    def saving():
+        with replay_storage_lock(tmp_path, namespace="statistics"):
+            held.set()
+            started.wait(20)
+
+    writer = threading.Thread(target=saving)
+    writer.start()
+    try:
+        assert held.wait(5)
+        assert tracking_targets(tmp_path, [{"agentId": "a"}], [{"id": "d"}]) == []
+        assert writer.is_alive()
+    finally:
+        started.set()
+        writer.join()
