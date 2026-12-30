@@ -8,6 +8,7 @@ import {
   targetPlanFromAction,
   targetPlanStep,
   type TargetPlan,
+  type TargetPrompts,
 } from "./pixiInteraction";
 
 /** Actions as the Engine sends them: each object is a target `cost:n`, and the whole set is mirrored under `cost`. */
@@ -20,7 +21,7 @@ const paying = (cost: string, kind: "permanent" | "card", sets: string[][]) => s
   targets: Object.fromEntries(ids.map((instanceId, slot) => [`${cost}:${slot}`, { [kind]: { instanceId } }])),
 }));
 const click = (plan: TargetPlan, id: string) => selectPlanTarget(plan, [id])!.plan!;
-const planOf = (actions: any[], isObject?: (id: string) => boolean, prompts?: any) => {
+const planOf = (actions: object[], isObject?: (id: string) => boolean, prompts?: TargetPrompts) => {
   const presentations = castingPaymentPresentations(actions, isObject);
   expect(presentations).toHaveLength(1);
   return targetPlanFromAction(presentations[0], undefined, prompts)!;
