@@ -568,7 +568,13 @@ def create_competition(payload: dict[str, Any]) -> dict[str, Any]:
             payload.get("playoff_wins", 1), "Playoff match wins to advance", 1, 10
         ),
     }
-    for key in ("reseed", "seed_advantage", "official_tiebreakers", "include_flagged_decks"):
+    for key in (
+        "reseed",
+        "seed_advantage",
+        "official_tiebreakers",
+        "include_flagged_decks",
+        "manual_start",
+    ):
         if type(payload.get(key, False)) is not bool:
             raise ValueError(f"{key} must be true or false.")
     deck_tags = payload.get("deck_tags") or []
@@ -589,6 +595,9 @@ def create_competition(payload: dict[str, Any]) -> dict[str, Any]:
         # drawn among the decks with neither (as in the app's deck menus).
         includeFlaggedDecks=payload.get("include_flagged_decks", False),
     )
+    if payload.get("manual_start", False):
+        # Every match waits for the organizer (to record it or comment on it live).
+        parameters["manualStart"] = True
 
     def power_four(value: int) -> bool:
         return value >= 4 and value & (value - 1) == 0 and (value.bit_length() - 1) % 2 == 0
@@ -1485,6 +1494,8 @@ class CompetitionService:
                 # Resuming while other matches finish (after a failure or a pause) keeps
                 # them playing and requeues the failed match.
                 c.update(status="running", error=None)
+                if c["parameters"].get("manualStart"):
+                    c["startRequested"] = True
                 for m in c["matches"]:
                     if out_of_memory(m):
                         continue  # It would fail again: it waits for the organizer (`awaited_decision`).
@@ -1899,12 +1910,18 @@ class CompetitionService:
             if c["status"] == "completed":
                 self._save(c)
                 return
-            while len(playing) < parallel_match_limit(c):
+            manual = bool(c["parameters"].get("manualStart"))
+            while len(playing) < (1 if manual else parallel_match_limit(c)):
                 if playing and not admits_another_match():
                     # The next match waits for memory; one match always plays.
                     break
                 match = next((m for m in c["matches"] if m["status"] == "ready"), None)
                 if match is None:
+                    break
+                if manual and not c.pop("startRequested", False) and not match.get("seriesGames"):
+                    # Played one at a time, each when the organizer asks for it.
+                    c["status"] = "paused"
+                    match = None
                     break
                 job = self._dispatch(c, match)
                 playing.append({"jobId": job["id"], "matchId": match["id"]})

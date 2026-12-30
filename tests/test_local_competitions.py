@@ -1082,3 +1082,27 @@ def test_each_game_of_a_series_has_the_whole_time(tmp_path: Path) -> None:
     job["details"]["gameStartedAt"] = (now - timedelta(seconds=limit + 61)).isoformat()
     store.tick(c)
     assert c["matches"][0]["status"] == "error" and job["status"] == "stopped"
+
+
+def test_manual_start_plays_one_match_each_time_it_is_asked(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    store, manager = service(tmp_path)
+    monkeypatch.setattr(store, "_start", lambda: None)
+    c = event("single", 4, parallel_matches=2, manual_start=True)
+    store._save(c)
+    store.tick(c)
+    assert (c["status"], c.get("error"), manager.requests) == ("paused", None, [])
+
+    for played in (1, 2, 3):
+        store.control(c["id"], "resume")
+        c = store.get(c["id"])
+        store.tick(c)
+        assert (c["status"], len(manager.requests)) == ("running", played)
+        manager.jobs[str(played)].update(
+            status="completed", details={"completed": 1, "winner": "batch-seat-1"}
+        )
+        store.tick(c)
+        assert len(manager.requests) == played
+        assert c["status"] == ("completed" if played == 3 else "paused")
+        assert c.get("error") is None

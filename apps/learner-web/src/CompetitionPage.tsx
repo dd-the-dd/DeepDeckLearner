@@ -215,7 +215,7 @@ export default function CompetitionPage({ id, preview, english, onEnglish, onBac
       <div className="competition-title"><h2>{overview.name}</h2><span className={`competition-status ${overview.status}`}>{overview.status}</span></div>
       <div className="competition-controls">
         {overview.status === 'running' && <AsyncActionButton loading={busy} loadingLabel="Pausing…" title="The matches being played finish first" onClick={() => void control('pause')}>Pause</AsyncActionButton>}
-        {(overview.status === 'paused' || overview.status === 'pausing') && <AsyncActionButton className={overview.status === 'paused' ? 'primary-action' : undefined} loading={busy} loadingLabel="Resuming…" onClick={() => void control('resume')}>Resume</AsyncActionButton>}
+        {(overview.status === 'paused' || overview.status === 'pausing') && <AsyncActionButton className={overview.status === 'paused' ? 'primary-action' : undefined} loading={busy} loadingLabel={overview.parameters.manualStart ? 'Starting…' : 'Resuming…'} onClick={() => void control('resume')}>{overview.parameters.manualStart ? 'Start next match' : 'Resume'}</AsyncActionButton>}
         <button type="button" aria-expanded={panel === 'settings'} onClick={() => togglePanel('settings')}>Settings</button>
         <button type="button" aria-expanded={panel === 'details'} onClick={() => togglePanel('details')}>Details</button>
       </div>
@@ -250,7 +250,7 @@ export default function CompetitionPage({ id, preview, english, onEnglish, onBac
       {(!over || !!errors.length) && <div className="competition-now-main">
         {!over && <section className="setup-card competition-panel" aria-label="Now playing"><div className="panel-heading"><h3>Now playing</h3>{live.length > 0 && <span className="panel-count">{live.length}</span>}</div>
           {live.length ? <ul className="match-rows">{(allLive ? live : live.slice(0, LIVE_ROWS)).map(m => <MatchRow key={m.id} match={m} place="live" actions={actions} context={where(m)} lead />)}</ul>
-            : <p className="panel-note">{overview.status === 'paused' ? 'Paused: no match is being played.' : 'The next match is about to start.'}</p>}
+            : <p className="panel-note">{overview.status === 'paused' ? (overview.parameters.manualStart && !overview.error ? 'Ready when you are: “Start next match” plays one match, then waits for you.' : 'Paused: no match is being played.') : 'The next match is about to start.'}</p>}
           {live.length > LIVE_ROWS && <button type="button" className="show-all" aria-expanded={allLive} onClick={() => setAllLive(!allLive)}>{allLive ? 'Show fewer' : `Show all ${live.length} live matches`}</button>}
         </section>}
         {!!errors.length && <section className="setup-card competition-panel is-attention" aria-label="Needs attention"><div className="panel-heading"><h3>Needs attention</h3><span className="panel-count">{errors.length}</span></div>
