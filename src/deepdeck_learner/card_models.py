@@ -4,6 +4,7 @@ import contextlib
 import json
 import logging
 import os
+import re
 import threading
 import time
 import uuid
@@ -80,13 +81,27 @@ def _save_card_cache(
                 pending.unlink(missing_ok=True)
 
 
+_PICTURE_ID = re.compile(
+    r"scryfall\.io/.*/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\."
+)
+
+
+def _identifier_without_id(card: dict[str, Any]) -> str:
+    """A deck saved by names and pictures only: the printing its picture shows, else its name."""
+    picture = _PICTURE_ID.search(str(card.get("imageUri") or ""))
+    if picture:
+        return picture.group(1)
+    name = str(card.get("name") or "").strip().casefold()
+    return f"name:{name}" if name else ""
+
+
 def card_identifier(card: dict[str, Any]) -> str:
     return str(
         card.get("cardId")
         or card.get("id")
         or card.get("printingId")
         or card.get("scryfallId")
-        or ""
+        or _identifier_without_id(card)
     )
 
 
