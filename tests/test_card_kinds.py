@@ -129,3 +129,23 @@ def test_workshop_counts_and_returned_flags_match_engine_without_losing_markers(
     summary = list_decks(tmp_path)[0]
     assert summary["sectionCounts"]["sideboard"] == 15
     assert summary["playableCardCount"] == 15
+
+
+def test_a_deck_saved_by_names_and_pictures_keeps_all_its_cards(tmp_path):
+    # Commander decks downloaded without their card data have no id at all.
+    printing = "85177bd7-6c50-48da-b692-ae5fe7bd357c"
+    blank = {"cardId": None, "scryfallId": None, "oracleId": None, "typeLine": ""}
+    picture = f"https://cards.scryfall.io/normal/front/8/5/{printing}.jpg?1791578439"
+    cards = [
+        {**blank, "name": "Leader", "quantity": 1, "section": "commander"},
+        {**blank, "name": "Mountain", "quantity": 99, "section": "main", "imageUri": picture},
+    ]
+    decks = tmp_path / ".deepdeck" / "decks"
+    decks.mkdir(parents=True)
+    deck = {"name": "Alexios", "version": 1, "format": "commander", "cards": cards}
+    (decks / "alexios.json").write_text(json.dumps(deck), encoding="utf-8")
+
+    _, prepared = JobManager(tmp_path)._cached_playtest_deck("alexios", "commander")
+
+    assert len(prepared) == 100
+    assert {card["id"] for card in prepared} == {"name:leader", printing}
