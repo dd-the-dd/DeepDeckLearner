@@ -991,7 +991,7 @@ export default function LocalPixiRenderer({ flags, deckSelections, cardCatalog: 
   );
   // What the payment asks to tap for an ability, and whom the automatic one would.
   const payTexts = useMemo(() => {
-    const names = new Map<string, string>(view.state.players.flatMap((player: any) => player.battlefield)
+    const names = new Map<string, string>((view.state?.players ?? []).flatMap((player: any) => player.battlefield)
       .map((card: any) => [String(card.instanceId), String(card.definition?.name ?? "")]));
     const mana = (step: PaymentSource) => step.mana.map((symbol) => `{${symbol}}`).join("");
     const labels = PIXI_LABELS.tableChoice;
