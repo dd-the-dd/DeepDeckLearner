@@ -19,11 +19,11 @@ export type OpenedCard = {
 /** One way to use the opened card; one with a `number` asks for it before the rest is listed. */
 export type OpenedChoice = { action: any; label?: string; number?: OpenNumber };
 
-export function openedCardChoices(opened: OpenedCard | null | undefined): OpenedChoice[] {
+export function openedCardChoices(opened: OpenedCard | null | undefined, isObject?: (id: string) => boolean): OpenedChoice[] {
   if (!opened) return [];
   const waiting = (action: any) => opened.numbers.find((number) => number.actionIds.includes(action.id));
   return [
-    ...castingPaymentPresentations(opened.actions.filter((action) => !waiting(action))).map((action) => ({ action })),
+    ...castingPaymentPresentations(opened.actions.filter((action) => !waiting(action)), isObject).map((action) => ({ action })),
     ...opened.actions.flatMap((action) => {
       const number = waiting(action);
       // The Engine shows it at one of its values: the player has not chosen that one.

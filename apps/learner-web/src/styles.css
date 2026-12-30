@@ -1987,7 +1987,6 @@ input:focus {
   object-fit: cover;
 }
 
-.pixi-target-prompt,
 .pixi-action-palette,
 .pixi-card-name-choice,
 .pixi-dungeon-choice,
@@ -2154,30 +2153,8 @@ input:focus {
   white-space: nowrap;
 }
 
-.pixi-target-prompt {
-  right: .8rem;
-  bottom: calc(var(--pixi-toolbar-height, 3.25rem) + .6rem);
-  left: auto;
-  transform: none;
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-items: center;
-  gap: .18rem .8rem;
-  width: max-content;
-  max-width: min(30rem, calc(100vw - 2rem));
-  padding: .48rem .55rem .48rem .7rem;
-  pointer-events: none;
-}
-
-.pixi-target-prompt strong,
 .pixi-action-palette > strong {
   font-size: .78rem;
-}
-
-.pixi-target-prompt span {
-  grid-column: 1;
-  color: #667085;
-  font-size: .62rem;
 }
 
 .pixi-order-legend {
@@ -2185,12 +2162,6 @@ input:focus {
   font-size: .62rem;
   font-weight: 800;
   line-height: 1.35;
-}
-
-.pixi-target-prompt button {
-  grid-column: 2;
-  grid-row: 1 / span 3;
-  pointer-events: auto;
 }
 
 .pixi-action-palette {
@@ -2264,7 +2235,6 @@ input:focus {
 }
 
 .pixi-action-palette button,
-.pixi-target-prompt button,
 .pixi-card-choice > button {
   border: 1px solid #7d2f36;
   border-radius: .35rem;
@@ -2276,14 +2246,12 @@ input:focus {
   cursor: pointer;
 }
 
-.pixi-action-palette button.subtle,
-.pixi-target-prompt button {
+.pixi-action-palette button.subtle {
   border-color: #98a2b3;
   background: #fff;
   color: #344054;
 }
 
-.pixi-target-prompt button:disabled,
 .pixi-card-choice > button:disabled {
   opacity: .42;
   cursor: not-allowed;
@@ -2440,7 +2408,6 @@ input:focus {
 @media (max-width: 700px) {
   .pixi-hover-preview { display: none; }
   .pixi-note-card-preview { display: none; }
-  .pixi-target-prompt { right: .5rem; bottom: calc(var(--pixi-toolbar-height, 3.25rem) + .4rem); max-width: calc(100vw - 1rem); }
   .pixi-action-palette { right: .5rem; bottom: calc(var(--pixi-toolbar-height, 3.25rem) + .4rem); }
   .pixi-dungeon-room-choice { grid-template-columns: 1fr; overflow: auto; }
   .pixi-dungeon-room-choice > img { max-height: 48vh; }
@@ -2450,7 +2417,6 @@ input:focus {
  * Direction B table: the learner's decision overlays sit on the dark felt.
  * They stay centred, clear of the right-hand action column and the drawer.
  */
-.local-pixi-table .pixi-target-prompt,
 .local-pixi-table .pixi-action-palette,
 .local-pixi-table .pixi-card-name-choice,
 .local-pixi-table .pixi-dungeon-choice,
@@ -2463,7 +2429,6 @@ input:focus {
   backdrop-filter: blur(8px);
 }
 
-.local-pixi-table .pixi-target-prompt,
 .local-pixi-table .pixi-action-palette,
 .local-pixi-table .pixi-card-name-choice {
   right: auto;
@@ -2482,7 +2447,6 @@ input:focus {
   transform: translateX(-50%);
 }
 
-.local-pixi-table .pixi-target-prompt span,
 .local-pixi-table .pixi-card-name-choice > span,
 .local-pixi-table .pixi-action-search,
 .local-pixi-table .pixi-dungeon-choice > header span,
@@ -2503,7 +2467,6 @@ input:focus {
 }
 
 .local-pixi-table .pixi-action-palette button.subtle,
-.local-pixi-table .pixi-target-prompt button,
 .local-pixi-table .pixi-card-name-suggestions button,
 .local-pixi-table .pixi-game-notes > button {
   border-color: rgba(232, 215, 178, .3);
@@ -2553,7 +2516,6 @@ input:focus {
 }
 
 @media (max-width: 700px) {
-  .local-pixi-table .pixi-target-prompt,
   .local-pixi-table .pixi-action-palette { bottom: 30vh; max-width: calc(100vw - 1rem); }
 }
 
@@ -3027,7 +2989,6 @@ button[aria-busy="true"] {
   width: min(22rem, calc(100vw - 2rem));
 }
 
-.pixi-decision-dock > .pixi-target-prompt,
 .pixi-decision-dock > .pixi-action-palette,
 .pixi-decision-dock > .pixi-card-name-choice {
   position: static;
@@ -3075,7 +3036,6 @@ button[aria-busy="true"] {
   width: 100%;
 }
 
-.local-pixi-table .pixi-decision-dock.docked > .pixi-target-prompt,
 .local-pixi-table .pixi-decision-dock.docked > .pixi-action-palette,
 .local-pixi-table .pixi-decision-dock.docked > .pixi-card-name-choice {
   width: 100%;
