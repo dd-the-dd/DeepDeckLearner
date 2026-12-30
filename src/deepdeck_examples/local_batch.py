@@ -562,6 +562,14 @@ def _player_markers(modifiers: Any) -> list[dict[str, Any]]:
     ]
 
 
+def _hide_libraries(state: dict[str, Any]) -> None:
+    """A recording holds no library card, not even the top one a player may look at."""
+    for player in state.get("players") or []:
+        for zone in ("library", "sideboard"):
+            if isinstance(player, dict) and isinstance(player.get(zone), list):
+                player[zone] = [None] * len(player[zone])
+
+
 def compact_view(view: dict[str, Any]) -> dict[str, Any]:
     state = view.get("state", {})
     state = state if isinstance(state, dict) else {}
@@ -1246,6 +1254,7 @@ async def _one_game(
                         or not isinstance(item.get("state"), dict)
                     ):
                         continue
+                    _hide_libraries(item["state"])
                     frame = compact_view(item)
                     round_number = (item.get("matchState") or {}).get("gameNumber")
                     if round_number != spectator_round:
@@ -1302,10 +1311,7 @@ async def _one_game(
         final["state"]["events"] = _spectator_event_summaries(
             view.get("state") or {}, spectator_event_cursor
         )
-        for player in final["state"]["players"]:
-            for zone in ("library", "sideboard"):
-                if isinstance(player.get(zone), list):
-                    player[zone] = [None] * len(player[zone])
+        _hide_libraries(final["state"])
         final["spectatorSequence"] = spectator_cursor + 1
         result.append(final)
         return result

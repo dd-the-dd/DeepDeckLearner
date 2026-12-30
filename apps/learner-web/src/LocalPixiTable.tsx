@@ -54,6 +54,8 @@ export type EngineView = {
     outcome?: { winner?: string | null; reason?: string } | null;
   };
   matchState?: { phase?: string; winnerPlayerId?: string | null } | null;
+  /** Engine: the players whose library shows its top card, and who sees it. */
+  libraryTops?: Record<string, "owner" | "everyone">;
   /** Engine: total cost (taxes and reductions applied) of each offered cast, by action id. */
   castCosts?: Record<string, string>;
   /** Engine: the cards this seat can use, and the one it opened, when it is told no more than that. */

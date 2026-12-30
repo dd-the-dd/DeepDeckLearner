@@ -567,6 +567,14 @@ async def test_authoritative_spectator_capture_is_read_only_and_keeps_all_hands(
                                     "definition": {"id": "ponder", "name": "Ponder"},
                                 }
                             ],
+                            # The top card its player may look at: for the live table only.
+                            "library": [
+                                None,
+                                {
+                                    "instanceId": "private-top",
+                                    "definition": {"id": "secret", "name": "Secret library card"},
+                                },
+                            ],
                         },
                         {
                             "id": "batch-seat-2",
@@ -612,6 +620,7 @@ async def test_authoritative_spectator_capture_is_read_only_and_keeps_all_hands(
             "Daze",
         ]
         assert replay["frames"][0]["selectedAction"]["kind"] == "castSpell"
+        assert len(replay["frames"][0]["state"]["players"][0]["library"]) == 2
         for frame in replay["frames"]:
             for player in frame["state"]["players"]:
                 assert all(card is None for card in player.get("library", []))
