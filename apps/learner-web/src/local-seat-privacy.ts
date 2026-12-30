@@ -28,6 +28,11 @@ export function viewForLocalSeat(view: EngineView, viewerId: string): EngineView
   for (const key of ['candidateCardInstanceIds', 'cardInstanceIds']) {
     if (Array.isArray(choice[key])) choice[key].forEach(id => visible.add(String(id)));
   }
+  // The top card a player looks at any time, or reveals to everyone; the cards this seat has looked at stay known.
+  const known = new Set(modifiers.filter(modifier => modifier.kind === 'knownLibraryCards' && seats.has(String(modifier.viewerId)))
+    .flatMap(modifier => Array.isArray(modifier.cardInstanceIds) ? modifier.cardInstanceIds.map(String) : []));
+  const showsTop = (playerId: string) => view.libraryTops?.[playerId] === 'everyone'
+    || view.libraryTops?.[playerId] === 'owner' && seats.has(playerId);
   const conceal = (value: unknown) => {
     const card = record(value);
     // A raw Engine view may refer to another seat. Its knownToViewer flag is not
@@ -42,7 +47,8 @@ export function viewForLocalSeat(view: EngineView, viewerId: string): EngineView
     ruleModifiers: modifiers.filter(seen),
     players: view.state?.players?.map(player => ({...player,
       hand: seats.has(player.id) || revealed.has(player.id) ? player.hand : player.hand?.map(conceal),
-      library: player.library?.map(conceal),
+      library: player.library?.map((card, index, all) => known.has(String(record(card).instanceId))
+        || index === all.length - 1 && showsTop(player.id) ? card : conceal(card)),
       sideboard: player.id === viewerId ? player.sideboard : player.sideboard?.map(conceal),
     })),
   }};

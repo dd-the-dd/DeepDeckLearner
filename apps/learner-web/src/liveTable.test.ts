@@ -13,6 +13,12 @@ describe("the table while the computer plays", () => {
     expect(next?.decision).toBeNull();
     expect(next?.revision).toBe(4);
   });
+  it("shows the library tops of the step, not of the last answer", () => {
+    const looking = { ...shown, libraryTops: { "local-human": "owner" } } as EngineView;
+    const step = { sequence: 9, state: state(12), matchState: { gameNumber: 1 } as never };
+    expect(progressView(looking, { ...step, libraryTops: { "local-agent": "everyone" } })?.libraryTops).toEqual({ "local-agent": "everyone" });
+    expect(progressView(looking, step)?.libraryTops).toBeUndefined();
+  });
   it("ignores a step the player already sees, and one of the previous game", () => {
     expect(progressView(shown, { sequence: 9, state: state(10) })).toBeNull();
     const second = { ...shown, matchState: { gameNumber: 2 } } as unknown as EngineView;
