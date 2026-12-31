@@ -63,6 +63,23 @@ def _is_boost(card: Card | None) -> bool:
     return card is not None and card.is_type("Instant") and card.rules_contain(*BOOST_KINDS)
 
 
+def _still_deals_damage(decision: Decision, attacker: Card) -> bool:
+    """Whether the attacker has combat damage to deal after the damage already dealt this combat.
+
+    The Engine gives priority after each damage step. It logs `attackResolved` once the last
+    damage of the combat is dealt; before that, only the first-strike damage was, and an attacker
+    with first strike alone has nothing left to deal.
+    """
+    for event in reversed(decision.game.raw.get("events") or []):
+        if event.get("kind") == "attackResolved":
+            return False
+        if event.get("kind") == "combatPhaseStarted":
+            break
+    stats = (decision.game.raw.get("calculatedStats") or {}).get(attacker.id) or {}
+    keywords = stats.get("keywords") or ()
+    return "doubleStrike" in keywords or "firstStrike" not in keywords
+
+
 def _is_removal(card: Card | None) -> bool:
     return card is not None and card.rules_contain(*REMOVAL_KINDS)
 
@@ -199,6 +216,8 @@ class AlexiosAgent(Agent):
     def _lethal_boost(self, decision: Decision, alexios: Card | None) -> Action | None:
         combat_steps = {"declareAttackers", "declareBlockers", "combatDamage"}
         if alexios is None or decision.game.step not in combat_steps:
+            return None
+        if decision.game.step == "combatDamage" and not _still_deals_damage(decision, alexios):
             return None
         defending_ids = {
             str(attacker.get("defendingPlayerId"))

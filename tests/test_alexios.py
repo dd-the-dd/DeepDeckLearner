@@ -300,3 +300,55 @@ async def test_does_not_crack_a_clue_with_redirect_mana_reserved() -> None:
         state(hand=[redirect], battlefield=[alexios, clue, mountain], step="endStep"),
     )
     assert (await AlexiosAgent().make_decision(decision)).action_id == "pass"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "step, keywords, events, expected",
+    [
+        ("declareBlockers", [], ["combatPhaseStarted"], "boost"),
+        # After the first-strike damage: regular damage is still to come.
+        ("combatDamage", [], ["combatPhaseStarted"], "boost"),
+        ("combatDamage", ["firstStrike", "doubleStrike"], ["combatPhaseStarted"], "boost"),
+        ("combatDamage", ["firstStrike"], ["combatPhaseStarted"], "pass"),
+        # After the last damage of the combat.
+        ("combatDamage", [], ["combatPhaseStarted", "attackResolved"], "pass"),
+        ("combatDamage", ["doubleStrike"], ["combatPhaseStarted", "attackResolved"], "pass"),
+        # An earlier combat of the turn says nothing about this one.
+        (
+            "combatDamage",
+            [],
+            ["combatPhaseStarted", "attackResolved", "combatPhaseStarted"],
+            "boost",
+        ),
+    ],
+)
+async def test_boosts_only_while_alexios_still_has_damage_to_deal(
+    step: str, keywords: list[str], events: list[str], expected: str
+) -> None:
+    alexios = card(
+        "alexios", "Alexios, Deimos of Kosmos", "Legendary Creature", power=8, toughness=8
+    )
+    boost = card(
+        "boost", "Test Growth", "Instant", rules=[{"effects": [{"kind": "modifyPowerToughness"}]}]
+    )
+    current_state = state(
+        hand=[boost],
+        battlefield=[alexios],
+        step=step,
+        combat={
+            "attackers": [{"attackerId": "alexios", "defendingPlayerId": "p2"}],
+            "blockers": [],
+        },
+    )
+    current_state["events"] = [{"kind": kind} for kind in events]
+    current_state["calculatedStats"] = {"alexios": {"keywords": keywords}}
+    decision = choice(
+        "priority",
+        [
+            option("boost", "castSpell", source="boost", targets=permanent_target("alexios")),
+            option("pass", "passPriority"),
+        ],
+        current_state,
+    )
+    assert (await AlexiosAgent().make_decision(decision)).action_id == expected
