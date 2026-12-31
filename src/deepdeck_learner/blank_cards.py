@@ -33,7 +33,9 @@ def _key(card: dict[str, Any]) -> str:
     return str(card.get("name") or "").split(" // ")[0].strip().casefold()
 
 
-def _facts(card: dict[str, Any]) -> dict[str, Any]:
+def card_facts(card: dict[str, Any]) -> dict[str, Any]:
+    """What a Scryfall card prints, in the Learner's own field names. A card whose cost and text
+    are only on its faces takes those of its front face."""
     def printed(face: dict[str, Any]) -> dict[str, Any]:
         return {
             "typeLine": str(face.get("type_line") or ""),
@@ -64,6 +66,19 @@ def _facts(card: dict[str, Any]) -> dict[str, Any]:
     return facts
 
 
+def with_readable_faces(card: dict[str, Any]) -> dict[str, Any]:
+    """A two-faced card saved with Scryfall's own face fields (`mana_cost`, `type_line`), which
+    the Engine does not read: without its cost, the card could never be cast."""
+    faces = card.get("faces")
+    if not isinstance(faces, list) or not any(
+        isinstance(face, dict) and "type_line" in face and "typeLine" not in face for face in faces
+    ):
+        return card
+    facts = card_facts({"id": card.get("scryfallId"), "name": card.get("name"), "card_faces": faces})
+    missing = {name: facts[name] for name in (*_FACTS, "colors") if not card.get(name)}
+    return {**card, **missing, "faces": facts.get("faces", faces)}
+
+
 def _as_token(card: dict[str, Any]) -> dict[str, Any]:
     """A token saved among the cards of a draft: its own related tokens name and describe it."""
     option = card.get("selectedOption")
@@ -90,7 +105,7 @@ def _lookup(names: list[str]) -> dict[str, dict[str, Any]]:
         )
         for card in body.get("data") or []:
             if isinstance(card, dict) and card.get("type_line"):
-                found[_key(card)] = _facts(card)
+                found[_key(card)] = card_facts(card)
     return found
 
 
