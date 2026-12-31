@@ -1459,6 +1459,21 @@ class CompetitionService:
         except (OSError, ValueError, AttributeError):
             return deck_id
 
+    def public_deck_names(self, c: dict[str, Any]) -> dict[str, str]:
+        """Each entrant's deck by name, never by its local id, even when the deck is gone."""
+        played = {
+            player: name
+            for m in c["matches"]
+            for player, name in zip(m.get("players") or [], m.get("deckNames") or [], strict=False)
+        }
+        names = {}
+        for p in c["entrants"]:
+            name = p.get("deckName") or self._deck_name(p["deck_id"])
+            names[p["id"]] = (
+                name if name != p["deck_id"] else played.get(p["id"]) or "Deck not named"
+            )
+        return names
+
     def _check_decks(self, c: dict[str, Any]) -> builtins.list[dict[str, Any]]:
         """Refuse a deck no removal can fix; list the ones a match will trim."""
         from .agent_studio import find_agent

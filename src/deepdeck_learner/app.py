@@ -105,6 +105,7 @@ from .jobs import JobManager, JobValidationError
 from .league_account import (
     LeagueAccountError,
     LeagueAuthenticationError,
+    LeagueConflictError,
     sign_in,
     sign_out,
 )
@@ -151,6 +152,7 @@ from .resources import (
 )
 from .runtime import local_engine_url
 from .settings import load_api_key, save_api_key
+from .site_showcase import send_match, site_status
 from .status import capability_status, project_root
 from .training_platform import (
     acquire_replay_lease,
@@ -511,6 +513,14 @@ def create_app(root: Path | None = None) -> FastAPI:
         except KeyError as error:
             raise HTTPException(status_code=404, detail="Competition not found.") from error
 
+    @app.get("/api/v1/local-competitions/{competition_id}/site")
+    def competition_site_status(competition_id: str) -> dict[str, Any]:
+        """Which matches of this tournament the site holds, for a site administrator only."""
+        try:
+            return site_status(resolved_root, local_competitions.get(competition_id))
+        except KeyError as error:
+            raise HTTPException(status_code=404, detail="Competition not found.") from error
+
     @app.get("/api/v1/local-competitions/{competition_id}/{part}")
     def competition_part(
         competition_id: str,
@@ -619,6 +629,33 @@ def create_app(root: Path | None = None) -> FastAPI:
             raise HTTPException(status_code=422, detail=str(error)) from error
         except RuntimeError as error:
             raise HTTPException(status_code=500, detail=str(error)) from error
+
+    @app.post("/api/v1/local-competitions/{competition_id}/matches/{match_id}/site-draft")
+    def send_competition_match_to_site(
+        competition_id: str,
+        match_id: str,
+        payload: dict[str, Any],
+        x_deepdeck_token: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        """Send a finished match as a draft; only a click on the site makes it public."""
+        authorize(x_deepdeck_token)
+        try:
+            competition = local_competitions.get(competition_id)
+            return send_match(
+                resolved_root,
+                competition,
+                match_id,
+                payload,
+                local_competitions.public_deck_names(competition),
+            )
+        except KeyError as error:
+            raise HTTPException(status_code=404, detail="Competition or match not found.") from error
+        except LeagueConflictError as error:
+            raise HTTPException(status_code=409, detail=str(error)) from error
+        except LeagueAccountError as error:
+            raise sync_error(error) from error
+        except ValueError as error:
+            raise HTTPException(status_code=422, detail=str(error)) from error
 
     @app.post("/api/v1/local-competitions/{competition_id}/entrants/{player_id}/disqualify")
     def disqualify_local_competition_entrant(

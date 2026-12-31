@@ -17,6 +17,8 @@ export type MatchActions = {
   onWatch: (jobId: string) => void;
   onReplays: (id: string) => void;
   onRetry: (matchId: string) => void;
+  /** Sending a match to the site, for the people who administer it. */
+  site?: (match: CompetitionMatch) => ReactNode;
 };
 
 export const isHumanMatch = (m: CompetitionMatch, people: Map<string, CompetitionEntrant>) => m.players.some(p => p && people.get(p)?.kind === 'human');
