@@ -78,6 +78,6 @@ export function issueText(issues: DeckIssue[]): string | undefined {
 }
 
 /** A deck with warnings or errors: its legality is not clean (adjusted or illegal). Deck pickers
- * hide these by default, and "Add all decks" and random decks skip them, until the player asks to
+ * hide these by default, and "Select all" and random decks skip them, until the player asks to
  * include them. */
 export const isFlaggedDeck = (deck: DeckSummary) => !!deck.legality && deck.legality.status !== 'ok';

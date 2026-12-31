@@ -599,7 +599,7 @@ test('a new Default agent takes over the entrants already added, except an agent
   render(<CompetitionBuilder agents={[...agents, general, other]} decks={library} engineUrl="http://127.0.0.1:8787" ready onCreated={vi.fn()} />);
   // Deck pilots are not offered once a general agent plays the format.
   expect(within(screen.getByLabelText('Default agent')).queryByRole('option', {name: /^Tempo pilot/})).toBeNull();
-  fireEvent.click(screen.getByRole('button', {name: 'Add all decks'}));
+  fireEvent.click(screen.getByRole('button', {name: 'Select all'}));
   expect(screen.getByLabelText('Entrant 1 name')).toHaveValue('Legacy pilot · Playbook v2 · Delver');
   fireEvent.change(screen.getByLabelText('Entrant 2 agent'), {target: {value: 'pilot-other'}});
   fireEvent.change(screen.getByLabelText('Entrant 1 name'), {target: {value: 'My champion'}});
@@ -611,9 +611,10 @@ test('a new Default agent takes over the entrants already added, except an agent
   fireEvent.change(screen.getByLabelText('Add an entrant'), {target: {value: 'random'}});
   fireEvent.change(screen.getByLabelText('Default agent'), {target: {value: 'pilot-general::playbook-v2'}});
   fireEvent.click(screen.getByRole('button', {name: 'Remove entrant 3'}));
-  fireEvent.click(screen.getByRole('button', {name: 'Add all decks'}));
-  chooseDeck('Entrant 3 deck', 'Sneak');
-  expect(screen.getByLabelText('Entrant 3 agent')).toHaveValue('pilot-general::playbook-v2');
+  fireEvent.click(screen.getByRole('checkbox', {name: 'Delver'}));
+  fireEvent.click(screen.getByRole('checkbox', {name: 'Delver'}));
+  chooseDeck('Entrant 2 deck', 'Sneak');
+  expect(screen.getByLabelText('Entrant 2 agent')).toHaveValue('pilot-general::playbook-v2');
   sessionStorage.clear();
 });
 
@@ -631,7 +632,7 @@ test('a random agent is sent as random and drawn when the competition starts', a
   ]);
 });
 
-test('Every deck expands an entrant into one per mastered deck; Add all decks pilots each deck', async () => {
+test('Every deck expands an entrant into one per mastered deck; Select all adds only the decks not entered yet', async () => {
   const deckC = {id: 'deck-c', name: 'Reanimator', format: 'legacy', version: 1};
   const field = [{...agents[0], decks: [...agents[0].decks, deckC]}, agents[1]] as ProgrammaticAgent[];
   const orphan = {id: 'deck-o', name: 'Orphan', format: 'legacy', version: 1} as DeckSummary;
@@ -640,26 +641,24 @@ test('Every deck expands an entrant into one per mastered deck; Add all decks pi
   chooseDeck('Entrant 1 deck', 'Every deck');
   expect(screen.getByLabelText('Entrant 1 name')).toHaveValue('Tempo pilot · Playbook · Delver');
   expect(screen.getByLabelText('Entrant 2 name')).toHaveValue('Tempo pilot · Playbook · Reanimator');
-  fireEvent.click(screen.getByRole('button', {name: 'Add all decks'}));
+  fireEvent.click(screen.getByRole('button', {name: 'Select all'}));
   expect(screen.getByText('Not added, no agent masters: Orphan.')).toBeInTheDocument();
   fireEvent.click(screen.getByRole('button', {name: 'Start competition'}));
   await waitFor(() => expect(api.createLocalCompetition).toHaveBeenCalled());
   expect(vi.mocked(api.createLocalCompetition).mock.calls[0][0].entrants).toEqual([
     {agent_id: 'pilot-a', deck_id: 'deck-a', name: 'Tempo pilot · Playbook · Delver', playbook: true},
     {agent_id: 'pilot-a', deck_id: 'deck-c', name: 'Tempo pilot · Playbook · Reanimator', playbook: true},
-    {agent_id: 'pilot-a', deck_id: 'deck-a', name: 'Tempo pilot · Delver'},
-    {agent_id: 'pilot-a', deck_id: 'deck-c', name: 'Tempo pilot · Reanimator'},
     {agent_id: 'pilot-b', deck_id: 'deck-b', name: 'Combo pilot · Sneak'},
   ]);
 });
 
-test('Add all decks never gives a deck to another agent than the chosen one', async () => {
+test('Select all never gives a deck to another agent than the chosen one', async () => {
   sessionStorage.clear();
   const deckC = {id: 'deck-c', name: 'Reanimator', format: 'legacy', version: 1};
   const field = [agents[0], {...agents[1], decks: [...agents[1].decks, deckC]}] as ProgrammaticAgent[];
   render(<CompetitionBuilder agents={field} decks={field.flatMap(a => a.decks) as DeckSummary[]} engineUrl="http://127.0.0.1:8787" ready onCreated={vi.fn()} />);
   fireEvent.change(screen.getByLabelText('Default agent'), {target: {value: 'pilot-b::playbook'}});
-  fireEvent.click(screen.getByRole('button', {name: 'Add all decks'}));
+  fireEvent.click(screen.getByRole('button', {name: 'Select all'}));
   expect(screen.getByText('Not added, Combo pilot · Playbook does not play: Delver.')).toBeInTheDocument();
   expect(JSON.parse(sessionStorage.getItem('deepdeck.competition.defaultAgent') ?? '{}')).toEqual({legacy: 'pilot-b::playbook'});
   fireEvent.click(screen.getByRole('button', {name: 'Start competition'}));
@@ -690,7 +689,7 @@ test('both Playbook variants of one pilot enter side by side, and v2 can be the 
   fireEvent.change(screen.getByLabelText('Add an entrant'), {target: {value: 'pilot-a::playbook-v2'}});
   expect(screen.getByLabelText('Entrant 2 agent')).toHaveValue('pilot-a::playbook-v2');
   fireEvent.change(screen.getByLabelText('Default agent'), {target: {value: 'pilot-b::playbook-v2'}});
-  fireEvent.click(screen.getByRole('button', {name: 'Add all decks'}));
+  fireEvent.click(screen.getByRole('button', {name: 'Select all'}));
   fireEvent.click(screen.getByRole('button', {name: 'Start competition'}));
   await waitFor(() => expect(api.createLocalCompetition).toHaveBeenCalled());
   expect(vi.mocked(api.createLocalCompetition).mock.calls[0][0].entrants).toEqual([
@@ -815,12 +814,12 @@ const formatPilot = (decks: DeckSummary[], extra: Partial<ProgrammaticAgent> = {
 const warned = {id: 'deck-w', name: 'Painter', format: 'legacy', version: 1, legality: {status: 'adjusted', problems: [], changes: [{name: 'Brainstorm', section: 'main', reason: 'copy_limit', quantity: 1}]}, colors: [], playableCardCount: 60} as DeckSummary;
 const broken = {id: 'deck-x', name: 'Oops', format: 'legacy', version: 1, legality: {status: 'illegal', problems: ['Too few cards'], changes: []}, colors: [], playableCardCount: 40} as DeckSummary;
 
-test('Add all decks adds only decks without warnings or errors and names the ones it skipped', async () => {
+test('Select all adds only decks without warnings or errors and names the ones it skipped', async () => {
   sessionStorage.clear();
   const field = [agents[0], {...agents[1], decks: [...agents[1].decks, warned, broken]}] as ProgrammaticAgent[];
   render(<CompetitionBuilder agents={field} decks={[...agents.flatMap(a => a.decks) as DeckSummary[], warned, broken]} engineUrl="http://127.0.0.1:8787" ready onCreated={vi.fn()} />);
   expect(screen.getByRole('checkbox', {name: 'Include decks with warnings or errors (2)'})).not.toBeChecked();
-  fireEvent.click(screen.getByRole('button', {name: 'Add all decks'}));
+  fireEvent.click(screen.getByRole('button', {name: 'Select all'}));
   expect(screen.getByText('2 decks skipped, warnings or errors: Painter, Oops.')).toBeInTheDocument();
   expect(screen.queryByText(/open the icon on an entrant/)).not.toBeInTheDocument();
   fireEvent.click(screen.getByRole('button', {name: 'Start competition'}));
@@ -831,25 +830,25 @@ test('Add all decks adds only decks without warnings or errors and names the one
   ]);
 });
 
-test('the include toggle lets Add all decks add the decks with warnings or errors too', () => {
+test('the include toggle lets Select all add the decks with warnings or errors too', () => {
   sessionStorage.clear();
   const field = [agents[0], {...agents[1], decks: [...agents[1].decks, warned]}] as ProgrammaticAgent[];
   render(<CompetitionBuilder agents={field} decks={[...agents.flatMap(a => a.decks) as DeckSummary[], warned]} engineUrl="http://127.0.0.1:8787" ready onCreated={vi.fn()} />);
   fireEvent.click(screen.getByRole('checkbox', {name: 'Include decks with warnings or errors (1)'}));
-  fireEvent.click(screen.getByRole('button', {name: 'Add all decks'}));
+  fireEvent.click(screen.getByRole('button', {name: 'Select all'}));
   expect(screen.queryByText(/skipped, warnings or errors/)).not.toBeInTheDocument();
   expect(screen.getByLabelText('Entrant 3 name')).toHaveValue('Combo pilot · Painter');
   expect(screen.getByText('1 deck with warnings: open the icon on an entrant to see details.')).toBeInTheDocument();
 });
 
-test('Add all decks pilots every deck with the latest general agent in its newest Playbook variant', async () => {
+test('Select all pilots every deck with the latest general agent in its newest Playbook variant', async () => {
   sessionStorage.clear();
   const library = agents.flatMap(a => a.decks) as DeckSummary[];
   const older = formatPilot(library, {id: 'pilot-old', name: 'Old Legacy pilot', updatedAt: '2026-01-01T00:00:00Z'});
   const field = [...agents, older, formatPilot(library)] as ProgrammaticAgent[];
   render(<CompetitionBuilder agents={field} decks={library} engineUrl="http://127.0.0.1:8787" ready onCreated={vi.fn()} />);
   expect(screen.getByLabelText('Default agent')).toHaveDisplayValue('Latest general agent (Legacy pilot · Playbook v2)');
-  fireEvent.click(screen.getByRole('button', {name: 'Add all decks'}));
+  fireEvent.click(screen.getByRole('button', {name: 'Select all'}));
   fireEvent.click(screen.getByRole('button', {name: 'Start competition'}));
   await waitFor(() => expect(api.createLocalCompetition).toHaveBeenCalled());
   expect(vi.mocked(api.createLocalCompetition).mock.calls[0][0].entrants).toEqual([
@@ -864,7 +863,7 @@ test('the Default agent picker overrides the general agent, or goes back to the 
   const other = formatPilot(library, {id: 'pilot-other', name: 'Other pilot', tags: [], updatedAt: '2026-01-01T00:00:00Z'});
   render(<CompetitionBuilder agents={[...agents, formatPilot(library), other]} decks={library} engineUrl="http://127.0.0.1:8787" ready onCreated={vi.fn()} />);
   fireEvent.change(screen.getByLabelText('Default agent'), {target: {value: 'pilot-other::playbook'}});
-  fireEvent.click(screen.getByRole('button', {name: 'Add all decks'}));
+  fireEvent.click(screen.getByRole('button', {name: 'Select all'}));
   expect(screen.getByLabelText('Entrant 1 name')).toHaveValue('Other pilot · Playbook · Delver');
   expect(screen.getByLabelText('Entrant 2 name')).toHaveValue('Other pilot · Playbook · Sneak');
   fireEvent.change(screen.getByLabelText('Default agent'), {target: {value: 'automatic'}});
@@ -1057,4 +1056,98 @@ test('AI names can be read in English everywhere on the page, and the choice is 
   await open('Settings');
   fireEvent.click(screen.getByRole('button', {name: 'Show original names'}));
   expect(screen.getAllByText(native)).toHaveLength(3);
+});
+
+const checkDeck = (id: string, name: string, extra: Partial<DeckSummary> = {}) => ({id, name, format: 'legacy', version: 1, colors: ['U'], playableCardCount: 60, coverCard: null, ...extra}) as DeckSummary;
+const deckBox = (name: string) => screen.getByRole('checkbox', {name});
+const entrantNames = () => screen.queryAllByLabelText(/^Entrant \d+ name$/).map(input => (input as HTMLInputElement).value);
+const checklist = () => screen.getByRole('region', {name: 'Choose decks'});
+/** A field where one general agent plays every deck but the last. */
+function renderChecklist(library: DeckSummary[], unplayed: DeckSummary[] = []) {
+  sessionStorage.clear();
+  return render(<CompetitionBuilder agents={[formatPilot(library)] as ProgrammaticAgent[]} decks={[...library, ...unplayed]} engineUrl="http://127.0.0.1:8787" ready onCreated={vi.fn()} />);
+}
+
+test('ticking a deck enters it with the Default agent, unticking or removing the entrant takes it out', () => {
+  renderChecklist([checkDeck('d1', 'Blue Tide'), checkDeck('d2', 'Red Rush')]);
+  expect(deckBox('Blue Tide')).not.toBeChecked();
+  fireEvent.click(deckBox('Blue Tide'));
+  expect(deckBox('Blue Tide')).toBeChecked();
+  expect(entrantNames()).toEqual(['Legacy pilot · Playbook v2 · Blue Tide']);
+  fireEvent.click(deckBox('Red Rush'));
+  fireEvent.click(deckBox('Blue Tide'));
+  expect(entrantNames()).toEqual(['Legacy pilot · Playbook v2 · Red Rush']);
+  fireEvent.click(screen.getByRole('button', {name: 'Remove entrant 1'}));
+  expect(deckBox('Red Rush')).not.toBeChecked();
+  expect(within(checklist()).getByText('0 decks chosen')).toBeInTheDocument();
+});
+
+test('Select all and Clear all act on the decks the search shows', () => {
+  renderChecklist([checkDeck('d1', 'Blue Tide'), checkDeck('d2', 'Red Rush'), checkDeck('d3', 'Rêve Rouge')]);
+  const search = screen.getByRole('searchbox', {name: 'Search decks by name'});
+  fireEvent.change(search, {target: {value: 'reve'}});
+  expect(within(checklist()).getAllByRole('checkbox')).toEqual([deckBox('Rêve Rouge')]);
+  fireEvent.click(screen.getByRole('button', {name: 'Select all'}));
+  expect(entrantNames()).toEqual(['Legacy pilot · Playbook v2 · Rêve Rouge']);
+  fireEvent.change(search, {target: {value: ''}});
+  fireEvent.click(screen.getByRole('button', {name: 'Select all'}));
+  expect(entrantNames()).toHaveLength(3);
+  fireEvent.change(search, {target: {value: 'red'}});
+  expect(within(checklist()).getByText('2 chosen decks are not shown here; Clear all keeps them.')).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', {name: 'Clear all'}));
+  expect(entrantNames()).toEqual(['Legacy pilot · Playbook v2 · Rêve Rouge', 'Legacy pilot · Playbook v2 · Blue Tide']);
+  fireEvent.change(search, {target: {value: 'nothing like it'}});
+  expect(within(checklist()).getByText('No deck matches')).toBeInTheDocument();
+  expect(screen.getByRole('button', {name: 'Select all'})).toBeDisabled();
+});
+
+test('the deck tags filter the checklist too, and a draft enters only when ticked by hand', () => {
+  renderChecklist([checkDeck('d1', 'Blue Tide', {tags: ['meta']}), checkDeck('d2', 'Red Rush'), checkDeck('d3', 'Rough Idea', {tags: ['draft']})]);
+  fireEvent.click(screen.getByRole('button', {name: 'Select all'}));
+  expect(deckBox('Rough Idea')).not.toBeChecked();
+  expect(screen.getByText('1 draft deck left out: tick it by hand to enter it.')).toBeInTheDocument();
+  fireEvent.click(deckBox('Rough Idea'));
+  expect(entrantNames()).toHaveLength(3);
+  fireEvent.click(within(screen.getByRole('group', {name: 'Deck tags'})).getByRole('button', {name: 'meta'}));
+  expect(within(checklist()).getAllByRole('checkbox')).toEqual([deckBox('Blue Tide')]);
+});
+
+test('a deck that cannot enter stays in the checklist, disabled, with the reason', () => {
+  const illegal = checkDeck('d2', 'Too Small', {legality: {status: 'illegal', problems: ['Too few cards'], changes: []}});
+  renderChecklist([checkDeck('d1', 'Blue Tide'), illegal], [checkDeck('d3', 'Orphan'), checkDeck('d4', 'Elsewhere', {unavailable: true})]);
+  for (const [name, reason] of [['Too Small', 'Not legal in Legacy: Too few cards'], ['Orphan', 'Legacy pilot · Playbook v2 does not play this deck'], ['Elsewhere', 'Not on this computer']]) {
+    expect(deckBox(name)).toBeDisabled();
+    expect(deckBox(name)).toHaveAccessibleDescription(reason);
+  }
+  fireEvent.click(screen.getByRole('checkbox', {name: /^Include decks with warnings or errors/}));
+  fireEvent.click(screen.getByRole('button', {name: 'Select all'}));
+  expect(entrantNames()).toEqual(['Legacy pilot · Playbook v2 · Blue Tide']);
+  expect(screen.getByText('Not added, cannot be made legal: Too Small. Not added, Legacy pilot · Playbook v2 does not play: Orphan.')).toBeInTheDocument();
+  fireEvent.change(screen.getByLabelText('Default agent'), {target: {value: 'automatic'}});
+  expect(deckBox('Orphan')).toHaveAccessibleDescription('No agent masters this deck');
+});
+
+test('a deck entered twice says that unticking removes both; players and random decks stay', () => {
+  renderChecklist([checkDeck('d1', 'Blue Tide'), checkDeck('d2', 'Red Rush')]);
+  for (let i = 0; i < 3; i++) fireEvent.change(screen.getByLabelText('Add an entrant'), {target: {value: 'pilot-general'}});
+  fireEvent.change(screen.getByLabelText('Add an entrant'), {target: {value: 'human'}});
+  for (const i of [1, 2, 4]) chooseDeck(`Entrant ${i} deck`, 'Blue Tide');
+  expect(deckBox('Blue Tide')).toBeChecked();
+  expect(deckBox('Blue Tide')).toHaveAccessibleDescription('Entered 2 times: unticking removes both.');
+  expect(within(checklist()).getByText('1 deck chosen')).toBeInTheDocument();
+  fireEvent.click(deckBox('Blue Tide'));
+  expect(entrantNames()).toEqual(['Legacy pilot', 'You']);
+  expect(screen.getByRole('combobox', {name: 'Entrant 2 deck'})).toHaveValue('Blue Tide');
+  fireEvent.click(screen.getByRole('button', {name: 'Select all'}));
+  fireEvent.click(screen.getByRole('button', {name: 'Clear all'}));
+  expect(entrantNames()).toEqual(['Legacy pilot', 'You']);
+});
+
+test('the checklist counts the decks chosen and the planned matches, from the one plan request', async () => {
+  renderChecklist([checkDeck('d1', 'Blue Tide'), checkDeck('d2', 'Red Rush')]);
+  expect(checklist()).toHaveTextContent('0 decks chosen · matches counted once the setup is complete');
+  fireEvent.click(screen.getByRole('button', {name: 'Select all'}));
+  expect(checklist()).toHaveTextContent('2 decks chosen · counting matches…');
+  await waitFor(() => expect(checklist()).toHaveTextContent('2 decks chosen · 397 planned matches'));
+  expect(api.planLocalCompetition).toHaveBeenCalledTimes(1);
 });

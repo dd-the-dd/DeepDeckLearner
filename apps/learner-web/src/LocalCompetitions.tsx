@@ -6,8 +6,9 @@ import { agentOptionValue, agentUnavailable, formatAgents, parseAgentOption, pla
 import PlaySettings, { DEFAULT_MATCH_LIMIT, DEFAULT_PLAY_SETTINGS, playSettingsPayload } from './PlaySettings';
 import { DeckArtwork } from './DeckVisuals';
 import DeckLegalityNotice from './DeckLegalityNotice';
-import { isFlaggedDeck } from './deck-readiness';
+import { deckIssues, isFlaggedDeck } from './deck-readiness';
 import DeckTagSeries from './DeckTagSeries';
+import DeckChecklist, { type DeckEntry } from './DeckChecklist';
 import { DRAFT_TAG, allTags, tagClass } from './deck-library';
 import './deck-library.css';
 import { agentOptions, drawDistinct, seededRandom, type EntrantOption } from './competition-helpers';
@@ -30,7 +31,7 @@ type Pilot = { agent: ProgrammaticAgent; playbook: PlaybookChoice };
 
 const entrantName = (agent: ProgrammaticAgent | undefined, playbook: PlaybookChoice = false) => agent ? `${agent.name}${playbookSuffix(playbook)}` : 'AI';
 const RANDOM_AGENT_NAME = 'Random agent';
-/** The "Default agent" of Add all decks, per game format, remembered for the browser session. */
+/** The "Default agent" of the decks added, per game format, remembered for the browser session. */
 const DEFAULT_AGENT_KEY = 'deepdeck.competition.defaultAgent';
 /** "Automatic" in the Default agent picker: each deck keeps the first agent that masters it. */
 const AUTOMATIC_AGENT = 'automatic';
@@ -178,7 +179,7 @@ export function CompetitionBuilder({ draft, agents, decks = [], refreshDecks, en
     addMany(options);
     setFieldNote(unavailableAgents.length ? `Not added, no available deck: ${unavailableAgents.map(a => a.name).join(', ')}.` : '');
   }
-  /** "Add N random decks": N distinct decks not entered yet, drawn from the decks Add all decks
+  /** "Add N random decks": N distinct decks not entered yet, drawn from the decks Select all
    * would enter (never one that cannot be made legal), each piloted by its default pilot. */
   function addRandomDecks() {
     const entered = new Set(entrants.filter(p => p.kind !== 'human').map(p => p.deck_id));
@@ -199,18 +200,46 @@ export function CompetitionBuilder({ draft, agents, decks = [], refreshDecks, en
     for (const agent of available) for (const deck of agent.decks) if (!deck.unavailable && !pool.has(deck.id)) pool.set(deck.id, decks.find(known => known.id === deck.id) ?? deck);
     return tagged ? [...pool.values()].filter(hasTags) : [...pool.values()];
   }
-  /** Draft decks (work in progress) enter only when picked by hand on an entrant row. */
+  /** Draft decks (work in progress) enter only when picked by hand. */
   const isDraft = (deck: {tags?: string[]}) => Boolean(deck.tags?.includes(DRAFT_TAG));
   const flaggedPool = deckPool().filter(deckIssue);
-  function addAllDecks() {
-    // By default only decks without warnings or errors; the toggle adds the others.
-    const every = deckPool();
+  /** The decks of the checklist: the pool, then the format's decks missing from this computer. */
+  const checklistDecks = [...deckPool(), ...decks.filter(deck => deck.format === format && deck.unavailable && hasTags(deck))];
+  /** An AI entrant with a deck of its own: what the checklist ticks. A player, or a deck drawn at the start, is not. */
+  const playsDeck = (p: DraftEntrant) => p.kind !== 'human' && Boolean(p.deck_id) && p.deck_id !== 'random';
+  const enteredDecks = new Map<string, number>();
+  for (const p of entrants) if (playsDeck(p)) enteredDecks.set(p.deck_id, (enteredDecks.get(p.deck_id) ?? 0) + 1);
+  /** Whether a deck can enter with its default pilot, and if not, why. */
+  function deckEntry(deck: DeckSummary): DeckEntry {
+    const issues = deckIssues({...deck, format}, {kind: 'local'});
+    const error = issues.find(issue => issue.level === 'error');
+    if (error) return {reason: error.reason};
+    const pilot = pilotFor(deck.id);
+    if (!pilot) return {reason: preferred ? `${entrantName(preferred.agent, preferred.playbook)} does not play this deck` : 'No agent masters this deck'};
+    return {pilot: entrantName(pilot.agent, pilot.playbook), note: issues.map(issue => issue.reason).join('. ') || undefined};
+  }
+  /** A deck ticked by hand enters once, drafts and decks with warnings too; unticked, every AI entrant playing it leaves. */
+  function toggleDeck(deck: DeckSummary, on: boolean) {
+    setFieldNote('');
+    if (!on) { clearDecks([deck]); return; }
+    const pilot = pilotFor(deck.id);
+    if (pilot && !enteredDecks.has(deck.id)) addMany([{...pilot, deck}]);
+  }
+  function clearDecks(shown: DeckSummary[]) {
+    const ids = new Set(shown.map(deck => deck.id));
+    setFieldNote('');
+    setEntrants(current => current.filter(p => !playsDeck(p) || !ids.has(p.deck_id)));
+  }
+  /** "Select all": the decks shown and not entered yet, each piloted by the Default agent. The
+   * others stay out, and the note names them. */
+  function selectDecks(shown: DeckSummary[]) {
+    const every = shown.filter(deck => !enteredDecks.has(deck.id) && !deck.unavailable);
     const drafts = every.filter(isDraft);
     const all = every.filter(deck => !isDraft(deck));
+    // By default only decks without warnings or errors; the toggle adds those that can be made legal.
     const skipped = includeFlagged ? [] : all.filter(deckIssue);
-    const pool = includeFlagged ? all : all.filter(deck => !deckIssue(deck));
-    // The Default agent (the latest general agent unless the picker overrides it) pilots every
-    // deck it masters; the others stay out, and the note names them.
+    const illegal = includeFlagged ? all.filter(deck => deck.legality?.status === 'illegal') : [];
+    const pool = all.filter(deck => !skipped.includes(deck) && !illegal.includes(deck));
     const chosen: EntrantOption[] = []; const orphans: string[] = [];
     for (const deck of pool) {
       const pilot = pilotFor(deck.id);
@@ -219,12 +248,13 @@ export function CompetitionBuilder({ draft, agents, decks = [], refreshDecks, en
     }
     addMany(chosen);
     setFieldNote([
-      drafts.length ? `${drafts.length} draft deck${drafts.length === 1 ? '' : 's'} left out: pick ${drafts.length === 1 ? 'it' : 'one'} by hand on an entrant row.` : '',
+      drafts.length ? `${drafts.length} draft deck${drafts.length === 1 ? '' : 's'} left out: tick ${drafts.length === 1 ? 'it' : 'them'} by hand to enter ${drafts.length === 1 ? 'it' : 'them'}.` : '',
       skipped.length ? `${skipped.length} deck${skipped.length === 1 ? '' : 's'} skipped, warnings or errors: ${skipped.map(d => d.name).join(', ')}.` : '',
+      illegal.length ? `Not added, cannot be made legal: ${illegal.map(d => d.name).join(', ')}.` : '',
       leftOut(orphans),
     ].filter(Boolean).join(' '));
   }
-  /** A tag series: each deck with its default pilot, as Add all decks does. */
+  /** A tag series: each deck with its default pilot, as Select all does. */
   function addTagSeries(chosen: DeckSummary[]) {
     addMany(chosen.flatMap(deck => { const pilot = pilotFor(deck.id); return pilot ? [{...pilot, deck}] : []; }));
     setFieldNote(leftOut(chosen.filter(deck => !pilotFor(deck.id)).map(deck => deck.name)));
@@ -362,16 +392,18 @@ export function CompetitionBuilder({ draft, agents, decks = [], refreshDecks, en
     </section>
     <section className="setup-card"><header className="feature-heading"><div><span className="section-kicker">Entrants · {n}</span><h2>Build your field</h2><p>Each entrant is a player or AI with its deck choice. Human matches use shared-screen handovers on this computer; AI entries can reuse an agent with different decks or strategies. Random agents and decks are drawn once, from the tournament seed, when the competition starts.</p></div></header>
       <div className="entrant-bulk" role="group" aria-label="Add several entrants">
-        <AgentPicker className="entrant-bulk-field" label="Default agent" ariaLabel="Default agent" help="The agent that pilots every deck you add: Add all decks, Add random decks, and a deck chosen on a row. Changing it also changes the entrants already added, except those whose agent you chose on their row. By default it is the latest general agent: the format pilot that plays every imported deck, in its newest Playbook variant. A deck it does not play is left out, never given to another agent." placeholder={general ? `Latest general agent (${entrantName(general.agent, general.playbook)})` : 'Automatic (first agent that masters the deck)'} agents={agents} format={format} automaticLabel={general ? 'Automatic (first agent that masters the deck)' : undefined} agentId={defaultChoice.agentId} playbook={defaultChoice.playbook} onChange={({agentId, playbook}) => chooseDefaultAgent(agentOptionValue(agentId, playbook))} />
-        {offeredTags.length > 0 && <div className="entrant-bulk-field" role="group" aria-label="Deck tags"><span className="entrant-bulk-label">Deck tags<HelpTip label="Deck tags">Only decks with at least one of the chosen tags enter: Add random decks, Add all decks, the deck menus of the entrants, and the random decks drawn when the competition starts. With no tag chosen, every deck may enter. Entrants already added stay.</HelpTip></span>
+        <AgentPicker className="entrant-bulk-field" label="Default agent" ariaLabel="Default agent" help="The agent that pilots every deck you add: the decks you tick, Add random decks, and a deck chosen on a row. Changing it also changes the entrants already added, except those whose agent you chose on their row. By default it is the latest general agent: the format pilot that plays every imported deck, in its newest Playbook variant. A deck it does not play is left out, never given to another agent." placeholder={general ? `Latest general agent (${entrantName(general.agent, general.playbook)})` : 'Automatic (first agent that masters the deck)'} agents={agents} format={format} automaticLabel={general ? 'Automatic (first agent that masters the deck)' : undefined} agentId={defaultChoice.agentId} playbook={defaultChoice.playbook} onChange={({agentId, playbook}) => chooseDefaultAgent(agentOptionValue(agentId, playbook))} />
+        {offeredTags.length > 0 && <div className="entrant-bulk-field" role="group" aria-label="Deck tags"><span className="entrant-bulk-label">Deck tags<HelpTip label="Deck tags">Only decks with at least one of the chosen tags enter: Add random decks, the deck checklist, the deck menus of the entrants, and the random decks drawn when the competition starts. With no tag chosen, every deck may enter. Entrants already added stay.</HelpTip></span>
           <div className="dl-chips">{offeredTags.map(tag => { const on = deckTags.includes(tag); return <button key={tag} type="button" aria-pressed={on} className={on ? tagClass(tag) : 'deck-tag deck-tag-off'} onClick={() => setChosenTags(on ? chosenTags.filter(item => item !== tag) : [...chosenTags, tag])}>{on ? '✓ ' : ''}{tag}</button>; })}{deckTags.length > 0 && <button type="button" className="dl-link" onClick={() => setChosenTags([])}>All decks</button>}</div></div>}
         <div className="entrant-bulk-field"><span className="entrant-bulk-label">Random decks<HelpTip label="Random decks">Adds this many decks drawn at random among your legal decks of the format (with a chosen tag, if any), never one already entered, each piloted by the Default agent. With a seed in the play settings, the same draw repeats.</HelpTip></span>
           <div className="entrant-bulk-row"><input aria-label="Number of random decks" type="number" min={1} max={Math.max(1, deckPool().length)} value={randomCount} onChange={e => setRandomCount(Number(e.target.value))} /><button type="button" disabled={!options.length || !(randomCount >= 1)} onClick={addRandomDecks}>Add {Number.isFinite(randomCount) && randomCount >= 1 ? Math.floor(randomCount) : 'N'} random deck{randomCount === 1 ? '' : 's'}</button></div></div>
-        <div className="entrant-bulk-field"><span className="entrant-bulk-label">Whole collection<HelpTip label="Whole collection">Add all decks enters every deck of the format once, piloted by the Default agent. Add all agents enters each general agent and its Playbook variants, with a deck drawn at start.</HelpTip></span>
-          <div className="entrant-bulk-row"><button type="button" disabled={!options.length} onClick={addAllDecks}>Add all decks</button><button type="button" disabled={!options.length} onClick={addAllAgents}>Add all agents</button></div></div>
+        <div className="entrant-bulk-field"><span className="entrant-bulk-label">All agents<HelpTip label="All agents">Add all agents enters each general agent and its Playbook variants, with a deck drawn at start.</HelpTip></span>
+          <div className="entrant-bulk-row"><button type="button" disabled={!options.length} onClick={addAllAgents}>Add all agents</button></div></div>
         <DeckTagSeries decks={deckPool(false)} entered={new Set(entrants.filter(p => p.kind !== 'human').map(p => p.deck_id))} pilotName={deckId => { const pilot = pilotFor(deckId); return pilot ? entrantName(pilot.agent, pilot.playbook) : null; }} onAdd={addTagSeries} />
         {flaggedPool.length > 0 && <label className="entrant-bulk-flagged"><input type="checkbox" checked={includeFlagged} onChange={event => setIncludeFlagged(event.target.checked)} /> Include decks with warnings or errors ({flaggedPool.length})</label>}
       </div>
+      <DeckChecklist decks={checklistDecks} entered={enteredDecks} entryOf={deckEntry} onToggle={toggleDeck} onSelectAll={selectDecks} onClearAll={clearDecks}
+        summary={plan ? `${span(plan.matches)} planned match${plan.matches.max === 1 ? '' : 'es'}` : validation ? 'matches counted once the setup is complete' : planError ? 'match count unavailable' : 'counting matches…'} />
       {fieldNote && <p className="muted entrant-bulk-note" role="status">{fieldNote}</p>}
       <div className="entrant-add"><AgentPicker label="Add an entrant" ariaLabel="Add an entrant" help="Add any number of local players or AIs allowed by this competition format. Humans pass the screen before revealing their hands; this does not invite online players. An AI uses only its mastered decks; its Playbook variant is steered by the deck's shared playbook and may enter next to the plain pilot. Players can import local or League decks." placeholder="Choose a player or AI…" agents={agents} format={format} leading={[{value: 'human', label: 'Local player'}]} randomLabel={available.length > 0 ? 'Random agent · drawn at start' : undefined} agentId="" onChange={({agentId, playbook}) => {if (agentId === 'human') setEntrants(current => {const key=Math.max(0, ...current.map(p=>p.key))+1; return [...current, {key, kind: 'human', agent_id: '', deck_id: '', name: current.some(p=>p.kind==='human') ? `Player ${key}` : 'You'}];}); else if (agentId === 'random') setEntrants(current => [...current, {key: Math.max(0, ...current.map(p => p.key)) + 1, agent_id: 'random', deck_id: 'random', name: RANDOM_AGENT_NAME}]); else {const agent = available.find(a => a.id === agentId); if (agent) add(agent, playbook);}}} /></div>
       {!eligible.length && <p>Add local players, or create a {formatLabel(format)} agent in Agents if you want AI entrants.</p>}
