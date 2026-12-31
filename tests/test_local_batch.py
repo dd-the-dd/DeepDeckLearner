@@ -432,8 +432,9 @@ async def test_partial_replays_are_saved_without_fabricating_results(tmp_path, f
 
 @pytest.mark.asyncio
 async def test_interactive_session_routes_controllers_records_both_sides_and_keeps_final_board(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch,
 ) -> None:
+    monkeypatch.setattr("deepdeck_examples.local_batch._legal_decks", lambda _root, decks, _format: decks)
     import random
 
     requests = []
@@ -1255,7 +1256,8 @@ def test_ai_only_tables_poll_the_session_view_less_often() -> None:
 
 
 @pytest.mark.asyncio
-async def test_interrupted_table_does_not_append_a_stale_player_view(tmp_path):
+async def test_interrupted_table_does_not_append_a_stale_player_view(tmp_path, monkeypatch):
+    monkeypatch.setattr("deepdeck_examples.local_batch._legal_decks", lambda _root, decks, _format: decks)
     import random
 
     seats = [

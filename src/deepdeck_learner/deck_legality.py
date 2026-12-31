@@ -29,6 +29,7 @@ OPEN_MINIMUM_MAIN = 7  # An opening hand: the only rule of Open.
 MAXIMUM_SIDEBOARD = 15
 COPY_LIMIT = 4
 COMMANDER_SIZE = 100
+HELPER_TYPES = frozenset({"card", "counter", "marker", "checklist", "helper"})
 ILLEGAL_STATUSES = frozenset({"banned", "not_legal"})
 CACHE_SECONDS = 7 * 24 * 3600
 _BASIC_NAMES = ("plains", "island", "swamp", "mountain", "forest", "wastes")
@@ -213,6 +214,25 @@ def _is_ignored(card: dict[str, Any]) -> bool:
     return _section(card) == "considering" or auxiliary_flags(card)[1] or bool(card.get("isToken"))
 
 
+def _is_loose_piece(card: dict[str, Any]) -> bool:
+    """A game piece listed in the main deck that a match has to leave out: a helper card ("On an
+    Adventure"), or any piece of an Engine list without its flag, which the Engine would count."""
+    if _section(card) != "main" or not auxiliary_flags(card)[1]:
+        return False
+    if str(card.get("typeLine", "")).strip().casefold() in HELPER_TYPES:
+        return True
+    return _is_expanded_copy(card) and not (card.get("isToken") or card.get("isGamePiece"))
+
+
+def commander_size(cards: Iterable[dict[str, Any]]) -> int:
+    """The real cards of a Commander list, its commander included."""
+    return sum(
+        _quantity(card)
+        for card in cards
+        if not _is_ignored(card) and _section(card) in ("main", "commander")
+    )
+
+
 def _is_basic_land(card: Mapping[str, Any]) -> bool:
     """By its name too: a deck saved without its card data has blank type lines, and its 41 Mountains
     are no copies over the limit."""
@@ -321,13 +341,18 @@ def apply_rules(
                 for i, card in enumerate(kept):
                     if sections[i] == "main" and set(card.get("colorIdentity") or []) - identity:
                         cut(i, counts[i], "color_identity")
+        # The game pieces go first, then the last cards of the list; never the commander.
+        pieces = [i for i, card in enumerate(kept) if _is_loose_piece(card)]
+        for i in pieces:
+            ignored[i] = False
+            counts[i] = _quantity(kept[i])
         excess = total("main", "commander") - COMMANDER_SIZE
-        for i in reversed(range(len(kept))):
+        for i in sorted(reversed(range(len(kept))), key=lambda i: i not in pieces):
             if excess <= 0:
                 break
             if sections[i] == "main":
                 excess -= cut(i, excess, "deck_size")
-        size = total("main", "commander")
+        size = total("main", "commander") - sum(counts[i] for i in pieces)
         if size < COMMANDER_SIZE:
             problems.append(
                 f"Commander needs exactly {COMMANDER_SIZE} cards; only {size} are usable."

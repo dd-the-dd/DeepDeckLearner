@@ -95,6 +95,13 @@ def _as_token(card: dict[str, Any]) -> dict[str, Any]:
     return card
 
 
+def _with_flags(card: dict[str, Any]) -> dict[str, Any]:
+    """A token or helper card is only recognised once its type is known: without its flag, the
+    Engine counts it as a card of the deck."""
+    token, piece = auxiliary_flags(card)
+    return {**card, "isToken": token, "isGamePiece": True} if piece else card
+
+
 def _lookup(names: list[str]) -> dict[str, dict[str, Any]]:
     found: dict[str, dict[str, Any]] = {}
     for start in range(0, len(names), 75):
@@ -183,7 +190,9 @@ def complete_blank_cards(root: Path, cards: list[dict[str, Any]]) -> tuple[list[
             pending.write_text(json.dumps(known, sort_keys=True), encoding="utf-8")
             pending.replace(path)
     completed = [
-        {**card, **known[_key(card)]} if is_blank(card) and _key(card) in known else card
+        _with_flags({**card, **known[_key(card)]})
+        if is_blank(card) and _key(card) in known
+        else card
         for card in cards
     ]
     unknown = sorted({str(card.get("name") or "?") for card in completed if is_blank(card)})
