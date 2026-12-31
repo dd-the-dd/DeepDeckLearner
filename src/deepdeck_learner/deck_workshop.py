@@ -14,7 +14,7 @@ from urllib.parse import quote, unquote
 import httpx
 
 from . import deck_legality
-from .blank_cards import deck_colors, with_known_facts
+from .blank_cards import card_facts, deck_colors, with_known_facts
 from .card_kinds import auxiliary_flags, playable_card_count
 from .deck_edits import check_deck_version, deck_transaction
 from .deck_visuals import deck_cover
@@ -143,6 +143,7 @@ def _resolved_card(
     card: dict[str, Any], *, quantity: int, section: str, tags: list[str]
 ) -> dict[str, Any]:
     card_id = str(card["id"])
+    facts = card_facts(card)
     result: dict[str, Any] = {
         "entryId": str(uuid.uuid4()),
         "cardId": card_id,
@@ -153,26 +154,27 @@ def _resolved_card(
         "quantity": quantity,
         "section": section,
         "tags": tags,
-        "typeLine": str(card.get("type_line") or ""),
-        "oracleText": str(card.get("oracle_text") or ""),
-        "manaCost": str(card.get("mana_cost") or ""),
+        "typeLine": facts["typeLine"],
+        "oracleText": facts["oracleText"],
+        "manaCost": facts["manaCost"],
         "manaValue": float(card.get("cmc") or 0),
-        "colors": card.get("colors") if isinstance(card.get("colors"), list) else [],
+        "colors": facts["colors"],
         "colorIdentity": (
             card.get("color_identity") if isinstance(card.get("color_identity"), list) else []
         ),
         "keywords": card.get("keywords") if isinstance(card.get("keywords"), list) else [],
         "layout": str(card.get("layout") or "normal"),
-        "power": card.get("power"),
-        "toughness": card.get("toughness"),
+        "power": facts["power"],
+        "toughness": facts["toughness"],
         "imageUri": _image_uri(card),
         "imageUrl": _image_uri(card),
         "isToken": False,
         "isGamePiece": False,
     }
-    faces = card.get("card_faces")
-    if isinstance(faces, list):
-        result["faces"] = faces
+    if "faces" in facts:
+        result["faces"] = facts["faces"]
+    if facts["loyalty"] is not None:
+        result["loyalty"] = facts["loyalty"]
     result["isToken"], result["isGamePiece"] = auxiliary_flags(result)
     return result
 

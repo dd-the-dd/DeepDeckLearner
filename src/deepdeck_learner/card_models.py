@@ -16,7 +16,7 @@ from typing import Any
 import httpx
 
 from . import scryfall
-from .blank_cards import LOOKED_UP, complete_blank_cards, is_blank
+from .blank_cards import LOOKED_UP, complete_blank_cards, is_blank, with_readable_faces
 from .dependencies import current_revision, engine_binary
 from .league_connection import platform_url
 
@@ -564,8 +564,9 @@ def refresh_playtest_deck(
     except (OSError, ValueError):
         snapshot = {}
     snapshot_cards = snapshot.get("cards", []) if isinstance(snapshot, dict) else []
+    cards = [with_readable_faces(card) for card in cards]
     sources = {
-        card_identifier(card): card
+        card_identifier(card): with_readable_faces(card)
         for card in snapshot_cards
         if isinstance(card, dict) and card_identifier(card)
     }
