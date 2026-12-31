@@ -48,13 +48,16 @@ def positions(net: PetriNet) -> list[Marking]:
 def natural(s: AndOrSearch, marking: Marking, landmarks: Landmarks) -> list[tuple[tuple[Step, ...], Marking]]:
     """`_natural_block_sets` with every block of the net looked at each time."""
     out = []
-    for chump in (True, False):
+    gangs: list[list[Step]] = []
+    for gang, chump in ((True, True), (True, False), (False, True), (False, False)):
         current, steps = dict(marking), []
         while options := [t for t in s._blocks if s.net.enabled(current, t) and (chump or s._trade(t) > 0)]:
-            t = max(options, key=lambda t: (s._attacker_power(current, t), s._trade(t), t.id))
+            t = max(options, key=lambda t: (gang or "#help" not in t.id, s._attacker_power(current, t), s._trade(t), t.id))
             current = s.net.fire(current, t)
             steps.append(Step(t.id))
-        if steps:
+        if gang:
+            gangs.append(steps)
+        if steps and (gang or steps != gangs[0 if chump else 1]):
             out.append((tuple(steps), s.their_moves.settle(current)))
     for a in sorted({a for p, a, _, _ in map(block_parts, s._blocks) if f"atk:{p}:{a}" in landmarks.places}):
         if options := [t for t in s._blocks if block_parts(t)[1] == a and s.net.enabled(marking, t)]:
