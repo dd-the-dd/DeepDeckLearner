@@ -87,3 +87,8 @@ test('the job is read every 250 ms while the session is awaited, and no longer o
   }
   expect(api.watchRoute).not.toHaveBeenCalled();
 });
+
+test('the wait for a table counts the opponents being prepared', () => {
+  render(<TableLaunch job={{ ...job, details: { preparation: { pending: 2, ready: 1, startedAtUnixMs: 1 } } }} onUpdate={vi.fn()} onClose={vi.fn()} />);
+  expect(screen.getByRole('status')).toHaveTextContent('Preparing player 2 of 3');
+});

@@ -74,14 +74,16 @@ export default function LiveMatchViewer({ initialJob, onClose, onFollow }: { ini
   // Sessions whose final frame already arrived live: no saved tail to fetch.
   const streamedToEnd = useRef(new Set<string>());
   const sessions = useRef(new Map<number, string>());
+  // The table waits behind the loading screen: no action plays unseen there.
+  const [holding, setHolding] = useState(false);
   useEffect(() => {
-    if (paused) return;
+    if (paused || holding) return;
     const timer = setInterval(() => {
       const next = queue.current.shift();
       if (next) {setView(next); setBuffered(queue.current.length);}
     }, 700 / speed);
     return () => clearInterval(timer);
-  }, [paused, speed]);
+  }, [paused, holding, speed]);
   const dialog = useRef<HTMLDialogElement>(null);
   const deckKey = JSON.stringify(job.details?.deckVersionIds ?? []);
   useEffect(() => {
@@ -259,12 +261,13 @@ export default function LiveMatchViewer({ initialJob, onClose, onFollow }: { ini
   }, [seatKey]);
   const matchContext = useMatchContext(seats, { competition: job.details?.competitionId, match: job.details?.competitionMatchId });
   const currentView = view;
-  // Before the first card: the agents study the decks, and nothing moves on the table.
+  // Before the first card: one loading screen until the last agent has studied its deck.
   const preparation = preparing(details);
   const flags = playerFlags(details);
   const watched = currentView as { state?: { turnNumber?: number }; matchState?: { gameNumber?: number } } | null;
   const beforeFirstCard = !watched || (watched.matchState?.gameNumber ?? 1) === 1 && (watched.state?.turnNumber ?? 1) <= 1;
-  const pregame = !terminal(job) && !buffered && beforeFirstCard && (Boolean(preparation) || !currentView && !details?.sessionId && !details?.completed);
+  const pregame = !terminal(job) && beforeFirstCard && (Boolean(preparation) || !currentView && !details?.sessionId && !details?.completed);
+  useEffect(() => { setHolding(pregame); }, [pregame]);
   const guessed = useMemo(() => quizCards(decks), [decks]);
   const players = (details?.deckNames ?? []).map((deck, index) => ({ name: details?.participantNames?.[index] ?? `Player ${index + 1}`, deck, flag: flags[details?.playerIds?.[index] ?? ''] }));
   // The wait is the game's own, ahead of the actions still to show; a paused view waits for no one.

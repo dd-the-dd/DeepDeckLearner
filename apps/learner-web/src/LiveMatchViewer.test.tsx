@@ -1,13 +1,15 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { useEffect } from 'react';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import LiveMatchViewer, { nextTournamentJob } from './LiveMatchViewer';
 import * as api from './api';
 import type { Job, LocalCompetition } from './api';
-const rendererState = vi.hoisted(() => ({fail: false}));
+const rendererState = vi.hoisted(() => ({fail: false, mounts: 0}));
 
 vi.mock('./api', async (original) => ({ ...await original<typeof import('./api')>(), loadJob: vi.fn(), loadLocalCompetition: vi.fn(), stopJob: vi.fn() }));
-vi.mock('./LocalPixiRenderer', () => ({ default: ({ view, mode, onAction, playbackControls, live }: { live?: unknown; view: { sessionId: string; revision:number; decision: unknown }; mode: string; onAction: (id: string) => void; playbackControls?: import('react').ReactNode }) => {
+vi.mock('./LocalPixiRenderer', () => ({ default: function Table({ view, mode, onAction, playbackControls, live }: { live?: unknown; view: { sessionId: string; revision:number; decision: unknown }; mode: string; onAction: (id: string) => void; playbackControls?: import('react').ReactNode }) {
   if (rendererState.fail) throw new Error('Fixture projection failure');
+  useEffect(() => { rendererState.mounts += 1; }, []);
   return <div>{playbackControls}<span>Table {view.sessionId}</span><span>Frame {view.revision}</span><span>Decision {view.decision === null ? 'removed' : 'actionable'}</span><span>Mode {mode}</span><span data-testid="live">{JSON.stringify(live ?? null)}</span><button type="button" onClick={() => onAction('not-allowed')}>Simulated action</button></div>;
 } }));
 const job = { id: 'live-batch', kind: 'playtest.batch', label: 'AI batch', status: 'running', details: { sessionId: 'game-session:1', sessionStatus: 'playing', currentMatchIndex: 1, completed: 0, total: 3, engineUrl: 'http://127.0.0.1:8787', deckNames: ['Tempo', 'Combo'] } } as Job;
@@ -15,6 +17,7 @@ const job = { id: 'live-batch', kind: 'playtest.batch', label: 'AI batch', statu
 beforeEach(() => {
   vi.clearAllMocks();
   rendererState.fail = false;
+  rendererState.mounts = 0;
   Object.defineProperty(HTMLDialogElement.prototype, 'showModal', { configurable: true, value: function (this: HTMLDialogElement) { this.open = true; } });
   vi.mocked(api.loadJob).mockResolvedValue(job);
   vi.stubGlobal('fetch', vi.fn(async (url: string) => ({ ok: true, status: 200, json: async () => ({ sessionId: url.split('/').at(-1), revision: 1, decision: { id: 'ai-decision', options: [{ id: 'cast' }] }, state: { turnNumber: 1, players: [] } }) })));
@@ -222,14 +225,31 @@ test('a tournament viewer moves on to the next match when the watched one ends',
   expect(follow).toHaveBeenCalledExactlyOnceWith(second);
 });
 
-test('while the agents study their decks the wait is explained, then the table takes over', async () => {
-  const preparing = { ...job, details: { ...job.details, playerIds: ['a', 'b'], deckNames: ['Storm', 'Delver'], participantNames: ['Ana', 'Bo'], preparation: { pending: 2, ready: 0, startedAtUnixMs: Date.now() } } } as Job;
-  vi.mocked(api.loadJob).mockResolvedValue(preparing);
-  render(<LiveMatchViewer initialJob={preparing} onClose={() => {}} />);
-  expect(await screen.findByText('The agents are preparing for the game')).toBeVisible();
-  expect(screen.getByText('0 of 2 ready')).toBeVisible();
-  expect(screen.queryByText('Table game-session:1')).toBeNull();
-  vi.mocked(api.loadJob).mockResolvedValue({ ...preparing, details: { ...preparing.details, preparation: { pending: 0, ready: 2, startedAtUnixMs: 1 } } } as Job);
-  expect(await screen.findByText('Table game-session:1', {}, { timeout: 4000 })).toBeVisible();
+test.each([2, 4])('%i agents preparing one after the other show one loading screen, then one table', async (count) => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  const seats = Array.from({ length: count }, (_, index) => index);
+  const waiting = (ready: number) => ({ ...job, details: { ...job.details, playerIds: seats.map(String), deckNames: seats.map(seat => `Deck ${seat}`), participantNames: seats.map(seat => `Player name ${seat}`), preparation: { pending: count - ready, ready, startedAtUnixMs: 1 } } }) as Job;
+  // Each agent that is ready keeps its hand: the Engine publishes a frame, which must not open the table.
+  let ready = 0;
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => ({ ok: true, status: 200, json: async () => url.includes('/spectator')
+    ? { frames: Array.from({ length: ready + 1 }, (_, index) => ({ sequence: index + 1, state: { turnNumber: 1, players: [] } })) }
+    : { decks: {}, cards: [] } })));
+  vi.mocked(api.loadJob).mockImplementation(async () => waiting(ready));
+  render(<LiveMatchViewer initialJob={waiting(0)} onClose={() => {}} />);
+  for (; ready < count; ready += 1) {
+    for (let step = 0; step < 8; step += 1) {
+      await act(async () => { await vi.advanceTimersByTimeAsync(300); });
+      expect(screen.getByText('The agents are preparing for the game')).toBeVisible();
+      expect(rendererState.mounts).toBe(0);
+    }
+    expect(screen.getByText(`Preparing player ${ready + 1} of ${count}`)).toBeVisible();
+  }
+  for (const seat of seats) expect(screen.getByText(`Player name ${seat}`)).toBeVisible();
+  await act(async () => { await vi.advanceTimersByTimeAsync(800); });
+  expect(await screen.findByText('Table game-session:1')).toBeVisible();
+  // Nothing played unseen: the table opens on the first frame.
+  expect(screen.getByText('Frame 1')).toBeVisible();
+  await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
   expect(screen.queryByText('The agents are preparing for the game')).toBeNull();
+  expect(rendererState.mounts).toBe(1);
 });

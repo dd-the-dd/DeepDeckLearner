@@ -124,27 +124,30 @@ class Preparation:
         self.pending = 0
         self.ready = 0
         self.started_at = 0
-        self.ended_at = 0.0
 
-    def begin(self) -> None:
-        if not self.pending and time.time() * 1000 - self.ended_at > PREPARATION_GAP_MS:
-            self.ready, self.started_at = 0, round(time.time() * 1000)
-        self.pending += 1
+    def expect(self, agents: int) -> None:
+        """A game starts. The Engine asks its agents one after the other: all are counted from here,
+        so that the page waits once, for the last of them."""
+        self.pending, self.ready, self.started_at = agents, 0, round(time.time() * 1000)
         self._tell()
 
-    def end(self) -> None:
-        self.pending -= 1
-        self.ready += 1
-        self.ended_at = time.time() * 1000
-        self._tell()
+    def one_ready(self) -> None:
+        if self.pending:
+            self.pending -= 1
+            self.ready += 1
+            self._tell()
+
+    def over(self) -> None:
+        """The game is under way or ended: nobody waits for an agent the Engine never asked."""
+        if self.pending:
+            self.pending = 0
+            self._tell()
 
     def _tell(self) -> None:
         told = {"pending": self.pending, "ready": self.ready, "startedAtUnixMs": self.started_at}
         print("DEEPDECK_PLAYTEST_SESSION " + json.dumps({"preparation": told}), flush=True)
 
 
-# Seats asked one after the other belong to the same game.
-PREPARATION_GAP_MS = 5_000
 PREPARATION = Preparation()
 
 
@@ -184,11 +187,10 @@ class RecordingAgent(Agent):
     async def analyze_starting_situation(
         self, observation: dict[str, object], known_deck: list[dict[str, object]]
     ) -> None:
-        PREPARATION.begin()
         try:
             await self.delegate.analyze_starting_situation(observation, known_deck)
         finally:
-            PREPARATION.end()
+            PREPARATION.one_ready()
 
     async def on_game_start(self, game: Game, known_deck: list[dict[str, object]]) -> None:
         await self.delegate.on_game_start(game, known_deck)
@@ -1243,6 +1245,7 @@ async def _one_game(
         # (30 s unless asked): a thinking agent needs more over several decisions.
         payload["waitTimeoutMs"] = PERSON_WAIT_MS
         waiting["timeout"] = PERSON_WAIT_MS / 1000 + 10
+    PREPARATION.expect(len(controllers))
     response = await client.post("/game/sessions", json=payload, **waiting)
     if response.is_error:
         try:
@@ -1399,6 +1402,8 @@ async def _one_game(
             metrics.observe(view)
             round_log.observe(view)
             refused_actions.observe(view)
+            if _terminal(view) or ((view.get("state") or {}).get("turnNumber") or 0) > 1:
+                PREPARATION.over()
             score = _live_score(view)
             if score is not None and score != live_score:
                 # Merged into the job's details: a competition page shows the running set.

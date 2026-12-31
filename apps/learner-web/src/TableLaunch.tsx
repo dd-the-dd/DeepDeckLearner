@@ -4,6 +4,7 @@ import AsyncActionButton from './AsyncActionButton';
 import { loadJob, stopJob, watchRoute, type Job } from './api';
 import { playbookProgressLabel } from './playbook-variant';
 import Notice from './Notice';
+import { preparing, preparingLabel } from './Pregame';
 
 export function mergeObservedJob(current: Job, incoming: Job): Job {
   if (current.id !== incoming.id) return incoming;
@@ -52,6 +53,7 @@ export default function TableLaunch({ job, onUpdate, onClose }: {
       setError(reason instanceof Error ? reason.message : 'The table could not be stopped.');
     } finally { setStopping(false); }
   }
+  const preparation = preparing(job.details);
   const title = pending ? 'Opening your table…' : job.status === 'failed'
     ? job.details?.sessionId ? 'The table stopped with an error.' : 'Your table could not start.'
     : job.status === 'stopped' ? 'The table was stopped.' : 'This table has finished.';
@@ -66,7 +68,7 @@ export default function TableLaunch({ job, onUpdate, onClose }: {
     <p>{pending ? 'Connecting the saved agents and opening the game on your computer. You do not need to start it again.' : 'Your saved decks and strategies are still available. Any available recording is in Replays.'}</p>
     {pending && <ol className="table-launch-steps" aria-label="Table preparation" role="status">
       <li className="done"><span aria-hidden="true">✓</span><div><strong>Setup accepted</strong><small>Your seats, decks and settings are saved.</small></div></li>
-      <li className="current"><span className="async-button-spinner" aria-hidden="true" /><div><strong>{job.status === 'queued' ? 'Waiting for the local worker' : job.details?.playbook?.state === 'preparing' ? playbookProgressLabel(job) : 'Connecting agent & Engine'}</strong><small>The table will open here as soon as it is ready.</small></div></li>
+      <li className="current"><span className="async-button-spinner" aria-hidden="true" /><div><strong>{job.status === 'queued' ? 'Waiting for the local worker' : job.details?.playbook?.state === 'preparing' ? playbookProgressLabel(job) : preparation ? preparingLabel(preparation) : 'Connecting agent & Engine'}</strong><small>The table will open here as soon as it is ready.</small></div></li>
     </ol>}
     <p className="table-launch-match">{job.label}</p>
     {job.details?.playbook?.state === 'fallback' && job.details.playbook.note && <Notice role="note">{job.details.playbook.note}</Notice>}

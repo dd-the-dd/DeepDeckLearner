@@ -24,7 +24,7 @@ test('it says who prepares, for how long, and keeps the score of the guesses', (
   vi.useFakeTimers();
   render(<Pregame players={[{ name: 'Ana', deck: 'Storm' }, { name: 'Bo', deck: 'Delver' }]} cards={cards} preparation={{ ready: 1, total: 2, startedAt: Date.now() }} vote />);
   expect(screen.getByText('The agents are preparing for the game')).toBeVisible();
-  expect(screen.getByText('1 of 2 ready')).toBeVisible();
+  expect(screen.getByText('Preparing player 2 of 2')).toBeVisible();
   act(() => { vi.advanceTimersByTime(65_000); });
   expect(screen.getByText('1:05')).toBeVisible();
   const wanted = screen.getByAltText('Artwork of the card to guess').getAttribute('src')!.split('/').at(-1)!.replace('.jpg', '');

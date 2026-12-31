@@ -9,7 +9,8 @@ type QuizCard = { name: string; imageUrl: string };
 const BASICS = new Set(['Plains', 'Island', 'Swamp', 'Mountain', 'Forest', 'Wastes']);
 const CHOICES = 3;
 
-/** How many agents are ready for the coming game, or null when none is preparing. */
+/** How many agents are ready for the coming game, or null when none is preparing. All of a game's
+ * agents are announced at once, although the Engine prepares them one after the other. */
 // eslint-disable-next-line react-refresh/only-export-components -- shared with the tables that show it.
 export function preparing(details: Details | undefined): { ready: number; total: number; startedAt: number } | null {
   const now = details?.preparation;
@@ -17,6 +18,12 @@ export function preparing(details: Details | undefined): { ready: number; total:
   const seats = details?.playerIds?.length ?? 0;
   const total = Math.max(now.ready + now.pending, seats - (details?.humanPlayerIds?.length ?? 0));
   return { ready: now.ready, total, startedAt: now.startedAtUnixMs };
+}
+
+/** The agents prepare one after the other: which one is at work. */
+// eslint-disable-next-line react-refresh/only-export-components -- shared with the launch page.
+export function preparingLabel({ ready, total }: { ready: number; total: number }): string {
+  return total === 1 ? 'Preparing your opponent' : `Preparing player ${Math.min(ready + 1, total)} of ${total}`;
 }
 
 /** The cards worth guessing: one of each name, no basic land, no token. */
@@ -95,7 +102,7 @@ export default function Pregame({ players, cards, preparation, vote = false }: {
     <header className="pregame-status">
       <h2 role="status">{title}</h2>
       <p>
-        {preparation && !one && <span>{preparation.ready} of {preparation.total} ready</span>}
+        {preparation && !one && <span>{preparingLabel(preparation)}</span>}
         <span>{one ? 'It is studying its deck' : 'They are studying the decks'}. This can take a couple of minutes.</span>
         {preparation && <span className="pregame-clock" aria-hidden="true">{Math.floor(seconds / 60)}:{String(seconds % 60).padStart(2, '0')}</span>}
       </p>

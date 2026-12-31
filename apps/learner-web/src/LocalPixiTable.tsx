@@ -236,8 +236,11 @@ export default function LocalPixiTable({ flags, deckVersionIds = [], humanPlayer
   const progress = useLiveProgress(engineEndpoint(engineUrl, sessionId), currentView, waiting);
   const waited = useWaitingSeconds(waiting);
   const ownCards = useMemo(() => quizCards(deckSelections.filter(deck => deck.versionId === ownDeckId)), [deckSelections, ownDeckId]);
-  // Never over a choice this player has to make.
-  const pregame = Boolean(preparation) && !hotSeat && !nextHuman && Number((currentView?.state as { turnNumber?: number } | undefined)?.turnNumber ?? 1) <= 1;
+  // Never over a choice this player has to make, and never again once the table was on screen:
+  // an agent asked after this player's opening hand prepares while the table says so.
+  const [tableShown, setTableShown] = useState("");
+  const pregame = tableShown !== sessionId && Boolean(preparation) && !hotSeat && !nextHuman && Number((currentView?.state as { turnNumber?: number } | undefined)?.turnNumber ?? 1) <= 1;
+  useEffect(() => { if (currentView && !pregame) setTableShown(sessionId); }, [currentView, pregame, sessionId]);
   const computer = currentView?.state?.players?.filter(player => !humans.includes(player.id)) ?? [];
   const closeRequested = useRef(false);
   const deckVersionIdsKey = deckVersionIds.join("|");
@@ -405,7 +408,7 @@ export default function LocalPixiTable({ flags, deckVersionIds = [], humanPlayer
         <i aria-hidden="true" />
         <span>{waited < 0.5 || !computer.length
           ? sent || "Sending your choice…"
-          : `${computer.length === 1 ? computer[0].name : "The other players"} ${computer.length === 1 ? "is" : "are"} thinking… ${Math.floor(waited)} s`}</span>
+          : `${computer.length === 1 ? computer[0].name : "The other players"} ${computer.length === 1 ? "is" : "are"} ${preparation ? "preparing" : "thinking"}… ${Math.floor(waited)} s`}</span>
       </p>}
       <main className="local-game-stage">
         {position && <PositionBanner position={position} />}

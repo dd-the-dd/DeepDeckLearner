@@ -1438,11 +1438,10 @@ async def test_a_series_keeps_its_agents_between_games(tmp_path, monkeypatch, la
 
 
 @pytest.mark.asyncio
-async def test_agents_studying_their_decks_are_told_to_the_page(
-    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("agents", [2, 4])
+async def test_agents_studying_their_decks_are_told_to_the_page_as_one_wait(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, agents: int
 ) -> None:
-    from deepdeck_examples import local_batch
-
     monkeypatch.setattr(local_batch, "PREPARATION", local_batch.Preparation())
 
     class Studying(Agent):
@@ -1454,17 +1453,66 @@ async def test_agents_studying_their_decks_are_told_to_the_page(
     def seat() -> RecordingAgent:
         return RecordingAgent(Studying(), DecisionRecorder())
 
-    await asyncio.gather(
-        seat().analyze_starting_situation({}, []), seat().analyze_starting_situation({}, [])
-    )
+    # The Engine asks one agent after the other: all are counted before the first one is asked.
+    local_batch.PREPARATION.expect(agents)
+    for _ in range(agents - 1):
+        await seat().analyze_starting_situation({}, [])
     with pytest.raises(RuntimeError):  # A failed preparation is over too.
         await seat().analyze_starting_situation({}, [{}])
+    local_batch.PREPARATION.over()  # Nobody is left: nothing more to tell.
     told = [
         json.loads(line.split(" ", 1)[1])["preparation"]
         for line in capsys.readouterr().out.splitlines()
         if line.startswith("DEEPDECK_PLAYTEST_SESSION ")
     ]
     assert [(state["pending"], state["ready"]) for state in told] == [
-        (1, 0), (2, 0), (1, 1), (0, 2), (1, 2), (0, 3),
+        (agents - ready, ready) for ready in range(agents + 1)
     ]
     assert len({state["startedAtUnixMs"] for state in told}) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("game_format, people, agents", [("legacy", 0, 2), ("commander", 0, 4), ("commander", 1, 3)])
+async def test_a_game_announces_every_agent_before_the_engine_asks_one(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch,
+    game_format: str, people: int, agents: int,
+) -> None:
+    monkeypatch.setattr(local_batch, "PREPARATION", local_batch.Preparation())
+    deck = {"id": "d", "name": "Deck", "cards": [{"name": "Island", "quantity": 60}]}
+    seats = [
+        {"kind": "human" if index < people else "agent", "agentId": f"a{index}", "name": f"P{index}",
+         "policyPath": str(tmp_path), "decks": [deck]}
+        for index in range(people + agents)
+    ]
+    printed: list[str] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        if request.method == "POST":
+            printed.append(capsys.readouterr().out)
+        # The Engine never asked the agents of this game: its end must release the page.
+        return httpx.Response(200, json={
+            "sessionId": "s", "revision": 1,
+            "state": {"status": "complete", "outcome": {"winner": None}, "players": []},
+        })
+
+    monkeypatch.setattr(local_batch, "_legal_decks", lambda _root, decks, _format: decks)
+    monkeypatch.setattr(local_batch.card_images, "prefetch_in_background", lambda *_args: None)
+    async with httpx.AsyncClient(
+        base_url="http://127.0.0.1:8787", transport=httpx.MockTransport(respond)
+    ) as client:
+        await _one_game(
+            client, tmp_path, "wait", 1, {"format": game_format, "seed": 1, "seats": seats},
+            {local_batch.runner_key(seat): SimpleNamespace(controller_id="c") for seat in seats},
+            random.Random(1),
+        )
+    printed.append(capsys.readouterr().out)
+    waits = [
+        [
+            (state["preparation"]["pending"], state["preparation"]["ready"])
+            for line in out.splitlines()
+            if line.startswith("DEEPDECK_PLAYTEST_SESSION ")
+            and "preparation" in (state := json.loads(line.split(" ", 1)[1]))
+        ]
+        for out in printed
+    ]
+    assert waits == [[(agents, 0)], [(0, 0)]]
