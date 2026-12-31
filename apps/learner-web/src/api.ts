@@ -818,6 +818,15 @@ export async function retryCompetitionMatch(id: string, matchId: string): Promis
 export async function endCompetitionMatch(id: string, matchId: string, winner: string | null): Promise<LocalCompetition> {
   return json<LocalCompetition>(await authorizedFetch(`/api/v1/local-competitions/${encodeURIComponent(id)}/matches/${encodeURIComponent(matchId)}/end`, { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({winner}) }));
 }
+/** What the site holds of a tournament. `available`: this account administers the site. */
+export type SiteShowcase = { available: boolean; /** Why this tournament cannot be shown there. */ reason?: string; url?: string | null; matches?: Record<string, { state: 'draft' | 'public'; sentAt: string }> };
+export async function loadSiteShowcase(id: string): Promise<SiteShowcase> {
+  return json<SiteShowcase>(await fetch(competitionPartPath(id, 'site')));
+}
+/** Send a finished match to the site as a draft: `view` is what the replay player shows, frame by frame. */
+export async function sendMatchToSite(id: string, matchId: string, view: { states: unknown[]; cardCatalog: Record<string, unknown> }): Promise<{ match: string; state: 'draft'; url: string }> {
+  return json(await authorizedFetch(`/api/v1/local-competitions/${encodeURIComponent(id)}/matches/${encodeURIComponent(matchId)}/site-draft`, { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(view) }));
+}
 export async function disqualifyCompetitionEntrant(id: string, playerId: string): Promise<LocalCompetition> {
   return json<LocalCompetition>(await authorizedFetch(`/api/v1/local-competitions/${encodeURIComponent(id)}/entrants/${encodeURIComponent(playerId)}/disqualify`, { method: 'POST' }));
 }

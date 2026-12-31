@@ -12,6 +12,7 @@ import { ApiError, competitionPartPath, controlLocalCompetition, deleteLocalComp
   type CompetitionBracketPart, type CompetitionCard, type CompetitionEntrant, type CompetitionMatch, type CompetitionOverview, type CompetitionTables, type Job, type LocalCompetition } from './api';
 import { STAGE_LABEL, competitionLabel, isPlayoff, roundName } from './competition-labels';
 import { useCompetitionPart, useSections } from './competition-page-state';
+import { useSiteShowcase } from './SiteShowcase';
 import { formatLabel } from './deck-search';
 import './competition-page.css';
 
@@ -176,6 +177,7 @@ export default function CompetitionPage({ id, preview, english, onEnglish, onBac
     catch (reason) { if (mounted.current) setActionError(reason instanceof Error ? reason.message : 'Could not open the live match.'); }
   }
 
+  const site = useSiteShowcase(overview, people);
   const over = overview?.status === 'completed' || overview?.status === 'deleting';
   /** Under a match: how should it end? Nothing changes before the confirmation. */
   const endPanel = (m: CompetitionMatch, place: string) => decision && 'match' in decision && decision.match === m.id && decision.place === place ? <ConfirmPanel className="end-match-panel" title="End this match now?" confirmLabel="End match" busyLabel="Ending…" busy={deciding} error={decisionError || undefined} onConfirm={() => void decide()} onCancel={() => openDecision(null)}>
@@ -184,7 +186,7 @@ export default function CompetitionPage({ id, preview, english, onEnglish, onBac
     {!isPlayoff(m.stage) && <label><input type="radio" name={`end-${m.id}`} checked={decision.winner === null} onChange={() => setDecision({ ...decision, winner: null })} /> No result: no points for anybody</label>}
   </ConfirmPanel> : null;
   const actions: MatchActions = {
-    people, canEnd: !!overview && !over, endPanel, onEnd: (m, place) => openDecision({ match: m.id, place }),
+    people, site, canEnd: !!overview && !over, endPanel, onEnd: (m, place) => openDecision({ match: m.id, place }),
     onWatch: jobId => void watch(jobId), onReplays, onRetry: matchId => void act(() => retryCompetitionMatch(id, matchId), 'Could not retry the match.'),
   };
 
@@ -327,6 +329,7 @@ function Bracket({ overview, part, live, actions }: { overview: CompetitionOverv
       <InterruptedAttempts match={m} onReplays={actions.onReplays} />
       {m.status === 'error' && <button type="button" className="secondary" title="Forget this match's failed attempts and queue it again; their recordings stay in Replays" onClick={() => actions.onRetry(m.id)}>Retry match</button>}
       {actions.canEnd && !m.projected && ['ready', 'playing', 'error'].includes(m.status) && <button type="button" className="danger subtle match-end" onClick={() => actions.onEnd(m, 'bracket')}>End match…</button>}
+      {!m.projected && actions.site?.(m)}
       {actions.endPanel(m, 'bracket')}
       {m.status === 'skipped' && <small>Not needed: the undefeated finalist won.</small>}
     </article>;

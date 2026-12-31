@@ -187,6 +187,20 @@ The list reads `GET /api/v1/local-competitions?view=cards`. The full
 `GET /api/v1/local-competitions/{id}` still exists. The projected bracket is
 computed again only when a result changes.
 
+## Sending a match to the site
+
+Under a finished match of a bracket, **Send to the site** gives a site
+administrator a draft on Deep Deck League: the bracket, the entrants with their
+deck names, the score and the replay. Nobody else sees the button. A draft stays
+invisible until it is published on the site, one match at a time; sending again
+replaces the draft, and a public match must be hidden there first.
+
+It covers two-player, single-elimination brackets of AI agents, with a fixed
+bracket and one match per pairing. `deepdeck_learner/site_showcase.py` lists the
+only fields that leave the computer: the state of the table and the art of the
+cards seen. Agent reasoning, audits, seeds, sideboards and local ids stay. A match
+without a recording (a forfeit) cannot be sent.
+
 ## Deleting a competition
 
 **Supprimer** on a competition (`DELETE /api/v1/local-competitions/{id}`) first

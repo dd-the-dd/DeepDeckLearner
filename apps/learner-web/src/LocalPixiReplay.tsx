@@ -120,7 +120,8 @@ export function replayFrameView(replay: SavedReplay, frameIndex: number): Engine
   };
 }
 
-async function loadDeckPresentation(versionId: string) {
+// eslint-disable-next-line react-refresh/only-export-components -- also the source of a match sent to the site.
+export async function loadDeckPresentation(versionId: string) {
   const response = await fetch(
     `/api/v1/catalog/decks/${encodeURIComponent(versionId)}/presentation`,
   );
