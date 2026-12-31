@@ -6,6 +6,7 @@ import { replayFrameView } from './LocalPixiReplay';
 import { liveSeats, useMatchContext } from './matchContext';
 import { playerFlags, type LiveActivity } from './liveTable';
 import Notice from './Notice';
+import Pregame, { preparing, quizCards } from './Pregame';
 
 const LocalPixiRenderer = lazyWithReload(() => import('./LocalPixiRenderer'));
 const LIVE_SPEEDS = [.5, 1, 2, 4];
@@ -73,14 +74,16 @@ export default function LiveMatchViewer({ initialJob, onClose, onFollow }: { ini
   // Sessions whose final frame already arrived live: no saved tail to fetch.
   const streamedToEnd = useRef(new Set<string>());
   const sessions = useRef(new Map<number, string>());
+  // The table waits behind the loading screen: no action plays unseen there.
+  const [holding, setHolding] = useState(false);
   useEffect(() => {
-    if (paused) return;
+    if (paused || holding) return;
     const timer = setInterval(() => {
       const next = queue.current.shift();
       if (next) {setView(next); setBuffered(queue.current.length);}
     }, 700 / speed);
     return () => clearInterval(timer);
-  }, [paused, speed]);
+  }, [paused, holding, speed]);
   const dialog = useRef<HTMLDialogElement>(null);
   const deckKey = JSON.stringify(job.details?.deckVersionIds ?? []);
   useEffect(() => {
@@ -258,8 +261,17 @@ export default function LiveMatchViewer({ initialJob, onClose, onFollow }: { ini
   }, [seatKey]);
   const matchContext = useMatchContext(seats, { competition: job.details?.competitionId, match: job.details?.competitionMatchId });
   const currentView = view;
+  // Before the first card: one loading screen until the last agent has studied its deck.
+  const preparation = preparing(details);
+  const flags = playerFlags(details);
+  const watched = currentView as { state?: { turnNumber?: number }; matchState?: { gameNumber?: number } } | null;
+  const beforeFirstCard = !watched || (watched.matchState?.gameNumber ?? 1) === 1 && (watched.state?.turnNumber ?? 1) <= 1;
+  const pregame = !terminal(job) && beforeFirstCard && (Boolean(preparation) || !currentView && !details?.sessionId && !details?.completed);
+  useEffect(() => { setHolding(pregame); }, [pregame]);
+  const guessed = useMemo(() => quizCards(decks), [decks]);
+  const players = (details?.deckNames ?? []).map((deck, index) => ({ name: details?.participantNames?.[index] ?? `Player ${index + 1}`, deck, flag: flags[details?.playerIds?.[index] ?? ''] }));
   // The wait is the game's own, ahead of the actions still to show; a paused view waits for no one.
-  const watched = useMemo(() => live && !paused ? { ...live, behind: buffered } : null, [live, paused, buffered]);
+  const awaited = useMemo(() => live && !paused ? { ...live, behind: buffered } : null, [live, paused, buffered]);
   const jumpToLive = () => {queue.current = []; setBuffered(0); setSoundEpoch(value => value + 1); setView(newest.current);};
   const speedKeys = (event: KeyboardEvent<HTMLDivElement>) => {
     const step = event.key === 'ArrowRight' || event.key === 'ArrowUp' ? 1 : event.key === 'ArrowLeft' || event.key === 'ArrowDown' ? -1 : 0;
@@ -286,6 +298,6 @@ export default function LiveMatchViewer({ initialJob, onClose, onFollow }: { ini
     <header className="replay-theater-header live-theater-bar"><button type="button" className="secondary-action" onClick={onClose} title="Leaving this viewer does not stop the batch. New matches appear automatically.">← Back to app</button><div><small>{terminal(job) ? 'Finished' : 'Live on this computer'} · {job.details?.currentMatchIndex ? `Match ${job.details.currentMatchIndex} / ${job.details.total ?? '?'}` : 'Preparing match'}</small><h2 id="live-match-title" title={matchup}>{matchup}</h2></div><span className="live-view-notice" role="status">{notice}</span><span className="live-view-progress">{job.details?.completed ?? 0}/{job.details?.total ?? 1} completed</span></header>
     {error && <Notice tone="error">{error} Retrying without affecting play.</Notice>}
     {bufferWarning && <p className="muted" role="status">{bufferWarning}</p>}
-    <div className="replay-stage"><LiveTableBoundary>{currentView ? <Suspense fallback={<p className="stage-loading">Loading the visual table…</p>}><LocalPixiRenderer live={watched} flags={playerFlags(details)} deckSelections={decks} matchContext={matchContext} playing={!paused} matchup={matchup} mode="replay" spectatorPerspective={perspective} onSpectatorPerspectiveChange={setPerspective} soundEpoch={soundEpoch} playbackControls={playbackControls} view={currentView} onAction={() => {}} onExit={onClose} /></Suspense> : <p className="stage-loading">{notice}</p>}</LiveTableBoundary></div>
+    <div className="replay-stage"><LiveTableBoundary>{pregame ? <Pregame players={players} cards={guessed} preparation={preparation} vote /> : currentView ? <Suspense fallback={<p className="stage-loading">Loading the visual table…</p>}><LocalPixiRenderer live={awaited} flags={flags} deckSelections={decks} matchContext={matchContext} playing={!paused} matchup={matchup} mode="replay" spectatorPerspective={perspective} onSpectatorPerspectiveChange={setPerspective} soundEpoch={soundEpoch} playbackControls={playbackControls} view={currentView} onAction={() => {}} onExit={onClose} /></Suspense> : <p className="stage-loading">{notice}</p>}</LiveTableBoundary></div>
   </dialog>;
 }

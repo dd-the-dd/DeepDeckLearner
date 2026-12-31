@@ -285,3 +285,20 @@ test('a seat that already lost the game is not offered to concede', async () => 
   await screen.findByTestId('pixi-renderer');
   expect(screen.queryByRole('button', { name: 'Concede' })).toBeNull();
 });
+
+test.each([1, 3])('the loading screen never comes back over a table already shown, with %i opponents', async (agents) => {
+  const asked = { ...view, state: { ...view.state, players: [view.state.players[0], ...Array.from({ length: agents }, (_, index) => ({ ...view.state.players[1], id: `agent-${index}`, name: `Agent ${index + 1}` }))] } };
+  let current: unknown = asked;
+  vi.stubGlobal('fetch', vi.fn(() => response(current)));
+  const table = (ready: number) => <LocalPixiTable humanPlayerIds={['local-human']} preparation={ready < agents ? { ready, total: agents, startedAt: 1 } : null} engineUrl="http://127.0.0.1:8897" sessionId={view.sessionId} matchup="Test" onClose={vi.fn()} />;
+  const page = render(table(0));
+  await screen.findByTestId('pixi-renderer');
+  // The person kept their hand: the opponents asked after them prepare one after the other.
+  current = { ...asked, revision: 2, decision: null };
+  await waitFor(() => expect(screen.queryByRole('button', { name: 'Keep opening hand' })).toBeNull());
+  for (let ready = 0; ready <= agents; ready += 1) {
+    page.rerender(table(ready));
+    expect(screen.getByTestId('pixi-renderer')).toBeVisible();
+    expect(screen.queryByText(/preparing for the game/)).toBeNull();
+  }
+});

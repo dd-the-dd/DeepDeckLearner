@@ -1,0 +1,65 @@
+.pregame {
+  display: flex;
+  flex-direction: column;
+  gap: 1.5rem;
+  height: 100%;
+  min-height: 0;
+  padding: clamp(1rem, 3vw, 2.5rem);
+  overflow-y: auto;
+  background: #181a1e;
+  color: #f2e8d7;
+  /* A preparation that ends at once shows nothing. */
+  animation: pregame-in .3s ease-out .5s backwards;
+}
+.pregame-status { display: grid; grid-template-columns: minmax(0, 1fr); gap: .5rem; max-width: 60rem; width: 100%; margin: auto auto 0; }
+.pregame-status h2 { margin: 0; font: 400 clamp(1.4rem, 3.4vw, 2.2rem)/1.2 'Libre Caslon Display', Georgia, serif; }
+.pregame-status p { display: flex; flex-wrap: wrap; gap: .3rem 1.2rem; margin: 0; color: #c9c2b8; }
+.pregame-status p span:first-child:not(:only-child) { color: #f2e8d7; }
+.pregame-clock { font-variant-numeric: tabular-nums; }
+.pregame-bar { position: relative; height: 3px; overflow: hidden; background: #34383f; }
+.pregame-bar::after { content: ''; position: absolute; inset: 0; width: 30%; background: #d2a67d; animation: pregame-run 2.2s ease-in-out infinite alternate; }
+.pregame-body { display: grid; grid-template-columns: minmax(12rem, 1fr) minmax(0, 1.6fr); gap: clamp(1rem, 4vw, 3rem); align-items: center; max-width: 60rem; width: 100%; margin: 0 auto auto; }
+.pregame-body > :only-child { grid-column: 1 / -1; }
+.pregame-players { display: grid; gap: 1.5rem; }
+.pregame-player { display: grid; justify-items: start; gap: .35rem; }
+.pregame-player strong { display: flex; align-items: center; gap: .55rem; font-size: 1.15rem; overflow-wrap: anywhere; }
+.pregame-player strong img { flex: none; width: 1.6rem; height: auto; }
+.pregame-player > span { color: #c9c2b8; }
+.pregame button { min-height: 44px; padding: .5rem .9rem; border: 1px solid #5b616b; border-radius: 6px; background: #292c32; color: #f2e8d7; cursor: pointer; }
+.pregame button:hover:not(:disabled, [aria-disabled='true']) { border-color: #f2e8d7; }
+.pregame button:focus-visible { outline: 2px solid #f2e8d7; outline-offset: 2px; }
+.pregame button[aria-pressed='true'] { border-color: #d2a67d; background: #d2a67d; color: #181a1e; }
+.pregame-quiz { display: grid; gap: .9rem; min-width: 0; }
+.pregame-quiz header, .pregame-quiz footer { display: flex; flex-direction: row; align-items: center; margin: 0; padding: 0; justify-content: space-between; gap: 1rem; }
+.pregame-quiz h3, .pregame-quiz p { margin: 0; }
+.pregame-quiz h3 { font-size: 1.15rem; }
+.pregame-quiz header span, .pregame-quiz p { color: #c9c2b8; }
+/* The same height before and after the answer, so the buttons never move. */
+.pregame-art { --art: clamp(11rem, 40vh, 20rem); display: grid; place-items: center; height: var(--art); }
+.pregame-art img { display: block; }
+.pregame-art.revealed img { height: var(--art); width: auto; border-radius: 4.5% / 3.3%; }
+.pregame-art-window { height: var(--art); max-width: 100%; aspect-ratio: 1.5; overflow: hidden; border-radius: 6px; }
+.pregame-art-window img { width: 120%; max-width: none; margin: -24% 0 0 -10%; }
+.pregame-choices { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .6rem; }
+.pregame-choices button[aria-disabled='true'] { cursor: default; }
+.pregame-choices .right { border-color: #7fc79a; background: #24523a; }
+.pregame-choices .wrong { border-color: #e08a8a; background: #612f36; }
+.pregame button:disabled { opacity: .5; cursor: default; }
+.pregame-preload { position: absolute; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
+
+@keyframes pregame-in { from { opacity: 0; } }
+@keyframes pregame-run { from { transform: translateX(0); } to { transform: translateX(234%); } }
+
+@media (max-width: 720px) {
+  .pregame-body { grid-template-columns: minmax(0, 1fr); }
+  .pregame-players { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; align-items: end; }
+  .pregame-choices { grid-template-columns: minmax(0, 1fr); }
+  .pregame-art { --art: 12rem; }
+  .pregame { gap: 1rem; }
+  .pregame-player strong { font-size: 1rem; }
+  .pregame-quiz { gap: .6rem; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .pregame { animation: none; }
+  .pregame-bar::after { animation: none; width: 100%; opacity: .5; }
+}

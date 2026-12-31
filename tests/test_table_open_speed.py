@@ -307,7 +307,7 @@ async def test_the_session_marker_is_printed_before_the_analytics_flag(tmp_path,
 
     def recording_print(*args: Any, **kwargs: Any) -> None:
         text = " ".join(str(a) for a in args)
-        if text.startswith("DEEPDECK_PLAYTEST_SESSION "):
+        if text.startswith("DEEPDECK_PLAYTEST_SESSION ") and "sessionId" in text:
             events.append("session")
         real_print(*args, **kwargs)
 
