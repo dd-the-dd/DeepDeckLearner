@@ -178,3 +178,41 @@ async def test_maze_of_ith_stops_the_biggest_attacker() -> None:
     choice = priority([PASS, maze("maze-wurm", "wurm"), maze("maze-bears", "bears")], current)
 
     assert (await pilot().make_decision(choice)).action_id == "maze-wurm"
+
+
+@pytest.mark.parametrize("resolved", [False, True])
+@pytest.mark.asyncio
+async def test_the_second_maze_of_ith_stops_another_attacker(resolved: bool) -> None:
+    """Seen in a real game: both Mazes went to the same Phyrexian Dreadnought, and a creature of
+    power 6 dealt its damage. The first one is on the stack, or has resolved (its target is
+    untapped)."""
+    wurm = {**card("wurm", "Craw Wurm", controller="p2"), "attacking": True, "tapped": not resolved}
+    bears = {**card("bears", "Grizzly Bears", controller="p2"), "attacking": True, "tapped": True}
+    used = {**card("maze", "Maze of Ith"), "tapped": True}
+    current = game(
+        hand=[],
+        battlefield=[used, card("maze-2", "Maze of Ith")],
+        opponent_battlefield=[wurm, bears],
+        step="declareAttackers",
+    )
+    current.raw["activePlayer"] = 1
+    current.raw["players"][0]["life"] = 10
+    current.raw["combat"] = {"attackers": [
+        {"attackerId": "wurm", "defender": {"player": {"playerId": "p1"}}},
+        {"attackerId": "bears", "defender": {"player": {"playerId": "p1"}}},
+    ]}
+    if not resolved:
+        current.raw["stack"] = [{
+            "id": "stack:1", "controller": "p1", "abilityKind": "activatedAbility", "card": used,
+            "targets": {"targetPermanent": {"permanent": {"instanceId": "wurm"}}},
+        }]
+
+    def maze(action_id: str, target: str) -> dict:
+        return {"id": action_id, "kind": "activateAbility", "cardInstanceId": "maze-2",
+                "decisions": {"abilityRuleIndex": 0, "tapSource": True,
+                              "targetPermanent": [{"permanent": {"instanceId": target}}]},
+                "targets": {"targetPermanent": {"kind": "permanent", "instanceId": target}}}
+
+    choice = priority([PASS, maze("maze-wurm", "wurm"), maze("maze-bears", "bears")], current)
+
+    assert (await pilot().make_decision(choice)).action_id == "maze-bears"
