@@ -141,3 +141,27 @@ button.deck-tag { cursor: pointer; font-size: 13px; padding: 4px 11px; }
 /* The breadcrumb is a <nav>: keep the app menu's pale text off its button. */
 .dl-crumbs .dl-back, .dl-crumbs .dl-back span { color: #17191c; }
 .dl-crumbs .dl-back { border: 1px solid #17191c; }
+
+/* The decks of a competition, ticked in or out. The grid scrolls by itself, so the entrants stay close. */
+.deck-checklist { display: grid; gap: 10px; margin-top: 18px; }
+.deck-checklist-bar { display: flex; flex-wrap: wrap; gap: 8px; }
+.deck-checklist-bar input { flex: 1 1 220px; min-width: 0; height: 44px; box-sizing: border-box; padding: 0 12px; border: 1px solid var(--dd-line); border-radius: 6px; background: var(--dd-card); color: var(--dd-ink); font: inherit; }
+.deck-checklist-bar button { flex: 0 1 auto; min-height: 44px; }
+.deck-checklist-count { margin: 0; font-size: 14px; }
+.deck-checklist-count small { display: block; margin-top: 2px; }
+.deck-checklist ul { list-style: none; margin: 0; padding: 4px; display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 250px), 1fr)); gap: 8px; max-height: min(560px, 65vh); overflow-y: auto; }
+/* Off-screen tiles are laid out only when scrolled to. */
+.deck-checklist li { border: 1px solid var(--dd-line); border-radius: 6px; background: var(--dd-card); content-visibility: auto; contain-intrinsic-size: auto 86px; }
+.deck-checklist li.is-on { border-color: var(--dd-burgundy); background: #f3e6e3; }
+.deck-checklist li.is-disabled { background: var(--dd-paper-deep); }
+.deck-checklist li.is-disabled .deck-artwork { opacity: .5; }
+.deck-checklist li:focus-within { outline: 2px solid var(--dd-burgundy); outline-offset: 1px; }
+.deck-checklist label { display: flex; align-items: center; gap: 10px; min-height: 84px; box-sizing: border-box; padding: 8px 10px; cursor: pointer; }
+.deck-checklist li.is-disabled label { cursor: default; }
+.deck-checklist input[type="checkbox"] { flex: none; width: 22px; height: 22px; margin: 0; accent-color: var(--dd-burgundy); }
+.deck-check-text { flex: 1; min-width: 0; display: grid; gap: 3px; font-size: 13px; }
+.deck-check-text strong { overflow-wrap: anywhere; line-height: 1.25; }
+.deck-check-facts { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; }
+.deck-check-text small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.deck-check-reason, .deck-check-note { font-size: 12px; line-height: 1.35; overflow-wrap: anywhere; }
+.deck-check-reason { color: var(--dd-burgundy); }

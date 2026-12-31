@@ -6,6 +6,15 @@ agents with a specific/random mastered deck, choose a format and start. The
 and individual replay links. Initial seeding may follow registration order or
 shuffle from a fresh seed; supplying a seed reproduces that initial draw.
 
+The setup lists the decks of the chosen game format as checkboxes, with a search
+by name and the chosen deck tags as filters. A ticked deck is one AI entrant,
+piloted by the Default agent; unticking it removes every AI entrant that plays
+it, never a player or an entrant whose deck is drawn at the start. **Select all**
+and **Clear all** act on the decks shown. Select all leaves out drafts, decks no
+agent plays, and (unless included) decks with warnings or errors. A deck that
+cannot enter stays listed with the reason. The number of decks chosen and the
+planned matches show above the list.
+
 Round-robin events also show a head-to-head matrix: each row uses that entrant's
 score perspective, each leg remains separate, and finished games link to their
 saved replay. Byes and playoff results are excluded from this qualification grid.
