@@ -933,6 +933,14 @@ def _legal_decks(
 ) -> list[dict[str, Any]]:
     result = []
     for deck in decks:
+        if game_format == "commander":
+            size = deck_legality.commander_size(deck["cards"])
+            if size < deck_legality.COMMANDER_SIZE:
+                raise ValueError(
+                    f"{deck.get('name', deck['id'])} cannot be played: Commander needs exactly "
+                    f"{deck_legality.COMMANDER_SIZE} cards including the commander, and this deck "
+                    f"has {size}."
+                )
         cards, report = deck_legality.enforce(root, deck["cards"], game_format)
         if report["status"] == "adjusted":
             print(
